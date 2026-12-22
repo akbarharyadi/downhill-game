@@ -94,6 +94,19 @@ export class BikeSim {
   /** Lateral start lane, so respawns go back to a free line. */
   lane = 0;
 
+  /** Sideways push from rider contact (world x/z, m/s). It decays on the ground. */
+  pushX = 0;
+  pushZ = 0;
+  /** Shove: a short sideways lunge (world x/z, m/s) while lungeTimer > 0. */
+  lungeX = 0;
+  lungeZ = 0;
+  lungeTimer = 0;
+  /** Seconds until the next shove. */
+  shoveCooldown = 0;
+  /** A shove for the contact pass to resolve: 0 none, -1 left, 1 right, 2 toward the nearest rider. */
+  shoveRequest = 0;
+  private shoveHeld = false;
+
   private resetRequested = false;
   events: SimEvent[] = [];
 
@@ -119,6 +132,87 @@ export class BikeSim {
     this.liveTrick = '';
     this.lastBump = 0;
     this.detailPitch = 0;
+    this.clearPush();
+  }
+
+  private clearPush() {
+    this.pushX = this.pushZ = 0;
+    this.lungeX = this.lungeZ = 0;
+    this.lungeTimer = 0;
+    this.shoveRequest = 0;
+  }
+
+  /** Move the rider sideways out of another rider (contact). */
+  nudge(dx: number, dz: number) {
+    this.pos.x += dx;
+    this.pos.z += dz;
+  }
+
+  /**
+   * Velocity change from a contact (world x/z, m/s). On the ground the part along the bike changes the speed and
+   * the sideways part becomes a push that fades out; in the air it changes the flight.
+   */
+  applyImpulse(dvx: number, dvz: number) {
+    if (this.crashed) {
+      this.vel.x += dvx;
+      this.vel.z += dvz;
+      return;
+    }
+    if (!this.grounded) {
+      this.vel.x += dvx;
+      this.vel.z += dvz;
+      return;
+    }
+    const fx = Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    const along = dvx * fx + dvz * fz;
+    const side = dvx * -fz + dvz * fx;
+    const v = Math.max(0, this.speed + along);
+    const k = this.speed > 0.01 ? v / this.speed : 0;
+    this.speed = v;
+    this.vel.x *= k;
+    this.vel.y *= k;
+    this.vel.z *= k;
+    // A push against the own lunge ends the lunge.
+    if (this.lungeTimer > 0 && dvx * this.lungeX + dvz * this.lungeZ < 0) this.lungeTimer = 0;
+    this.pushX += -fz * side;
+    this.pushZ += fx * side;
+    // The hit rocks the bike a little.
+    this.lean = clamp(this.lean - side * 0.05, -0.9, 0.9);
+  }
+
+  /** Start a shove: a sideways lunge to `side` (-1 left, 1 right). */
+  startLunge(side: number, speed: number, time: number, cooldown: number) {
+    const fx = Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    this.lungeX = -fz * side * speed;
+    this.lungeZ = fx * side * speed;
+    this.lungeTimer = time;
+    this.shoveCooldown = cooldown;
+    this.lean = clamp(this.lean - side * 0.35, -0.9, 0.9);
+  }
+
+  /** Knock the rider down (a takedown). False when the rider cannot crash now (crashed, ghost or finished). */
+  knockDown(reason: string): boolean {
+    if (this.crashed || this.ghostTimer > 0 || this.finished) return false;
+    this.crash(reason);
+    return this.crashed;
+  }
+
+  /** Update the contact push for one ground step. */
+  private stepPush(dt: number) {
+    if (this.lungeTimer > 0) {
+      this.lungeTimer -= dt;
+      this.pushX = this.lungeX;
+      this.pushZ = this.lungeZ;
+      return;
+    }
+    if (this.pushX !== 0 || this.pushZ !== 0) {
+      const k = Math.exp(-6 * dt);
+      this.pushX *= k;
+      this.pushZ *= k;
+      if (this.pushX * this.pushX + this.pushZ * this.pushZ < 1e-4) this.pushX = this.pushZ = 0;
+    }
   }
 
   requestReset() {
@@ -137,6 +231,10 @@ export class BikeSim {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return;
     this.crashed = true;
     this.crashTimer = 0;
+    // A rider knocked sideways slides sideways.
+    this.vel.x += this.pushX;
+    this.vel.z += this.pushZ;
+    this.clearPush();
     this.grounded = true;
     this.boosting = false;
     this.liveTrick = '';
@@ -171,8 +269,10 @@ export class BikeSim {
   step(input: RiderInput, dt: number, locked: boolean) {
     const tr = this.track;
     if (this.ghostTimer > 0) this.ghostTimer -= dt;
+    if (this.shoveCooldown > 0) this.shoveCooldown -= dt;
 
     if (locked) {
+      this.shoveHeld = input.shove;
       this.preload = input.jump ? Math.min(1, this.preload + dt / T.preloadTime) : Math.max(0, this.preload - dt * 4);
       this.jumpWasHeld = false;
       this.speed = 0;
@@ -192,6 +292,12 @@ export class BikeSim {
       this.stepCrashed(dt);
       return;
     }
+
+    // Shove (resolved by the contact pass, which knows where the other riders are).
+    if (input.shove && !this.shoveHeld && this.grounded && this.shoveCooldown <= 0 && !this.finished) {
+      this.shoveRequest = input.shoveDir < -0.5 ? -1 : input.shoveDir > 0.5 ? 1 : 2;
+    }
+    this.shoveHeld = input.shove;
 
     if (this.grounded) this.stepGround(input, dt);
     else this.stepAir(input, dt);
@@ -290,8 +396,9 @@ export class BikeSim {
     if (!input.jump) this.preload = Math.max(0, this.preload - dt * 3);
     this.jumpWasHeld = input.jump;
 
-    const nx = this.pos.x + this.vel.x * dt;
-    const nz = this.pos.z + this.vel.z * dt;
+    this.stepPush(dt);
+    const nx = this.pos.x + (this.vel.x + this.pushX) * dt;
+    const nz = this.pos.z + (this.vel.z + this.pushZ) * dt;
     const yb = this.pos.y + this.vel.y * dt - 0.5 * T.gravity * dt * dt;
     const sf = tr.surface(nx, nz, this.idx);
 
@@ -316,6 +423,10 @@ export class BikeSim {
   private takeoff(x: number, y: number, z: number, dt: number) {
     this.grounded = false;
     this.pos.set(x, y, z);
+    // A contact push carries into the flight.
+    this.vel.x += this.pushX;
+    this.vel.z += this.pushZ;
+    this.clearPush();
     this.vel.y -= T.gravity * dt;
     this.airTime = 0;
     this.flip = this.spin = 0;

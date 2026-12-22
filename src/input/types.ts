@@ -14,8 +14,12 @@ export interface RiderInput {
   spin: boolean;
   grab: boolean;
   reset: boolean;
+  /** Shove another rider (a sideways lunge). */
+  shove: boolean;
+  /** Shove side: -1 left, 1 right, 0 toward the nearest rider in reach. */
+  shoveDir: number;
 }
 
 export function emptyInput(): RiderInput {
-  return { steer: 0, pedal: 0, brake: 0, pitch: 0, jump: false, boost: false, flip: false, spin: false, grab: false, reset: false };
+  return { steer: 0, pedal: 0, brake: 0, pitch: 0, jump: false, boost: false, flip: false, spin: false, grab: false, reset: false, shove: false, shoveDir: 0 };
 }
