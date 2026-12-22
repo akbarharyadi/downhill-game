@@ -89,9 +89,9 @@ export class HelmetCamera {
     const sh2 = Math.sin(t * 52.9 + 2.2) * 0.5 + Math.sin(t * 73.1 + 0.4) * 0.3 + Math.sin(t * 33.7 + 5.5) * 0.45;
     const sh3 = Math.sin(t * 39.5 + 3.3) * 0.5 + Math.sin(t * 67.9 + 5.9) * 0.35;
 
-    // Position: on the head bone, ahead of and above the eyes (in the bike frame, forward is -z).
-    // The mount point is fixed on the bike (about 1.5 m high, a little behind the handlebar); the head adds the motion
-    // around its own slow average: crouch, lean and the compression of a landing.
+    // Position: a camera on top of the full-face helmet (in the bike frame, forward is -z). The mount point is fixed
+    // on the bike (about 1.5 m high, a little behind the stem); the head adds the motion around its own slow average:
+    // crouch, lean and the compression of a landing. The torso and upper arms are not drawn for this camera.
     _loc.copy(_head);
     ch.worldToPivot(_loc);
     if (!this.headInit) {
@@ -100,6 +100,8 @@ export class HelmetCamera {
     }
     this.headLow.lerp(_loc, damp(1.6, dt));
     _off.copy(_loc).sub(this.headLow).multiplyScalar(0.9);
+    // A deep crouch or a hard landing must not drop the camera into the stem.
+    _off.set(clamp(_off.x, -0.05, 0.05), clamp(_off.y, -0.1, 0.06), clamp(_off.z, -0.08, 0.08));
     _loc.set(0, 0.62, 0.1).add(_off);
     _loc.y += this.kickY * 0.05 + sh1 * amp * 0.006;
     _loc.x += sh3 * amp * 0.004;
@@ -109,7 +111,7 @@ export class HelmetCamera {
 
     // Orientation: the bike's pitch, yaw and roll (the roll is softened), a share of the flip, and the shake.
     const lookAhead = clamp(this.turn * 0.11, -0.2, 0.2);
-    _e.set(p.pitch * 0.95 - 0.3, -p.yaw - lookAhead, clamp(p.roll * 0.55 - this.turn * 0.035, -0.55, 0.55));
+    _e.set(p.pitch * 0.95 - 0.36, -p.yaw - lookAhead, clamp(p.roll * 0.55 - this.turn * 0.035, -0.55, 0.55));
     _q1.setFromEuler(_e);
     // Flips and spins: the camera follows the head, with the flip limited to 70 % and the spin in full.
     _e2.set(p.flip * 0.7, -p.spin, 0);

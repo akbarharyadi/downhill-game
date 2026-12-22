@@ -56,6 +56,9 @@ function addRegions(mesh: SkinnedMesh, toModel: Matrix4) {
   const pos = g.getAttribute('position');
   const bones = mesh.skeleton.bones;
   const out = new Float32Array(pos.count);
+  // 1 where the helmet camera does not draw the body: torso, shoulders and upper arms (a real helmet camera
+  // sees the forearms, gloves and bars, not the rider's own back).
+  const fp = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     let best = 0;
     let bi = 0;
@@ -67,9 +70,12 @@ function addRegions(mesh: SkinnedMesh, toModel: Matrix4) {
       }
     }
     v.fromBufferAttribute(pos, i).applyMatrix4(toModel);
-    out[i] = regionFor(bones[bi]?.name ?? '', v.y);
+    const name = bones[bi]?.name ?? '';
+    out[i] = regionFor(name, v.y);
+    fp[i] = /^(spine|neck|head|clavicle|upperarm|pelvis)/i.test(name) ? 1 : 0;
   }
   g.setAttribute('region', new BufferAttribute(out, 1));
+  g.setAttribute('fpHide', new BufferAttribute(fp, 1));
 }
 
 function kitMaterial(primary: Color, secondary: Color, hideHead: ReturnType<typeof uniform<'float'>>) {
@@ -89,8 +95,8 @@ function kitMaterial(primary: Color, secondary: Color, hideHead: ReturnType<type
     select(r.lessThan(1.5), jersey, select(r.lessThan(2.5), accent, select(r.lessThan(3.5), gloves, select(r.lessThan(4.5), pants, select(r.lessThan(5.5), pads, shoes))))),
   );
   m.roughnessNode = select(r.lessThan(0.5), uniform(0.55), select(r.lessThan(2.5), uniform(0.82), uniform(0.65)));
-  // First-person view: the head and neck (region 0) are not drawn for the camera inside the helmet (shadows keep them).
-  m.maskNode = hideHead.lessThan(0.5).or(r.greaterThan(0.5));
+  // First-person view: the head, neck, torso and upper arms are not drawn for the helmet camera (shadows keep them).
+  m.maskNode = hideHead.lessThan(0.5).or(attribute('fpHide', 'float').lessThan(0.5));
   return m;
 }
 
@@ -488,8 +494,8 @@ export class CharacterRider {
     this.pedalLocal[1].copy(loc(C.pedalR));
     const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
     this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
-    // Standing on level cranks: hips about 0.72 m over the bottom bracket and 0.08 m behind it.
-    this.attackLocal.set(0, bb.y + 0.68, bb.z + 0.1);
+    // Attack position on level cranks: hips low and back, about 0.63 m over the bottom bracket and 0.18 m behind it.
+    this.attackLocal.set(0, bb.y + 0.63, bb.z + 0.18);
     // Foot: ankle to ball (from the bind pose), toe up a little. The ball sits 0.045 m above the pedal top (sole and foot).
     const f = this.bones.foot_l;
     const b = this.bones.ball_l;
@@ -571,12 +577,13 @@ export class CharacterRider {
     B.pelvis.position.copy(B.pelvis.parent!.worldToLocal(pelW.clone()));
     B.pelvis.updateMatrixWorld(true);
 
-    // ---- spine lean and head up
+    // ---- torso: a straight, flat back that hinges at the hips (not a curled spine), chest open, head up
     const side = new Vector3(1, 0, 0).transformDirection(this.pivot.matrixWorld);
-    const lean = (1.08 + crouch * 0.25) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
-    for (const n of ['spine_01', 'spine_02', 'spine_03'] as const) if (B[n]) rotateBoneWorld(B[n], side, -lean / 3);
-    if (B.neck_01) rotateBoneWorld(B.neck_01, side, lean * 0.45);
-    if (B.Head) rotateBoneWorld(B.Head, side, lean * 0.3);
+    const lean = (0.84 + crouch * 0.22) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
+    const share = [0.62, 0.26, 0.12];
+    (['spine_01', 'spine_02', 'spine_03'] as const).forEach((n, i) => B[n] && rotateBoneWorld(B[n], side, -lean * share[i]));
+    if (B.neck_01) rotateBoneWorld(B.neck_01, side, lean * 0.42);
+    if (B.Head) rotateBoneWorld(B.Head, side, lean * 0.34);
 
     // ---- legs to the pedals (cranks level, left foot forward)
     for (const s of [-1, 1] as const) {
@@ -591,7 +598,8 @@ export class CharacterRider {
       if (g > 0.01 && p.grabKind === 1) ped.lerp(new Vector3(0.18 * s, 0.25, 0.95), g);
       if (g > 0.01 && p.grabKind === 2) ped.lerp(new Vector3(0.24 * s, 0.05, -0.25), g);
       const tgt = this.pivotPoint(ped, new Vector3());
-      const pole = this.pivotPoint(new Vector3(0.35 * s, 0.1, -0.7), new Vector3());
+      // Knees forward and a little out over the pedals.
+      const pole = this.pivotPoint(new Vector3(0.3 * s, 0.15, -1.0), new Vector3());
       solveTwoBone(thigh, calf, foot, tgt, pole);
       // Flat foot on the pedal: the foot bone turns so that ankle to ball matches the bike's forward direction.
       const ball = B[`ball_${sfx}`];
@@ -618,7 +626,8 @@ export class CharacterRider {
       if (g > 0.01 && p.grabKind === 1) grip.y += 0.04 * g;
       if (this.celebrate > 0.01 && s > 0) grip.lerp(new Vector3(0.28, 1.05 + 0.08 * Math.sin(this.time * 9), -0.05), this.celebrate);
       const tgt = this.pivotPoint(grip, new Vector3());
-      const pole = this.pivotPoint(new Vector3(0.75 * s, -0.15, 0.45), new Vector3());
+      // Elbows out and up (attack position), not tucked against the body.
+      const pole = this.pivotPoint(new Vector3(1.1 * s, 0.3, 0.2), new Vector3());
       solveTwoBone(up, low, hand, tgt, pole);
     }
 
