@@ -268,8 +268,8 @@ Results on seeds 12345, 777 and 4242 (12 AI runs per mode):
 
 | Mode | Finished | Average | Top | Crashes | Dabs | Cased landings |
 | --- | --- | --- | --- | --- | --- | --- |
-| Race | 12/12, 3:24 to 3:30 | 44 km/h (43-45) | 68 km/h (max 71) | 0 | 0 | 12 |
-| Head-to-head | 12/12, about 2:05 | 73 km/h (72-75) | 102 km/h (max 109) | 4 (3 takedowns, 1 rock) | 15 | 1 |
+| Race | 12/12, 3:23 to 3:30 | 44 km/h (43-45) | 68 km/h (max 71) | 0 | 0 | 12 |
+| Head-to-head | 12/12, about 2:00 to 2:06 | 73 km/h (72-75) | 102 km/h (max 109) | 4 (3 takedowns, 1 rock) | 15 | 1 |
 
 Before this change all riders rode at Head-to-head speeds: 70 km/h on average and about 100 km/h at the top.
 
