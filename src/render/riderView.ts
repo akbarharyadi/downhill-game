@@ -6,6 +6,7 @@ import type { RiderPose } from '../physics/bike';
 import { clamp } from '../util/math';
 import { CharacterRider } from './character';
 import { CrashMotion, type CrashFrame } from '../motion/crash';
+import { BikeRig, type BikeState } from './bikeRig';
 import { B as BP, BIKE_POINTS, BN, CRASH, RN, type CrashKind } from '../motion/ragdoll';
 import { currentMotionQuality, motionWorld, ragdollsActive } from '../motion/world';
 
@@ -67,6 +68,26 @@ export class RiderView {
       this.character = new CharacterRider(ch, new Color(a), new Color(b), this.rig.pivot, this.rig.contacts ?? null);
       this.rig.pivot.add(this.character.holder);
     }
+    // Moving bike parts (suspension, cranks, chain, tyres) on the real bike.
+    if (this.rig.contacts) {
+      const br = new BikeRig(this.rig.bike);
+      if (br.ok) (this as { bikeRig: BikeRig | null }).bikeRig = br;
+      else br.dispose();
+    }
+  }
+
+  /** The moving parts of the real bike (null on the procedural bike or an old bike file). */
+  readonly bikeRig: BikeRig | null = null;
+  /** A replay sets the bike state for the next update instead of running the dynamics. */
+  private bikeExternal: BikeState | null = null;
+
+  /** The local rider's pedal input (the cranks turn and the freehub is silent); null to guess it from the motion. */
+  setPedalHint(on: boolean | null) {
+    if (this.bikeRig) this.bikeRig.pedalHint = on;
+  }
+
+  setBikeState(s: BikeState | null) {
+    this.bikeExternal = s;
   }
 
   /** Landing impact (0..1+) for the upper-body jolt. */
@@ -176,6 +197,7 @@ export class RiderView {
       getup: Math.round(f.getup * 100) / 100,
       pelvis: [f.rider[0], f.rider[1], f.rider[2]].map((v) => Math.round(v * 100) / 100),
       active: ragdollsActive(),
+      bike: this.bikeRig ? { ...this.bikeRig.state, pedals: this.bikeRig.pedals } : null,
     };
   }
 
@@ -309,7 +331,8 @@ export class RiderView {
       let dy = p.yaw - this.lastYaw;
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
       this.lastYaw = p.yaw;
-      const target = dt > 0 && p.grounded && p.crash <= 0 ? clamp((-dy / dt) * 0.16, -0.5, 0.5) : 0;
+      // In the air the bars turn against a whip (they point down the line of flight while the bike yaws).
+      const target = dt > 0 && p.grounded && p.crash <= 0 ? clamp((-dy / dt) * 0.16, -0.5, 0.5) : p.crash <= 0 ? clamp(p.spin * 0.7, -0.6, 0.6) : 0;
       this.steer += (target - this.steer) * clamp(dt * 12, 0, 1);
       r.steer.rotation.y = this.steer;
     }
@@ -362,6 +385,14 @@ export class RiderView {
       r.body.position.y -= 0.12 * f;
       if (r.legs) r.legs.rotation.z = -side * 0.5 * f;
     }
+    // Suspension, cranks and chain (after the pose; a replay gives the state).
+    if (this.bikeRig) {
+      if (this.bikeExternal) {
+        Object.assign(this.bikeRig.state, this.bikeExternal);
+        this.bikeRig.applyState();
+      } else this.bikeRig.update(p, dt);
+      this.bikeExternal = null;
+    }
     r.root.visible = !this.hidden && !this.faded && (!p.ghost || this.solid !== null || Math.floor(this.time * 12) % 2 === 0);
     if (this.character) {
       r.root.updateMatrixWorld(true);
@@ -377,6 +408,8 @@ export class RiderView {
 
   dispose() {
     if (this.solid) this.setGhost(false);
+    this.crashMotion.end();
+    this.bikeRig?.dispose();
     this.character?.dispose();
     this.rig.root.removeFromParent();
   }

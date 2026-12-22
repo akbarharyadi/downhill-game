@@ -1423,6 +1423,8 @@ export class Game {
       this.ui.washFlash();
     }
 
+    // The local rider's pedalling turns the cranks (and silences the freehub, see audio.update below).
+    if (local) local.view.setPedalHint(!local.sim?.finished && (this.autopilotOn ? 0.5 : input.pedal) > 0.1);
     // Poses: own riders from the sim, remote ones from the snapshot buffer.
     for (const r of this.riders) {
       if (r.sim) r.sim.pose(r.pose);
@@ -2125,6 +2127,8 @@ export class Game {
       crashLocal: () => this.local?.sim?.knockDown('Test crash') ?? false,
       /** The crash ragdoll, suspension and replay state of the local rider. */
       motion: () => this.local?.view.motionDebug() ?? null,
+      /** Rock gardens of the course (track s from, to), for the suspension check. */
+      rockGardens: () => this.track.rockGardens.map((g) => [g.s0, g.s1]),
       /** Knock the local rider down with a crash of one kind (the ragdoll starts differently for each). */
       crashAs: (kind: 'otb' | 'washout' | 'casing' | 'tree') =>
         this.local?.sim?.knockDown({ otb: 'Over the bars', washout: 'Washed out', casing: 'Cased it', tree: 'Hit a tree' }[kind] ?? 'Test crash') ?? false,

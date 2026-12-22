@@ -93,13 +93,17 @@ export const SOUNDS = [
   { id: 'music', src: 'opengameart/super_wreck_roadway_loop.wav', start: 0, dur: 0, loop: true, kbps: 128, music: true },
 ];
 
-/** Animation clips from the Quaternius Universal Animation Library (optional, assets-raw/manual). Same rig as RIDER. */
+/**
+ * Animation clips (optional, assets-raw/manual). Same rig as RIDER. The source is the Quaternius Universal Animation
+ * Library re-exported by tools/blender/getup_clips.py with our two get-up clips added (see manual/rider-getup/SOURCES.md).
+ */
 export const RIDER_ANIMS = {
   id: 'rider_anims',
-  src: 'manual/quaternius-ual/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb',
+  src: 'manual/rider-getup/rider_anims_getup.glb',
   // Driving_Loop: seated base pose for riding (the code bends it into the attack position).
-  // Sitting_Idle_Loop: wait at the start gate. Death01: crash. Sitting_Exit: get up. Hit_Chest: hard landing.
-  keep: ['Driving_Loop', 'Sitting_Idle_Loop', 'Death01', 'Sitting_Exit', 'Hit_Chest'],
+  // Sitting_Idle_Loop: wait at the start gate. Death01: crash without a ragdoll. Sitting_Exit: get up without a ragdoll.
+  // Hit_Chest: hard landing. GetUp / GetUp_Back: get up after the ragdoll (lying face down / on the back).
+  keep: ['Driving_Loop', 'Sitting_Idle_Loop', 'Death01', 'Sitting_Exit', 'Hit_Chest', 'GetUp', 'GetUp_Back'],
 };
 
 /**

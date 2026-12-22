@@ -64,18 +64,60 @@ if (only.has('crash')) {
     await page.evaluate(() => window.__downhill.sideCamera({ right: 4.5, up: 1.6, ahead: 2 }));
     const ok = await page.evaluate((k) => window.__downhill.crashAs(k), kind);
     const frames = [];
-    for (const ms of [250, 450, 700]) {
+    for (const ms of [250, 600]) {
       await wait(ms === 250 ? 250 : ms - 250);
-      const st = await page.evaluate(() => window.__downhill.motion());
-      frames.push(st);
+      frames.push(await page.evaluate(() => window.__downhill.motion()));
       await shot(`crash-${kind}-${ms}`);
     }
-    await wait(2600);
+    // The get-up: one shot early in it and one late.
+    for (const g of [0.25, 0.7]) {
+      await page.waitForFunction((g) => (window.__downhill.motion()?.getup ?? 1) >= g || !window.__downhill.motion()?.crashing, g, { timeout: 4000 }).catch(() => {});
+      frames.push(await page.evaluate(() => window.__downhill.motion()));
+      await shot(`crash-${kind}-getup${Math.round(g * 100)}`);
+    }
+    await wait(1500);
     const after = await page.evaluate(() => window.__downhill.motion());
     await page.evaluate(() => window.__downhill.sideCamera(null));
     report.steps.push({ step: `crash ${kind}`, knocked: ok, frames, after });
     console.log(`crash ${kind}: knocked ${ok}, frames ${JSON.stringify(frames)}, after ${JSON.stringify(after)}`);
   }
+}
+
+if (only.has('suspension')) {
+  // A rock garden from the side: the fork and the rear travel move, the tyres squash, the chain runs.
+  const gardens = await page.evaluate(() => window.__downhill.rockGardens());
+  const g = gardens[0] ?? [600, 640];
+  await ride(g[0] - 4, 9);
+  await page.evaluate(() => window.__downhill.sideCamera({ right: 2.6, up: 0.9, ahead: 0.2 }));
+  const samples = [];
+  for (let i = 0; i < 24; i++) {
+    await wait(60);
+    const m = await page.evaluate(() => window.__downhill.motion());
+    if (m?.bike) samples.push(m.bike);
+    if (i === 8 || i === 16) await shot(`suspension-${i}`);
+  }
+  const nan = await page.evaluate(() => {
+    const out = [];
+    window.__downhill.debugObjects().scene.traverse((o) => {
+      const a = o.geometry?.attributes?.position;
+      if (!a) return;
+      for (let i = 0; i < Math.min(a.count, 4000) * a.itemSize; i++) {
+        const v = a.array ? a.array[i] : a.getX(i);
+        if (Number.isNaN(v)) {
+          out.push(`${o.name || o.type}<${o.parent?.name}<${o.parent?.parent?.name}`);
+          break;
+        }
+      }
+    });
+    return out.slice(0, 10);
+  });
+  if (nan.length) console.log('  NaN positions in: ' + nan.join(', '));
+  const range = (k) => (samples.length ? Math.max(...samples.map((s) => s[k])) - Math.min(...samples.map((s) => s[k])) : 0);
+  if (args.verbose) for (const s of samples.slice(0, 24)) console.log('  ' + JSON.stringify(s));
+  const rep = { step: 'suspension', samples: samples.length, travelF: range('travelF'), travelR: range('travelR'), squashF: range('squashF'), crank: range('crank') };
+  report.steps.push(rep);
+  console.log(`suspension: ${JSON.stringify(rep)}`);
+  await page.evaluate(() => window.__downhill.sideCamera(null));
 }
 
 writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));

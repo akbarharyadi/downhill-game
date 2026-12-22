@@ -27,7 +27,8 @@ import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
 import { bindToModel, clothMaterial, dhHelmet, firstPersonMask, fpValue, neckBrace, prepareKit } from './riderKit';
-import { riderMaterials, type RiderMaterials } from './riderModel';
+import { addClothValues, riderMaterials, type RiderMaterials } from './riderModel';
+import { currentMotionQuality } from '../motion/world';
 import { RagdollSkeleton } from './ragdollPose';
 import { J, RN } from '../motion/ragdoll';
 import type { CrashFrame } from '../motion/crash';
@@ -248,6 +249,7 @@ const ATTACK = new Vector3(0, 0.25, 0.36);
 /** Attack position: hip height over the bottom bracket and how far behind it (pivot space, metres). */
 const ATTACK_UP = 0.86;
 const ATTACK_BACK = 0.27;
+const _seatUp = new Vector3(0, 0.1, 0.02);
 /** Layer of the local rider's helmet: the helmet camera does not draw it. */
 export const HELMET_LAYER = 2;
 
@@ -293,6 +295,7 @@ export class CharacterRider {
   private contactInit = false;
   private pedalLocal = [new Vector3(), new Vector3()];
   private seatLocal = SEAT.clone();
+  private bbRestY = 0;
   /** Bind-pose local rotations of the torso bones (the attack position is built from them). */
   private rest = new Map<Bone, Quaternion>();
   /** Forward lean of the back (rad), kept between frames. */
@@ -478,8 +481,10 @@ export class CharacterRider {
     const right = new Vector3(p[J.ShR * 3] - p[J.ShL * 3], p[J.ShR * 3 + 1] - p[J.ShL * 3 + 1], p[J.ShR * 3 + 2] - p[J.ShL * 3 + 2]);
     const fwd = new Vector3().crossVectors(up, right);
     const prone = fwd.y < 0;
-    // Facing of the clip: along the body, from the pelvis toward the head.
-    const yaw = Math.atan2(-(p[J.Head * 3] - p[J.Pelvis * 3]), -(p[J.Head * 3 + 2] - p[J.Pelvis * 3 + 2]));
+    // Facing of the clip: GetUp starts face down with the head forward, GetUp_Back on the back with the head backward.
+    const hx = p[J.Head * 3] - p[J.Pelvis * 3];
+    const hz = p[J.Head * 3 + 2] - p[J.Pelvis * 3 + 2];
+    const yaw = prone ? Math.atan2(-hx, -hz) : Math.atan2(hx, hz);
     let lowest = Infinity;
     for (let i = 0; i < RN; i++) lowest = Math.min(lowest, p[i * 3 + 1]);
     const anchor = new Vector3(p[J.Pelvis * 3], lowest - 0.06, p[J.Pelvis * 3 + 2]);
@@ -493,6 +498,20 @@ export class CharacterRider {
       action.play();
     }
     this.getup = { action, local, pelvisPos, pelvisQuat, anchor, yaw };
+    // The clip's first pelvis is not at the model origin: move the anchor so that it falls on the ragdoll's pelvis.
+    if (action) {
+      this.pivot.updateMatrixWorld(true);
+      this.holder.position.copy(this.pivot.worldToLocal(anchor.clone()));
+      const pq = this.pivot.getWorldQuaternion(new Quaternion());
+      this.holder.quaternion.copy(pq.invert().multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), yaw)));
+      this.holder.updateMatrixWorld(true);
+      this.resetSkeleton();
+      action.time = 0;
+      this.mixer.update(0);
+      const at = pel.getWorldPosition(new Vector3());
+      anchor.x += pelvisPos.x - at.x;
+      anchor.z += pelvisPos.z - at.z;
+    }
   }
 
   /** The crash is over: back to the riding pose (the clips and the IK take over, fading in). */
@@ -560,7 +579,8 @@ export class CharacterRider {
    * built. Per rider: the materials with the team colour, the LOD sets and the finger bones.
    */
   private setupModel(grip: Map<string, Quaternion>, primary: Color) {
-    const mats = riderMaterials(this.model, primary, this.hideHead);
+    addClothValues(this.model);
+    const mats = riderMaterials(this.model, primary, this.hideHead, currentMotionQuality().cloth);
     const lods: [Object3D[], Object3D[]] = [[], []];
     const drape: SkinnedMesh[] = [];
     this.model.traverse((o) => {
@@ -737,6 +757,7 @@ export class CharacterRider {
     this.pedalLocal[0].copy(loc(C.pedalL));
     this.pedalLocal[1].copy(loc(C.pedalR));
     const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
+    this.bbRestY = bb.y;
     this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
     // Attack position on level cranks: hips low and back, about 0.63 m over the bottom bracket and 0.18 m behind it.
     this.attackLocal.set(0, bb.y + ATTACK_UP, bb.z + ATTACK_BACK);
@@ -750,6 +771,19 @@ export class CharacterRider {
     }
     this.footVec.applyAxisAngle(new Vector3(1, 0, 0), 0.1);
     this.ankleOff.set(0, 0.045, 0).sub(this.footVec);
+  }
+
+  /** The pedals turn with the cranks and the frame moves on the suspension: the pedal and seat points every frame. */
+  private refreshContacts() {
+    const C = this.contacts!;
+    const loc = (o: Object3D, out: Vector3) => this.pivot.worldToLocal(o.getWorldPosition(out));
+    loc(C.pedalL, this.pedalLocal[0]);
+    loc(C.pedalR, this.pedalLocal[1]);
+    loc(C.seat, this.seatLocal).add(_seatUp);
+    const bbY = (this.pedalLocal[0].y + this.pedalLocal[1].y) * 0.5;
+    const bbZ = (this.pedalLocal[0].z + this.pedalLocal[1].z) * 0.5;
+    // The legs soak up 40 % of the frame's suspension motion: the hips move with the rest.
+    this.attackLocal.set(0, this.bbRestY + (bbY - this.bbRestY) * 0.6 + ATTACK_UP, bbZ + ATTACK_BACK);
   }
 
   /** World position between the two grips. */
@@ -791,6 +825,34 @@ export class CharacterRider {
   private applyGrip() {
     if (!this.mtb || this.ik < 0.5) return;
     for (const [bone, q] of this.mtb.fingers) bone.quaternion.copy(q);
+  }
+
+  /** Spring of the goggle strap's back half (model space, metres) and its velocity. */
+  private strap = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, lastSpeed: NaN };
+
+  /**
+   * Jersey flutter and the goggle strap: the flutter grows with the speed (no flutter below about 4 m/s); the strap is a
+   * spring "bone" behind the head that lags the bike's vertical and fore-aft accelerations (landings, braking).
+   */
+  private updateCloth(p: RiderPose, dt: number, ay: number) {
+    const c = this.mtb?.mats.cloth;
+    if (!c || dt <= 0) return;
+    c.time.value += dt;
+    const wind = clamp((p.speed - 4) / 18, 0, 1.2);
+    c.amp.value = wind * 0.018;
+    const S = this.strap;
+    if (Number.isNaN(S.lastSpeed)) S.lastSpeed = p.speed;
+    const ax = clamp((p.speed - S.lastSpeed) / Math.max(dt, 1e-3), -15, 15);
+    S.lastSpeed = p.speed;
+    const k = 220;
+    const d = 9;
+    S.vy += (-k * S.y - d * S.vy - (p.grounded ? ay : 0) * 0.02) * dt;
+    S.vz += (-k * S.z - d * S.vz + ax * 0.02) * dt;
+    S.y = clamp(S.y + S.vy * dt, -0.012, 0.012);
+    S.z = clamp(S.z + S.vz * dt, -0.012, 0.012);
+    // A fine buzz of the strap's tail at speed.
+    const buzz = wind * 0.0015 * Math.sin(this.time * 41);
+    c.strap.value.set(0, S.y + buzz, S.z - wind * 0.002);
   }
 
   /** The jersey hem follows the lean of the back (0 upright, 1 attack position). */
@@ -869,6 +931,7 @@ export class CharacterRider {
     this.applyGrip();
     this.pivot.updateMatrixWorld(true);
     if (this.contacts && !this.contactInit) this.initContacts();
+    else if (this.contacts) this.refreshContacts();
     if (this.ik < 0.01 || !this.bones.pelvis) {
       this.hasSaved = false;
       this.setDrape(0);
@@ -923,6 +986,7 @@ export class CharacterRider {
     D.lastRoll = p.roll;
     // The head leads the turn: it looks toward where the bike will point in about 0.6 s.
     D.look += (clamp(D.yawRate * 0.6, -0.55, 0.55) - D.look) * damp(4, dt);
+    this.updateCloth(p, dt, ay);
 
     // ---- pelvis over the bike: seated when idle, standing attack position when riding
     const crouch = p.crouch;
@@ -970,7 +1034,10 @@ export class CharacterRider {
       }
       this.lean = L;
       pose(L + extra);
-      this.setDrape(clamp((L + extra) / 0.8, 0, 1) * w);
+      // Jersey: the hem follows the lean of the back and the wind presses it on at speed, with a small flutter.
+      const wind = clamp((p.speed - 4) / 16, 0, 1);
+      const flutter = wind * 0.07 * Math.sin(this.time * 19 + 0.6 * Math.sin(this.time * 7.3));
+      this.setDrape(clamp(clamp((L + extra) / 0.8, 0, 1) * 0.8 + wind * 0.3 + flutter, 0, 1) * w);
       // Head up: the face turns back toward the trail ahead (about 20 degrees below the horizon).
       const back = L + extra + 0.22 - 0.35;
       if (B.neck_01) rotateBoneWorld(B.neck_01, side, back * 0.45);
@@ -979,6 +1046,20 @@ export class CharacterRider {
       const upAxis = _d.set(0, 1, 0).transformDirection(this.pivot.matrixWorld);
       if (B.neck_01) rotateBoneWorld(B.neck_01, upAxis, -D.look * 0.35);
       if (B.Head) rotateBoneWorld(B.Head, upAxis, -D.look * 0.65);
+      // Whip (the bike yaws under the rider) and table-top (the bike lies over): the hips go with the bike, the upper
+      // body and the head turn back toward the line of flight.
+      const whip = p.grounded ? 0 : clamp(p.spin, -1.2, 1.2);
+      if (Math.abs(whip) > 0.01) {
+        if (B.spine_02) rotateBoneWorld(B.spine_02, upAxis, whip * 0.25);
+        if (B.spine_03) rotateBoneWorld(B.spine_03, upAxis, whip * 0.25);
+        if (B.Head) rotateBoneWorld(B.Head, upAxis, whip * 0.3);
+      }
+      const table = p.grounded ? 0 : clamp(p.roll, -1, 1);
+      if (Math.abs(table) > 0.01) {
+        const fwd = _c.set(0, 0, -1).transformDirection(this.pivot.matrixWorld);
+        if (B.spine_02) rotateBoneWorld(B.spine_02, fwd, -table * 0.2);
+        if (B.Head) rotateBoneWorld(B.Head, fwd, -table * 0.35);
+      }
       if (w < 0.999)
         for (const n of torso) {
           const b = B[n];
@@ -1000,6 +1081,11 @@ export class CharacterRider {
         : new Vector3(PEDAL.x * s, PEDAL.y, PEDAL.z + (s < 0 ? -0.14 : 0.14));
       if (g > 0.01 && p.grabKind === 1) ped.lerp(new Vector3(0.18 * s, 0.25, 0.95), g);
       if (g > 0.01 && p.grabKind === 2) ped.lerp(new Vector3(0.24 * s, 0.05, -0.25), g);
+      // Dab: the foot on the side the bike tips to comes off the pedal and down to the ground beside the bike.
+      if (p.foot > 0.01 && !crashing) {
+        const tip = p.roll >= 0 ? -1 : 1;
+        if (s === tip) ped.lerp(new Vector3(0.44 * s, -0.78, -0.12), Math.sin(Math.min(1, p.foot) * Math.PI));
+      }
       const tgt = this.pivotPoint(ped, new Vector3());
       // Knees forward and a little out over the pedals.
       // Knees forward and out; they open more when the legs absorb a bump and swing against the roll for a moment.
