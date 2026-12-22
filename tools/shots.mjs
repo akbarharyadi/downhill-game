@@ -12,7 +12,9 @@ import sharp from 'sharp';
 
 const args = Object.fromEntries(
   process.argv.slice(2).map((a) => {
-    const [k, v] = a.replace(/^--/, '').split('=');
+    // Split at the first '=' only (--params=traa=0 keeps its value).
+    const [k, ...rest] = a.replace(/^--/, '').split('=');
+    const v = rest.length ? rest.join('=') : undefined;
     return [k, v ?? true];
   }),
 );

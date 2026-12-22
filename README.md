@@ -199,6 +199,8 @@ The direct render on Low uses ACES Filmic tone mapping. The colour grade is film
 
 Measured with the screenshot tool (WebGPU, 1600x900, 10 track positions, branch feat/realism-2): High 421 draw calls and 5.7 M triangles per frame on average (before: 430 and 5.6 M); Medium 395 draw calls and 4.2 M triangles (before: 402 and 4.3 M). The frame rate was at the display limit (160 fps) in both cases.
 
+Round 3 (canopy, scanned tread, litter, action-camera chain, TRAA, god rays), measured with `tools/shots.mjs` (WebGPU, 1600x900, 10 positions): High 430 draw calls and 6.05 M triangles in the chase view (before: 425 and 5.71 M), Medium 397 and 4.43 M (before: 398 and 4.24 M). Uncapped frame times with `tools/perf.mjs` (RTX 3080 Ti, 1600x900, autopilot, seed PINE42, before and after run one after the other): High chase 8.6 and 10.6 ms before, 10.5 and 10.3 ms after; Medium 7.0 ms before, 6.0 ms after; WebGL2 High 12.4 ms before, 17.3 ms after. The GPU was shared with other programs during these runs, so the numbers vary by about 20 % between runs.
+
 ## Project layout
 
 | Folder | Content |

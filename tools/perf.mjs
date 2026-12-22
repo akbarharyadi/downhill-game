@@ -4,12 +4,14 @@
 //
 //   npm run preview
 //   node tools/perf.mjs [--quality=high] [--size=1600x900] [--seed=PINE42] [--seconds=20] [--webgl] [--cam=chase|helmet|chest]
-//                       [--url=http://127.0.0.1:4173/]
+//                       [--url=http://127.0.0.1:4173/] [--params=traa=0,canopy=0]
 import { chromium } from 'playwright-core';
 
 const args = Object.fromEntries(
   process.argv.slice(2).map((a) => {
-    const [k, v] = a.replace(/^--/, '').split('=');
+    // Split at the first '=' only (--params=traa=0 keeps its value).
+    const [k, ...rest] = a.replace(/^--/, '').split('=');
+    const v = rest.length ? rest.join('=') : undefined;
     return [k, v ?? true];
   }),
 );
@@ -20,6 +22,7 @@ const seed = String(args.seed ?? 'PINE42');
 const seconds = Number(args.seconds ?? 20);
 const cam = String(args.cam ?? 'chase');
 const webgl = !!args.webgl;
+const extra = args.params ? `&${String(args.params).replace(/,/g, '&')}` : '';
 
 const browser = await chromium.launch({
   channel: 'chrome',
@@ -39,7 +42,7 @@ await page.addInitScript(
 );
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
-await page.goto(`${url}?debug=1&autopilot=1&seed=${encodeURIComponent(seed)}${webgl ? '&renderer=webgl' : ''}`);
+await page.goto(`${url}?debug=1&autopilot=1&seed=${encodeURIComponent(seed)}${webgl ? '&renderer=webgl' : ''}${extra}`);
 await page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
 await page.evaluate(() => window.__downhill.solo());
 // Warm-up: countdown, shader compilation, first LOD sorts.
@@ -77,6 +80,7 @@ const tri = result.info.reduce((a, b) => a + b.triangles, 0) / result.info.lengt
 console.log(
   JSON.stringify({
     quality,
+    params: args.params ?? '',
     backend: result.backend,
     camera: result.camera,
     size: `${W}x${H}`,
