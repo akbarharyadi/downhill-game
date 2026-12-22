@@ -13,7 +13,7 @@ import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bik
 import { AiController, makeAiProfiles } from './ai/ai';
 import { InputManager, isTouchDevice } from './input/input';
 import { emptyInput, type RiderInput } from './input/types';
-import { ContactSystem, CONTACT, bodyOf, bounce, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
+import { ContactSystem, CONTACT, bodyOf, bounce, coreNormal, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
 import { startSlot } from './physics/grid';
 import type { Neighbour } from './ai/ai';
 import { checkHit, type TrailPoint } from './net/validate';
@@ -139,8 +139,10 @@ export class Game {
   private hitSentAt = new Map<string, number>();
   private hitStats = { sent: 0, received: 0, accepted: 0, bumped: 0, ignored: 0, lastIgnored: '' };
   private contactLog: string[] = [];
-  /** Debug hook: hold the local rider still (until it is knocked down). */
-  private debugHold = false;
+  /** Debug hook: riders we own that are held still (until they are knocked down). */
+  private debugHeld = new Set<string>();
+  /** Debug hook: false makes remote riders not solid here, so only hit messages can knock our rider down. */
+  private debugRemoteContact = true;
   private tmpVel = { x: 0, z: 0 };
 
   constructor(
@@ -489,7 +491,7 @@ export class Game {
     this.hitSentAt.clear();
     this.contact.reset();
     this.contactLog = [];
-    this.debugHold = false;
+    this.debugHeld.clear();
     this.ui.resetHud();
   }
 
@@ -720,7 +722,8 @@ export class Game {
         else if (r.sim.finished) inp = this.coastInput();
         else if (this.autopilotOn && this.autopilot) inp = this.autopilot.update(STEP);
         else inp = input;
-        const held = this.debugHold && r === local && !r.sim.crashed;
+        if (r.sim.crashed) this.debugHeld.delete(r.id);
+        const held = this.debugHeld.size > 0 && this.debugHeld.has(r.id);
         r.sim.step(inp, STEP, locked || held);
         if (r.sim.events.length) this.handleEvents(r, r.sim.events);
         r.sim.events.length = 0;
@@ -961,7 +964,7 @@ export class Game {
         // A remote rider that sends nothing for a second is not solid (we do not know where it is).
         const fresh = now - r.lastStateAt < 1000;
         nb.active = fresh && p.crash <= 0 && !p.ghost && r.finishTime === null;
-        r.contact.active = nb.active;
+        r.contact.active = nb.active && this.debugRemoteContact;
         // Velocity: the reported speed along the bike, the sideways part from the snapshots (a shove lunge).
         const v = r.buffer ? r.buffer.velocity(now, this.tmpVel) : { x: 0, z: 0 };
         const fx = Math.sin(p.yaw);
@@ -1103,29 +1106,38 @@ export class Game {
     const verdict = checkHit(h, {
       trail: victim.trail,
       victim: { x: vb.x, z: vb.z, vx: vb.vx, vz: vb.vz, canCrash: vb.active },
-      attacker: ab.active || attacker.sim ? { x: ab.x, z: ab.z, vx: ab.vx, vz: ab.vz } : null,
+      attacker: attacker.nb.active ? { x: ab.x, z: ab.z, vx: ab.vx, vz: ab.vz } : null,
       raceTime: this.raceTime,
       now,
       lastAcceptedAt: victim.hitAt.get(from),
     });
     if (!verdict.ok) return ignore(verdict.reason);
     victim.hitAt.set(from, now);
-    // Our own judgement: the attacker at the claimed point, closing along the normal at the speed we accept.
+    // Our own judgement: the attacker (as we see its heading) at the claimed point, we where it saw us, closing
+    // along the normal between the two bikes at the speed we accept.
     ab.x = h.x;
     ab.z = h.z;
     ab.y = vb.y;
-    ab.vx = vb.vx + verdict.nx * verdict.rel;
-    ab.vz = vb.vz + verdict.nz * verdict.rel;
     ab.lx = ab.lz = 0;
-    const j = judge(ab, vb, verdict.nx, verdict.nz);
+    const at = { ...vb, x: verdict.px, z: verdict.pz };
+    const nrm = { nx: verdict.nx, nz: verdict.nz, depth: 0 };
+    coreNormal(ab, at, nrm);
+    // A normal that points away from the claimed motion would turn the hit around: keep the checked one.
+    if (nrm.nx * verdict.nx + nrm.nz * verdict.nz < 0) {
+      nrm.nx = verdict.nx;
+      nrm.nz = verdict.nz;
+    }
+    ab.vx = vb.vx + nrm.nx * verdict.rel;
+    ab.vz = vb.vz + nrm.nz * verdict.rel;
+    const j = judge(ab, vb, nrm.nx, nrm.nz);
     const dv = bounce(verdict.rel);
     if (j.attacker !== 0 || !j.crashVictim) {
       this.hitStats.bumped++;
-      sim.applyImpulse(verdict.nx * dv * 0.5, verdict.nz * dv * 0.5);
-      this.logContact(`hit from ${from} only a bump (rel ${verdict.rel.toFixed(1)})`);
+      sim.applyImpulse(nrm.nx * dv * 0.5, nrm.nz * dv * 0.5);
+      this.logContact(`hit from ${from} only a bump (${j.kind}, rel ${verdict.rel.toFixed(1)})`);
       return;
     }
-    sim.applyImpulse(verdict.nx * dv, verdict.nz * dv);
+    sim.applyImpulse(nrm.nx * dv, nrm.nz * dv);
     if (sim.knockDown(`Taken down by ${attacker.name}`)) {
       this.hitStats.accepted++;
       this.contact.stats.takedowns++;
@@ -1149,7 +1161,7 @@ export class Game {
         hits: { ...this.hitStats },
         deepest: this.riders.length > 1 ? this.contact.deepest(this.riders.map((r) => r.contact)) : null,
         log: [...this.contactLog],
-        hold: this.debugHold,
+        held: [...this.debugHeld],
         riders: this.riders.map((r) => ({
           id: r.id,
           name: r.name,
@@ -1167,9 +1179,27 @@ export class Game {
       place: (s: number, d: number, speed = 0) => {
         if (this.local?.sim) placeSim(this.local.sim, s, d, speed);
       },
-      /** Hold the local rider still until it is knocked down. */
-      hold: (on: boolean) => {
-        this.debugHold = on;
+      /** A straight piece of trail at or after `from` with at least `halfWidth` metres to each side. */
+      wideSpot: (from: number, halfWidth = 1.8) => {
+        let s = from;
+        for (let k = 0; k < 200 && (this.track.halfWidthAt(s) < halfWidth || Math.abs(this.track.curvatureAt(s)) > 0.01); k++) s += 5;
+        return { s, d: this.track.lineAt(s), hw: this.track.halfWidthAt(s) };
+      },
+      remoteContact: (on: boolean) => {
+        this.debugRemoteContact = on;
+      },
+      /** Put a rider we own (the local rider, or an AI rider on the host) at s, d with a speed. */
+      placeRider: (id: string, s: number, d: number, speed = 0) => {
+        const r = this.riders.find((e) => e.id === id && e.sim);
+        if (r?.sim) placeSim(r.sim, s, d, speed);
+        return !!r;
+      },
+      /** Hold a rider we own still (default: the local rider) until it is knocked down. */
+      hold: (on: boolean, id?: string) => {
+        const key = id ?? this.local?.id;
+        if (!key) return;
+        if (on) this.debugHeld.add(key);
+        else this.debugHeld.delete(key);
       },
       /**
        * Put the local rider and an AI rider we simulate side by side: the AI `gap` metres (centre to centre) to the
@@ -1179,8 +1209,10 @@ export class Game {
         const local = this.local?.sim;
         const other = this.riders.find((r) => (o.id ? r.id === o.id : r.kind === 'ai') && r.sim);
         if (!local || !other?.sim) return null;
-        const s = o.s ?? Math.max(this.track.startS + 60, local.s);
         const gap = o.gap ?? 1;
+        // A straight, wide enough piece of trail for both bikes.
+        let s = o.s ?? Math.max(this.track.startS + 60, local.s);
+        for (let k = 0; k < 100 && (this.track.halfWidthAt(s) < gap / 2 + 1.1 || Math.abs(this.track.curvatureAt(s)) > 0.01); k++) s += 5;
         const sign = o.side === 'left' ? -1 : 1;
         const hw = this.track.halfWidthAt(s);
         const mid = this.track.lineAt(s);

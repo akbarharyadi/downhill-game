@@ -1,15 +1,15 @@
 import type { BikeSim, RiderPose } from './bike';
 
 /**
- * Rider-to-rider contact. Every rider is a capsule along the bike (1.9 m long, 0.6 m wide). Overlaps are pushed
+ * Rider-to-rider contact. Every rider is a capsule along the bike (1.9 m long, 0.76 m wide: the handlebar width). Overlaps are pushed
  * apart and trade speed (equal masses); a hard enough hit knocks the other rider down (a takedown).
  * No random numbers: contact never touches the track or AI random streams.
  */
 export const CONTACT = {
-  /** Half length of the capsule core segment: 2 * 0.65 + 2 * radius = 1.9 m. */
-  halfLen: 0.65,
-  /** Capsule radius: 0.6 m wide. */
-  radius: 0.3,
+  /** Half length of the capsule core segment: 2 * 0.57 + 2 * radius = 1.9 m. */
+  halfLen: 0.57,
+  /** Capsule radius: 0.76 m wide, so the handlebars and elbows touch instead of passing through each other. */
+  radius: 0.38,
   /** Riders further apart in height do not touch (one is in the air above the other). */
   maxDy: 1.3,
   /** Bounce of a contact (0 = dead, 1 = elastic). */
@@ -22,8 +22,8 @@ export const CONTACT = {
   rearCrash: 7,
   /** Closing speed (m/s) of a head-on hit that knocks both riders down. */
   headOnCrash: 6,
-  /** A very hard hit (m/s) knocks both riders down. */
-  hardCrash: 12,
+  /** A very hard hit (m/s) knocks both riders down. Above two shoves into each other (2 x shoveSpeed). */
+  hardCrash: 14,
   /** Shove: sideways lunge speed (m/s) and time (s). */
   shoveSpeed: 6,
   shoveTime: 0.3,
@@ -132,13 +132,26 @@ export interface Overlap {
 /** Capsule against capsule in the ground plane. Null when they do not touch. */
 export function overlap(a: Body, b: Body, out: Overlap): Overlap | null {
   if (Math.abs(a.y - b.y) > CONTACT.maxDy) return null;
-  const h = CONTACT.halfLen;
   const r2 = CONTACT.radius * 2;
   // Quick reject on the centre distance.
   const cx = b.x - a.x;
   const cz = b.z - a.z;
-  const reach = 2 * h + r2;
+  const reach = 2 * CONTACT.halfLen + r2;
   if (cx * cx + cz * cz > reach * reach) return null;
+  const dist = coreNormal(a, b, out);
+  if (dist >= r2) return null;
+  out.depth = r2 - dist;
+  return out;
+}
+
+/**
+ * Unit normal from A to B between the closest points of the two bike cores (out.nx/nz), at any distance.
+ * Returns the distance between the cores. Side by side with a fore/aft offset, the normal is still sideways.
+ */
+export function coreNormal(a: Body, b: Body, out: Overlap): number {
+  const h = CONTACT.halfLen;
+  const cx = b.x - a.x;
+  const cz = b.z - a.z;
   // Closest points of the two core segments (Ericson, Real-Time Collision Detection 5.1.9).
   const p1x = a.x - a.fx * h;
   const p1z = a.z - a.fz * h;
@@ -172,7 +185,6 @@ export function overlap(a: Body, b: Body, out: Overlap): Overlap | null {
   let nx = qbx - qax;
   let nz = qbz - qaz;
   const dist = Math.hypot(nx, nz);
-  if (dist >= r2) return null;
   if (dist > 1e-6) {
     nx /= dist;
     nz /= dist;
@@ -184,8 +196,7 @@ export function overlap(a: Body, b: Body, out: Overlap): Overlap | null {
   }
   out.nx = nx;
   out.nz = nz;
-  out.depth = r2 - dist;
-  return out;
+  return dist;
 }
 
 const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v);

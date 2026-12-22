@@ -247,7 +247,8 @@ export interface HitView {
   lastAcceptedAt?: number;
 }
 
-export type HitVerdict = { ok: false; reason: string } | { ok: true; nx: number; nz: number; rel: number };
+/** `px/pz`: our own position that the hit matched (where the attacker saw us). */
+export type HitVerdict = { ok: false; reason: string } | { ok: true; nx: number; nz: number; rel: number; px: number; pz: number };
 
 function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const dx = bx - ax;
@@ -300,5 +301,5 @@ export function checkHit(h: HitData, v: HitView): HitVerdict {
   }
   const seen = Math.hypot(a.vx - v.victim.vx, a.vz - v.victim.vz);
   const rel = Math.min(h.rel, seen + C.relSlack, MAX_HIT_REL);
-  return { ok: true, nx, nz, rel };
+  return { ok: true, nx, nz, rel, px: bx, pz: bz };
 }
