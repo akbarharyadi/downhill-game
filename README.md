@@ -83,9 +83,13 @@ jobs:
 
 ### Cloudflare Pages
 
-- Framework preset: None (or Vite)
-- Build command: `npm run build`
-- Build output directory: `dist`
+The game also runs on Cloudflare Pages, at the site root: https://downhill.akbarharyadi.com/ (Pages project `downhill-game`). GitHub Pages stays at `/downhill-game/`. The build is the same for both, because the Vite `base` is relative. The service worker scope follows the folder of `sw.js`, so it is `/` on Cloudflare and `/downhill-game/` on GitHub Pages.
+
+- The workflow `.github/workflows/cloudflare.yml` runs on each push to `main` and on `workflow_dispatch`. It runs `npm ci` and `npm run build`, then `wrangler pages deploy dist --project-name=downhill-game` (with `cloudflare/wrangler-action`).
+- Set two repository secrets: `CLOUDFLARE_API_TOKEN` (a token with the permission Account > Cloudflare Pages > Edit) and `CLOUDFLARE_ACCOUNT_ID`. If one of them is empty, the workflow builds and skips the deploy step. It does not fail.
+- Create the Pages project `downhill-game` once (Direct Upload), then add the custom domain `downhill.akbarharyadi.com` in the project settings.
+- `public/_headers` sets the cache rules: `index.html`, `sw.js`, the web app manifest and the asset manifests (`manifest.json`, `manifest-lite.json`, `sizes.json`) use `no-cache`. The hashed JS and CSS use `public, max-age=31536000, immutable`. The game files in `/assets/` (requested with `?v=<hash>`) use a one-year `max-age`. The headers also set the types of `.ktx2` (`image/ktx2`) and `.glb` (`model/gltf-binary`) files.
+- To use the Cloudflare Git integration instead of the workflow: build command `npm run build`, output directory `dist`, framework preset None. Then do not set the secrets.
 
 ### Any other static host
 

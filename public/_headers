@@ -1,0 +1,43 @@
+# Cloudflare Pages headers. Rules do not overlap, because Cloudflare joins the values of equal header names.
+
+# Files that must always be checked again: the page, the service worker, the manifests.
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/sw.js
+  Cache-Control: no-cache
+  Service-Worker-Allowed: /
+/manifest.webmanifest
+  Cache-Control: no-cache
+  Content-Type: application/manifest+json
+/assets/manifest.json
+  Cache-Control: no-cache
+/assets/manifest-lite.json
+  Cache-Control: no-cache
+/assets/sizes.json
+  Cache-Control: no-cache
+
+# Hashed JS and CSS from Vite (dist/assets/index-<hash>.js).
+/assets/*.js
+  Cache-Control: public, max-age=31536000, immutable
+/assets/*.css
+  Cache-Control: public, max-age=31536000, immutable
+
+# Game files. The game requests them with ?v=<content hash>, so a changed file has a new URL.
+/assets/models/*
+  Cache-Control: public, max-age=31536000
+/assets/textures/*
+  Cache-Control: public, max-age=31536000
+/assets/sounds/*
+  Cache-Control: public, max-age=31536000
+/assets/hdri/*
+  Cache-Control: public, max-age=31536000
+/icons/*
+  Cache-Control: public, max-age=604800
+
+# Content types.
+/assets/textures/*.ktx2
+  Content-Type: image/ktx2
+/assets/models/*.glb
+  Content-Type: model/gltf-binary
