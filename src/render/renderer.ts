@@ -48,6 +48,7 @@ import type { WorldQuality } from './world';
 import type { AtmosphereQuality } from './atmosphere';
 import { HELMET_LAYER } from './character';
 import { AutoExposure } from './exposure';
+import { sunUniforms } from './materials';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 
@@ -241,6 +242,9 @@ export class Renderer {
       this.sun.intensity = 2.6;
       this.hemi.intensity = 0.7;
     }
+    // Foliage translucency uses the same sun.
+    sunUniforms.dir.value.copy(this.sunDir);
+    sunUniforms.color.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
   }
 
   /** Which camera is in use (lens, rolling shutter strength). */

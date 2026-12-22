@@ -28,7 +28,7 @@ import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
-import { cameraVelocity, registerCutout, surfaceMaterial } from '../render/materials';
+import { cameraVelocity, leafShading, registerCutout, surfaceMaterial } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const ATTEMPTS = 3;
@@ -730,6 +730,8 @@ function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number): Me
   registerCutout(m, true);
   const skyUp = vec3(0, 1, 0).transformDirection(cameraViewMatrix);
   m.normalNode = up > 0 ? mix(normalViewGeometry, skyUp, up).normalize() : normalViewGeometry;
+  // Trees (up = 0): sway of the crown and flutter; ferns: a smaller sway. Both glow when backlit.
+  leafShading(m, up === 0 ? { sway: 0.08, ref: 12, flutter: 0.015, glow: 0.07 } : { sway: 0.04, ref: 0.8, flutter: 0.01, glow: 0.05 });
   m.mrtNode = mrt({ velocity: cameraVelocity() });
   return m;
 }

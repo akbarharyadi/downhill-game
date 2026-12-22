@@ -1,8 +1,9 @@
-import { Color, MeshStandardNodeMaterial, type Material, type Node, type Side } from 'three/webgpu';
+import { Color, MeshStandardNodeMaterial, Vector3, type Material, type Node, type Side } from 'three/webgpu';
 import {
   attribute,
   cameraPosition,
   cameraViewMatrix,
+  cos,
   clamp,
   distance,
   dot,
@@ -11,10 +12,15 @@ import {
   mix,
   mx_noise_float,
   normalMap,
+  positionGeometry,
+  positionLocal,
   positionWorld,
+  sin,
   smoothstep,
   sqrt,
   texture,
+  time,
+  uniform,
   uv,
   vec2,
   vec3,
@@ -246,4 +252,28 @@ export function setHashedCutouts(on: boolean) {
   if (on === hashed) return;
   hashed = on;
   for (const m of cutouts) applyCutout(m);
+}
+
+/** Direction to the sun and its colour (times intensity), shared by the foliage materials; set by the renderer. */
+export const sunUniforms = { dir: uniform(new Vector3(0, 1, 0)), color: uniform(new Color(1, 1, 1)) };
+
+/**
+ * Leaf shading terms for a cut-out foliage material:
+ * - translucency: thin leaves glow when the sun is behind them (the view looks toward the sun through the crown),
+ * - wind: a slow sway that grows with the height above the model origin, and a fast flutter of the leaf tips.
+ * `sway` is metres of movement at `ref` metres height. Instances are re-sorted every frame, so the phase comes from the
+ * world position of the vertex, not from the instance index.
+ */
+export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; ref: number; flutter: number; glow: number }) {
+  const viewDir = positionWorld.sub(cameraPosition).normalize();
+  const back = max(viewDir.dot(sunUniforms.dir), 0).pow(5);
+  const base = (m.colorNode ?? vec3(1, 1, 1)) as Node<'vec3'>;
+  m.emissiveNode = base.mul(sunUniforms.color).mul(back.mul(opts.glow));
+  // The height comes from the geometry (model metres); positionLocal already holds the instance transform here, so
+  // its x and z give each tree its own phase.
+  const y = max(positionGeometry.y, 0).div(opts.ref);
+  const ph = positionLocal.x.mul(0.21).add(positionLocal.z.mul(0.17));
+  const sway = vec3(sin(time.mul(0.9).add(ph)), 0, cos(time.mul(0.7).add(ph.mul(1.3)))).mul(y.pow(1.5).mul(opts.sway));
+  const flutter = vec3(0, sin(time.mul(6.5).add(positionGeometry.x.mul(9)).add(positionGeometry.z.mul(7)).add(ph)), 0).mul(y.min(1).mul(opts.flutter));
+  m.positionNode = positionLocal.add(sway).add(flutter);
 }

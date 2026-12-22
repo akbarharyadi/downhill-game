@@ -17,7 +17,7 @@ import {
   Vector3,
   type Material,
 } from 'three/webgpu';
-import { attribute, cameraPosition, float, fract, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, uv, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, float, fract, hash, instanceIndex, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, uv, vec3, vec4 } from 'three/tsl';
 import { COLLISION_REACH, TRACK_STEP, type Track } from '../track/track';
 import type { AssetLibrary } from '../assets/library';
 import type { ScatterGroup } from '../assets/manifest';
@@ -26,7 +26,7 @@ import type { InstancePart } from '../assets/models';
 import { clamp, smoothstep } from '../util/math';
 import { fbm2, noise2 } from '../util/noise';
 import { Rng } from '../util/rng';
-import { splatMaterial, surfaceMaterial } from './materials';
+import { registerCutout, splatMaterial, surfaceMaterial } from './materials';
 import { Forest, type Impostor } from './forest';
 import { GrassField } from './grass';
 
@@ -117,6 +117,7 @@ export class World {
     this.buildRoots();
     this.buildProps();
     this.buildGrass();
+    this.buildLitter();
     this.buildBackdrop();
     this.group.add(this.forest.group, this.grass.group);
     this.group.traverse((o) => {
@@ -1134,7 +1135,9 @@ export class World {
     const put = (g: keyof typeof items, s: number, d: number, scale: number, sink: number, tilt = 0, rot = rng.range(0, 6.28), sy = 1) => {
       const p = tr.pointXZ(s, d);
       const y = this.groundSD(s, d) - sink * scale;
-      items[g].push({ x: p.x, y, z: p.z, scale, rot, variant: rng.int(0, 7), tilt, sy });
+      // Ferns: mostly the Poly Haven fern (variant 1); the broad-leaved polypody (variant 0) only now and then.
+      const variant = g === 'fern' ? (rng.chance(0.2) ? 0 : 1) : rng.int(0, 7);
+      items[g].push({ x: p.x, y, z: p.z, scale, rot, variant, tilt, sy });
     };
     const forestAt = (s: number, d: number) => {
       const p = tr.pointXZ(s, d);
@@ -1159,7 +1162,8 @@ export class World {
         if (!nearGate && rng.chance(0.6 * ug)) {
           const n = rng.int(1, 4);
           const d0 = sd * (hw + 0.3 + Math.pow(rng.next(), 1.5) * 3.5);
-          for (let k = 0; k < n; k++) put('fern', s + rng.range(-1.2, 1.2), d0 + sd * rng.range(0, 1.4), rng.range(1.1, 2.1), 0.05);
+          // Smaller and varied: squashed or stretched, a little tilted toward the light.
+          for (let k = 0; k < n; k++) put('fern', s + rng.range(-1.2, 1.2), d0 + sd * rng.range(0, 1.4), rng.range(0.6, 1.3), 0.05, rng.range(-0.15, 0.15), undefined, rng.range(0.7, 1.25));
         }
         const d = sd * (hw + 2 + Math.pow(rng.next(), 1.4) * 40);
         const f = forestAt(s, d);
@@ -1168,7 +1172,7 @@ export class World {
         // Ferns in clusters under the trees.
         if (rng.chance(0.35 * f * ug)) {
           const n = rng.int(2, 6);
-          for (let k = 0; k < n; k++) put('fern', s + rng.range(-3, 3), d + rng.range(-3, 3), rng.range(1.0, 2.0), 0.05);
+          for (let k = 0; k < n; k++) put('fern', s + rng.range(-3, 3), d + rng.range(-3, 3), rng.range(0.6, 1.4), 0.05, rng.range(-0.15, 0.15), undefined, rng.range(0.7, 1.25));
         }
         // Boulders on the hillside.
         if (rng.chance(0.015)) put('rock', s, sd * (hw + 8 + rng.next() * 40), rng.range(0.6, 2.0), 0.3);
@@ -1186,6 +1190,65 @@ export class World {
     n += this.instance(a.scatter('fern'), items.fern, { cast: false, far });
     n += this.instance(a.rocks(), items.rock, { cast: true, far: 2000 });
     this.stats.props = n;
+  }
+
+  /**
+   * Small litter within about 1 m of the trail edge, outside the riding corridor: fallen leaves, clumps of needles and
+   * twigs lying on the ground, and a few small branches. One instanced card or stick each, in 150 m chunks.
+   */
+  private buildLitter() {
+    const k = this.quality.clutter;
+    if (k <= 0) return;
+    const tr = this.track;
+    const rng = new Rng(tr.seed ^ 0x1177);
+    // Leaves and needle clumps: flat cards on the ground with a procedural shape.
+    const leafGeo = new PlaneGeometry(1, 1);
+    leafGeo.rotateX(-Math.PI / 2);
+    leafGeo.userData.shared = true;
+    const leafMat = new MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0, side: DoubleSide });
+    const lu = uv().sub(0.5);
+    const ih = hash(instanceIndex);
+    const ih2 = hash(instanceIndex.add(17));
+    // Leaf: a pointed ellipse with a midrib; needle clump (one in three): thin random strokes.
+    const leafShape = float(1).sub(lu.x.mul(2.2).pow(2).add(lu.y.mul(1.15).pow(2)).add(lu.y.mul(0.9).mul(lu.x.abs().mul(4)))).clamp(0, 1);
+    const needles = step(0.6, fract(lu.x.mul(9).add(lu.y.mul(31).mul(ih2.sub(0.5))).add(ih.mul(7)))).mul(float(1).sub(lu.length().mul(2.1)).clamp(0, 1));
+    const isNeedle = step(0.67, ih);
+    leafMat.opacityNode = mix(leafShape.mul(4).clamp(0, 1), needles.mul(3).clamp(0, 1), isNeedle);
+    leafMat.alphaTest = 0.5;
+    const rib = smoothstepNode(0.03, 0.0, lu.x.abs()).mul(0.25);
+    const leafCol = mix(mix(vec3(0.2, 0.12, 0.06), vec3(0.36, 0.24, 0.1), ih2), vec3(0.17, 0.15, 0.12), step(0.8, ih2)).mul(float(1).sub(rib));
+    leafMat.colorNode = mix(leafCol, vec3(0.32, 0.25, 0.16), isNeedle);
+    registerCutout(leafMat);
+    // Twigs: thin sticks.
+    const twigGeo = new BoxGeometry(1, 1, 1);
+    twigGeo.translate(0, 0.5, 0);
+    twigGeo.userData.shared = true;
+    const twigMat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.75, 0.62, 0.5) });
+    const leaves: Placement[] = [];
+    const twigs: Placement[] = [];
+    for (let s = 8; s < tr.length - 8; s += 0.35 / k) {
+      const hw = tr.halfWidthAt(s);
+      for (const side of [-1, 1]) {
+        // Outside the riding corridor: from the bench edge to about 1 m beyond it.
+        const d = side * (hw + 0.08 + Math.pow(rng.next(), 1.6) * 1.1);
+        const p = tr.pointXZ(s + rng.range(-0.2, 0.2), d);
+        const y = this.groundSD(s, d) + 0.012;
+        if (rng.chance(0.8)) leaves.push({ x: p.x, y, z: p.z, scale: rng.range(0.05, 0.12), rot: rng.range(0, 6.28), variant: 0, tilt: rng.range(-0.25, 0.25), roll: rng.range(-0.25, 0.25) });
+        if (rng.chance(0.12)) {
+          // A twig lying flat (rotated about x by 90 degrees), 0.15 to 0.6 m long.
+          twigs.push({ x: p.x, y: y + 0.005, z: p.z, scale: 1, rot: rng.range(0, 6.28), variant: 0, tilt: Math.PI / 2 + rng.range(-0.08, 0.08), sy: rng.range(0.15, 0.6) });
+        }
+      }
+    }
+    // Cards are scaled in x and z only (the y axis is the card normal after the rotation).
+    for (const l of leaves) l.sy = 1;
+    const far = this.quality.propDistance * 0.35;
+    let n = this.instance([[{ geometry: leafGeo, material: leafMat }]], leaves, { cast: false, far });
+    // Twigs: 1.2 cm thick sticks (the instance scale is uniform: bake the thickness into a scaled copy).
+    const twig = twigGeo.clone().scale(0.012, 1, 0.012);
+    twig.userData.shared = false;
+    n += this.instance([[{ geometry: twig, material: twigMat }]], twigs, { cast: true, far });
+    this.stats.props += n;
   }
 
   /** Grass clumps in clearings and on open ground near the trail, in 30 m chunks. */
