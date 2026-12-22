@@ -141,9 +141,9 @@ Peers behind strict NATs can need a TURN server. PeerJS uses its default STUN an
 
 ## Assets
 
-The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt, and five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern). The menu has a Credits panel for the CC BY models. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 84 MB.
+The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt, five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern) and two CC BY 4.0 photogrammetry scans of real trails (baked into two surface textures). The menu has a Credits panel for the CC BY assets. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 84 MB.
 
-- `public/assets/manifest.json` lists the files: the HDRI sky, nine surface texture sets, the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
+- `public/assets/manifest.json` lists the files: the HDRI sky, eleven surface texture sets (two of them baked from the trail scans), the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
 - Surface sets are two KTX2 files each: the colour map (ETC1S) and one packed map with normal XY, roughness and ambient occlusion (UASTC with Zstandard).
 - Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
 - On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
@@ -168,13 +168,14 @@ node tools/assets/build.mjs --hdri-4k                # also copy the 4K sky and 
 | models (CC BY) | `models-ccby.mjs` | Bakes the node transforms of the Sketchfab sources, scales them (trees in metres, the bike to a 1.25 m wheelbase), makes the LOD nodes, fills the colour under transparent texels and encodes foliage textures as KTX2 with alpha. Splits the bike into frame, cranks, wheels and a steering fork with anchor nodes for the grips, pedals and seat. |
 | hdri | `hdri.mjs` | Copies the 2K Radiance HDR sky (and the 4K one with `--hdri-4k`). |
 | audio | `audio.mjs` | Cuts the loops, normalises the loudness, crossfades the loop points, writes Ogg Opus and MP3. |
+| scans | `scan-bake.mjs` | Projects the colour texture and the surface height of the two CC BY trail scans straight down onto a grid, cuts one piece of each (`scan-tiles.json`: the trail tread and a rock slab), makes it seamless and writes a surface set (colour, normal, roughness, height). The scan meshes are read as data only and are not shipped. |
 | manifest | `build.mjs` | Writes `manifest.json` for the files that exist, then checks that no file is over 50 MB and the total is under 250 MB. |
 
 `tools/assets/catalog.mjs` holds the list of sources and settings. The files in `assets-raw/manual/` (the CC BY models, Quaternius characters and animations) are optional: without them the game keeps the procedural trees, bike and rider. The `inspect*.mjs` scripts print model, material, bone and animation data.
 
 ### Cameras
 
-The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, torso and upper arms, so only the forearms and gloves show. The chase camera follows the trail itself, like a camera rider behind, so it stays inside the trail corridor. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
+The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, torso and upper arms, so only the forearms and gloves show. The chase camera follows the trail itself, like a camera rider behind, so it stays inside the trail corridor. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. The helmet camera has electronic stabilisation with horizon lock: yaw and pitch follow the rider through a low-pass filter, the roll stays level, and the fine judder of the ground stays in. The chest camera sits on a chest harness about 1.2 m above the ground and looks over the bars and the hands; it rolls with the rider. Press C (or R3) to go from the helmet to the chest to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
 
 ### Graphics quality
 
@@ -182,15 +183,19 @@ Menu > Settings and controls > Quality has three levels.
 
 | Level | Shadows | Post-processing | World | Air |
 | --- | --- | --- | --- | --- |
-| Low | Off | None | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest, half the undergrowth | Tyre dust (64 puffs) |
-| Medium | 2048 px | Bloom and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
-| High | 4096 px | GTAO, motion blur at speed, bloom and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
+| Low | Off | None (MSAA, ACES tone mapping) | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest, half the undergrowth | Tyre dust (64 puffs) |
+| Medium | 2048 px | MSAA, bloom, action-camera chain (see below) and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
+| High | 4096 px | TRAA, GTAO, motion blur at speed, god rays, bloom, action-camera chain and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
 
 The sun is at most 40 degrees high and slightly warm. The sun is strong and the sky light is low, so the tree shadows make crisp, dappled light on the trail and the shade under the canopy is dark. The sky is a little brighter than the forest exposure. A light haze fills the space between the trees. The distant mountains are a ring of ridged noise terrain (forest, meadow, rock and snow) with their own aerial perspective: they fade into the colour of the sky at the horizon. The output is dithered, so the sky gradient has no bands.
 
 Measured on the development PC (WebGPU, 1280x720, autopilot, seed 12345, frame rate cap off): Medium 345 fps on average (minimum 248), about 390 draw calls and 4.0 M triangles per frame; High 218 fps, 420 draw calls, 5.5 M triangles. The previous version (wide gravel road) had 397 fps, 320 draw calls and 1.9 M triangles on Medium.
 
-The renderer uses ACES Filmic tone mapping and a film-like grade (more contrast around mid grey, a little more saturation, warm highlights and cool shadows). Add `?tonemap=agx` to the URL to compare with AgX. Add `?renderer=webgl` to force the WebGL2 backend.
+On Medium and High the picture goes through an action-camera chain (`src/render/renderer.ts`, `exposure.ts`): auto exposure (a GPU pass meters the last frame, weighted to the trail; the exposure follows in about 0.45 s when the picture gets darker and 1.1 s when it gets brighter, so the sky and sun patches blow out for a moment in a clearing), a filmic curve with a short shoulder (the sky and the sun patches clip like on a small sensor), rolling shutter (rows skew with the camera's turn rate), barrel distortion on the rider cameras, chromatic aberration toward the edges, lens dirt when the camera looks toward the sun, sharpening and film grain. On High, TRAA replaces MSAA and the cut-out foliage uses hashed alpha (TRAA resolves the noise into soft edges); the forest has camera-only motion vectors because its instances are re-sorted every frame. `?traa=0` turns TRAA off. God rays (High) are ray-marched in the sun's shadow map.
+
+The forest closes over the trail: canopy trees stand 4 to 16 m from the trail edge in stretches with gaps (`?canopy=0` leaves them out), and the canopy cuts the sky light on the ground under it, so the trail is mostly in shade with bright sun patches. Faint haze sheets stand between the trunks. Foliage sways in the wind and glows a little when backlit. The trail tread is the scanned tile mapped along the trail (ruts and braking bumps follow it), laid over a fine CC0 dirt texture, with patches of dry dust on the worn line and damp dark loam beside it; rock gardens use the scanned rock slab. Leaves, needle clumps and twigs lie within about 1 m outside the bench edge.
+
+The direct render on Low uses ACES Filmic tone mapping. The colour grade is film-like (more contrast around mid grey, a little more saturation, warm highlights and cool shadows). Add `?tonemap=agx` to the URL to compare with AgX (this turns the action-camera curve off). Add `?renderer=webgl` to force the WebGL2 backend.
 
 Measured with the screenshot tool (WebGPU, 1600x900, 10 track positions, branch feat/realism-2): High 421 draw calls and 5.7 M triangles per frame on average (before: 430 and 5.6 M); Medium 395 draw calls and 4.2 M triangles (before: 402 and 4.3 M). The frame rate was at the display limit (160 fps) in both cases.
 
@@ -219,11 +224,12 @@ Measured with the screenshot tool (WebGPU, 1600x900, 10 track positions, branch 
 
 ### Screenshot tool
 
-`__downhill.shot(s, 'chase' | 'helmet', speed)` puts the local rider 16 m before track position `s` on the autopilot, lets it ride for 1 s, then stops the simulation and hides the HUD. `__downhill.shotPlan(10)` gives 10 seeded random positions, one in each tenth of the course. `tools/shots.mjs` drives the installed Chrome through these hooks and writes 20 screenshots and two contact sheets:
+`__downhill.shot(s, 'chase' | 'helmet' | 'chest', speed)` puts the local rider 16 m before track position `s` on the autopilot, lets it ride for 1 s, then stops the simulation and hides the HUD. `__downhill.shotPlan(10)` gives 10 seeded random positions, one in each tenth of the course. `tools/shots.mjs` drives the installed Chrome through these hooks and writes a screenshot per position and camera and a contact sheet per camera (`--cams=chase,helmet,chest`; `--params=traa=0` adds URL parameters). Shader and validation errors in the console are listed in `shots.json`. `tools/perf.mjs` runs a solo race on the autopilot with vsync and the frame rate limit off and prints the frame times, draw calls and triangles:
 
 ```sh
 npm run build && npm run preview
 node tools/shots.mjs --out=shots/high --quality=high --size=1600x900   # add --webgl for the WebGL2 backend
+node tools/perf.mjs --quality=high --cam=helmet --seconds=20             # add --webgl for the WebGL2 backend
 ```
 
-`docs/screenshots/realism-2/` has the contact sheets before and after the realism changes.
+`docs/screenshots/realism-2/` and `docs/screenshots/realism-3/` have the contact sheets before and after the two rounds of realism changes.

@@ -50,6 +50,21 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/**
+ * First-person hiding per vertex, from its dominant bone: 0 always drawn; 1 hidden for the helmet and the chest camera
+ * (spine, neck, head, pelvis, clavicles); 2 hidden only for the helmet camera (the upper arms, which a chest camera sees).
+ */
+export function fpValue(bone: string): number {
+  if (/^upperarm/i.test(bone)) return 2;
+  return /^(spine|neck|head|pelvis|clavicle)/i.test(bone) ? 1 : 0;
+}
+
+/** Mask node for the first-person modes: `hide` 0 draws all, 1 hides fpHide >= 1 (helmet), 2 hides fpHide = 1 (chest). */
+export function firstPersonMask(hide: ReturnType<typeof uniform<'float'>>) {
+  const fp = attribute('fpHide', 'float');
+  return hide.lessThan(0.5).or(fp.lessThan(0.5)).or(hide.greaterThan(1.5).and(fp.greaterThan(1.5)));
+}
+
 /** Small deterministic hash noise in -1..1 (for the fabric bunches). */
 function wobble(a: number, b: number): number {
   const s = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
@@ -350,7 +365,7 @@ function buildGarment(body: SkinnedMesh, toModel: Matrix4, kind: 'jersey' | 'pan
       SW[k * 4 + j] = sw.getComponent(src0, j);
     }
     // The helmet camera does not draw the shoulders, the torso and the upper sleeves (it sees the forearms).
-    fp[k] = /^(spine|neck|clavicle|upperarm|pelvis|thigh)/i.test(boneName[src0]) ? 1 : 0;
+    fp[k] = /^thigh/i.test(boneName[src0]) ? 1 : fpValue(boneName[src0]);
   }
   // Welded positions share one normal, so the garment has no seams.
   const geo = new BufferGeometry();
@@ -467,7 +482,7 @@ export function clothMaterial(kind: 'jersey' | 'pants', primary: Color, secondar
   m.sheenRoughness = 0.8;
   m.sheenNode = mix(vec3(0.06, 0.06, 0.06), m.colorNode, 0.35);
   m.colorNode = select(faceDirection.greaterThan(0), m.colorNode, m.colorNode.mul(0.35));
-  m.maskNode = hide.lessThan(0.5).or(attribute('fpHide', 'float').lessThan(0.5));
+  m.maskNode = firstPersonMask(hide);
   return m;
 }
 

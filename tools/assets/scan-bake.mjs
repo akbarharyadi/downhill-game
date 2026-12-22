@@ -1,19 +1,20 @@
 // Trail detail from a photogrammetry scan: projects the scan's colour texture and its surface height straight down
-// onto a grid (orthographic, top view), then cuts tiles along the trail tread, makes them seamless and writes one
+// onto a grid (orthographic, top view), then cuts one piece (scan-tiles.json), makes it seamless and writes one
 // surface set (albedo KTX2 + packed normal/roughness/height KTX2) like the other surfaces.
 //
-// The scan meshes (about 1.3 M triangles) are not shipped; only the baked tiles are.
-// The source is read as data only: the glTF JSON, its .bin buffer and the PNG texture. Nothing from it is executed.
+// The scan meshes (0.4 M and 3.5 M triangles) are not shipped; only the baked tiles are.
+// The source is read as data only: the glTF JSON, its .bin buffer and the texture. Nothing from it is executed.
 //
-//   node tools/assets/scan-bake.mjs [--raw=<assets-raw>] [--preview=<dir>] [--size=1024]
-//   node tools/assets/scan-bake.mjs --overview=<dir>     (only writes a top view of the whole scan, to pick tiles)
+//   node tools/assets/scan-bake.mjs [--raw=<assets-raw>] [--only=tread,slab] [--preview=<dir>] [--size=512]
+//   node tools/assets/scan-bake.mjs --overview=<dir>     (only writes a top view of each scan, to pick pieces)
+//   node tools/assets/scan-bake.mjs --centre             (also prints the centre line of the scanned strip)
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import { OUT, ensureDir, kb, parseArgs, rawDir } from './config.mjs';
 import { encodeRgba } from './ktx.mjs';
 
-/** Scans to bake. `tiles`: tread rectangles in scan metres (centre x, y; along-trail angle in radians; length, width). */
+/** Scans to bake: grid cell size `res` and the axes (two horizontal, one up) in scan units; `metres` per scan unit. */
 export const SCANS = [
   // "Jurassic MTB Trail (Top Section)" by matthewhilton, CC BY 4.0: a 250 m strip of loamy singletrack. The scan's
   // x runs along the strip, z is up. Texture: 4K over the whole strip (about 1.7 cm per texel).
@@ -25,9 +26,9 @@ export const SCANS = [
 ];
 
 /**
- * Tread pieces picked from the overview of "Jurassic MTB Trail (Top Section)": centre (x, y) in scan metres, the
- * direction of the trail there (radians, in the x-y plane) and the size (metres). The output tile is the average
- * of these pieces after alignment, so it is not one recognisable spot repeated.
+ * Pieces per scan (scan-tiles.json), picked from the overviews; `use` is the one baked. A piece has its centre x in scan
+ * units and either an explicit y and angle, or none: then the centre and the direction of the strip come from the scan's
+ * centre line (`dy` shifts it). `len` and `width` are metres.
  */
 const TILE_PLAN = JSON.parse(fs.readFileSync(new URL('./scan-tiles.json', import.meta.url), 'utf8'));
 

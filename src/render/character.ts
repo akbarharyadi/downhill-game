@@ -26,7 +26,7 @@ import type { RiderCharacter } from '../assets/library';
 import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
-import { bindToModel, clothMaterial, dhHelmet, neckBrace, prepareKit } from './riderKit';
+import { bindToModel, clothMaterial, dhHelmet, firstPersonMask, fpValue, neckBrace, prepareKit } from './riderKit';
 
 /**
  * Body regions for the kit colours, from the bone that moves each vertex most.
@@ -72,7 +72,7 @@ function addRegions(mesh: SkinnedMesh, toModel: Matrix4) {
     v.fromBufferAttribute(pos, i).applyMatrix4(toModel);
     const name = bones[bi]?.name ?? '';
     out[i] = regionFor(name, v.y);
-    fp[i] = /^(spine|neck|head|clavicle|upperarm|pelvis)/i.test(name) ? 1 : 0;
+    fp[i] = fpValue(name);
   }
   g.setAttribute('region', new BufferAttribute(out, 1));
   g.setAttribute('fpHide', new BufferAttribute(fp, 1));
@@ -98,7 +98,7 @@ function kitMaterial(primary: Color, secondary: Color, hideHead: ReturnType<type
   // The jersey and the pants are separate loose meshes: the body under them is not drawn (regions 1, 2, 4 and 5).
   const covered = r.greaterThan(0.5).and(r.lessThan(2.5)).or(r.greaterThan(3.5).and(r.lessThan(5.5)));
   // First-person view: the head, neck, torso and upper arms are not drawn for the helmet camera (shadows keep them).
-  m.maskNode = covered.not().and(hideHead.lessThan(0.5).or(attribute('fpHide', 'float').lessThan(0.5)));
+  m.maskNode = covered.not().and(firstPersonMask(hideHead));
   return m;
 }
 
@@ -447,8 +447,9 @@ export class CharacterRider {
   }
 
   /** First-person view: the local rider's head, neck and helmet are not drawn for the helmet camera. */
-  setFirstPerson(on: boolean) {
-    this.hideHead.value = on ? 1 : 0;
+  setFirstPerson(on: boolean, mount: 'helmet' | 'chest' = 'helmet') {
+    // 1: helmet camera (head, torso and upper arms hidden); 2: chest camera (the upper arms stay).
+    this.hideHead.value = on ? (mount === 'chest' ? 2 : 1) : 0;
     this.helmetObj?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
     this.brace?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
   }

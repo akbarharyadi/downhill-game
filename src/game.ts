@@ -721,13 +721,16 @@ export class Game {
         if (mount !== this.mount) {
           this.mount = mount;
           this.helmetCam.reset();
-          if (this.firstPerson) this.r.setLens(mount);
+          if (this.firstPerson) {
+            this.r.setLens(mount);
+            cv.setFirstPerson(true, mount);
+          }
         }
         usingHelmet = this.helmetCam.update(p, dt, cv, p.boosting, mount);
       }
       if (usingHelmet !== this.firstPerson) {
         this.firstPerson = usingHelmet;
-        cv?.setFirstPerson(usingHelmet);
+        cv?.setFirstPerson(usingHelmet, mount);
         if (usingHelmet) this.r.camera.layers.disable(HELMET_LAYER);
         else {
           this.r.camera.layers.enable(HELMET_LAYER);

@@ -6,6 +6,8 @@ Used, CC0: Poly Haven `rocky_trail`, `forest_ground_04`, `rocks_ground_01`, `for
 
 Used, CC BY 4.0 (credit needed; see public/assets/CREDITS.md and the menu Credits): the models `bike_enduro_dh` (Res1n), `conifer_sereib` (Sereib), `pine_wenedi` (Oskar "K1TT3N" Adamczyk), `birch_evolveduk` (evolveduk) and `fern_polypody` (PlantCatalog). The licence files of these downloads are in `assets-raw/manual/<name>/license.txt` and are listed in `assets-raw/MANIFEST.md`.
 
+Used, CC BY 4.0 scans (branch feat/realism-2, round 3): "Jurassic MTB Trail (Top Section)" by matthewhilton and "Hall Ranch Bitter Brush Trail - The Rock Garden" by Michael.Lohr (Sketchfab). `tools/assets/scan-bake.mjs` bakes one tread tile and one rock slab tile from them; the meshes are not shipped. The Hall Ranch scan is a drone scan of a whole hillside (its units are about 10 m), so its texture is coarse (about 1.3 cm per texel) and only the rock slab band is useful.
+
 Downloaded but not used: `aerial_grass_rock`, `dirt_floor`, `gravel_floor_02`, `leaves_forest_ground`, `lichen_rock`, ambientCG `Grass004`, HDRIs `alps_field` and `kloofendal_misty_morning`. The Scots pine (`scots-pine`) is also not used.
 
 Not done from this plan: Blender LODs and impostors (the pipeline makes LODs with meshoptimizer and the game bakes the impostor at runtime), wooden ramp models (kickers are built in code with the bark texture). The bike is the CC BY model `bike_enduro_dh`; the procedural bike is only the fallback when that file does not load. The total is about 75 MB instead of 35 to 47 MB, because the surface sets are 2K KTX2.
