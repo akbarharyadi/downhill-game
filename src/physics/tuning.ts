@@ -29,7 +29,8 @@ export const TUNING = {
   maxImpact: 24,
   crashTime: 2.1,
   offTrackLimit: 4,
-  hardResetDist: 65,
+  /** Lateral distance from the centre line that resets at once (the collision trees end there). */
+  hardResetDist: 44,
   respawnSpeed: 7,
   ghostTime: 1.6,
 };

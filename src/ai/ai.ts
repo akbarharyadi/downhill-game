@@ -22,7 +22,7 @@ export function makeAiProfiles(seed: number, count: number): AiProfile[] {
     out.push({
       skill: 0.9 + rng.next() * 0.14 - i * 0.015,
       style: 0.35 + rng.next() * 0.5,
-      line: rng.range(-1.6, 1.6),
+      line: rng.range(-0.3, 0.3),
       seed: rng.int(1, 1e6),
     });
   }
@@ -55,17 +55,20 @@ export class AiController {
       this.decided = false;
       this.trick = 'none';
       const v = sim.speed;
-      const look = 7 + v * 0.55;
+      const look = 6 + v * 0.42;
       const ts = sim.s + look;
-      // Line choice: wander a bit, and line up with the next ramp.
-      let line = p.line + 1.8 * noise1(sim.s / 70, p.seed);
+      // Line choice: the worn line of the singletrack with a little wander, lined up with the next jump.
+      let line = tr.lineAt(ts) + p.line + 0.25 * noise1(sim.s / 70, p.seed);
       const jump = tr.nextJump(sim.s);
       if (jump && jump.lipS - sim.s < 60) line = jump.d;
-      line = clamp(line, -tr.halfWidthAt(ts) + 1.4, tr.halfWidthAt(ts) - 1.4);
+      const room = Math.max(0, tr.halfWidthAt(ts) - 0.55);
+      line = clamp(line, -room, room);
       const tgt = tr.pointXZ(ts, line);
       const want = Math.atan2(tgt.x - sim.pos.x, -(tgt.z - sim.pos.z));
       const err = wrapAngle(want - sim.yaw);
-      inp.steer = clamp(err * 3.2, -1, 1);
+      // Pure pursuit plus a pull back toward the line: the bench leaves little room for drift.
+      const lat = clamp(sim.d - line, -1.5, 1.5);
+      inp.steer = clamp(err * 3.4 - lat * 0.3, -1, 1);
 
       // Speed plan from the curvature ahead.
       let k = 0;
@@ -83,7 +86,11 @@ export class AiController {
       }
       if (this.rubber > 0.08) inp.pedal = 1;
     } else {
-      inp.steer = 0;
+      // Air control toward the line ahead (the singletrack is narrow, landings are often in a turn).
+      const ts = sim.s + 8 + sim.speed * 0.6;
+      const tgt = tr.pointXZ(ts, clamp(tr.lineAt(ts), -0.5, 0.5));
+      const want = Math.atan2(tgt.x - sim.pos.x, -(tgt.z - sim.pos.z));
+      inp.steer = clamp(wrapAngle(want - sim.yaw) * 2.5, -1, 1);
       inp.pedal = 0;
       inp.brake = 0;
       const left = sim.airTimeLeft();

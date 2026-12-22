@@ -87,6 +87,10 @@ export class BikeSim {
   finished = false;
   totalScore = 0;
   lean = 0;
+  /** Extra pitch from roots, stones and bumps between the wheels (visual only). */
+  detailPitch = 0;
+  /** Ground detail height under the bike at the last grounded step. */
+  private lastBump = 0;
   /** Lateral start lane, so respawns go back to a free line. */
   lane = 0;
 
@@ -113,6 +117,8 @@ export class BikeSim {
     this.offTrackTimer = 0;
     this.airTime = 0;
     this.liveTrick = '';
+    this.lastBump = 0;
+    this.detailPitch = 0;
   }
 
   requestReset() {
@@ -121,7 +127,8 @@ export class BikeSim {
 
   private respawn(reason: 'crash' | 'offtrack' | 'manual') {
     const cp = this.lastCheckpoint >= 0 ? this.track.checkpoints[this.lastCheckpoint] : this.track.startS;
-    this.placeAt(cp + 2, clamp(this.lane, -2.5, 2.5), T.respawnSpeed);
+    const hw = this.track.halfWidthAt(cp + 2);
+    this.placeAt(cp + 2, clamp(this.lane, -(hw - 0.45), hw - 0.45), T.respawnSpeed);
     this.ghostTimer = T.ghostTime;
     this.events.push({ type: 'respawn', reason });
   }
@@ -136,14 +143,17 @@ export class BikeSim {
     this.events.push({ type: 'crash', reason });
   }
 
-  /** Ground normal at x/z. Base by finite differences, kicker slope added analytically. */
+  /**
+   * Ground normal at x/z. Base by finite differences, kicker slope added analytically. Small ground detail
+   * (roots, stones, ruts) is left out: it moves the bike up and down but does not steer its motion.
+   */
   private normalAt(x: number, z: number, out: Vector3) {
     const tr = this.track;
     const e = 0.35;
-    const hx0 = tr.surface(x - e, z, this.idx, false).h;
-    const hx1 = tr.surface(x + e, z, this.idx, false).h;
-    const hz0 = tr.surface(x, z - e, this.idx, false).h;
-    const hz1 = tr.surface(x, z + e, this.idx, false).h;
+    const hx0 = tr.surface(x - e, z, this.idx, false, false).h;
+    const hx1 = tr.surface(x + e, z, this.idx, false, false).h;
+    const hz0 = tr.surface(x, z - e, this.idx, false, false).h;
+    const hz1 = tr.surface(x, z + e, this.idx, false, false).h;
     let gx = (hx1 - hx0) / (2 * e);
     let gz = (hz1 - hz0) / (2 * e);
     const ks = tr.kickerSlope(this.s, this.d);
@@ -284,7 +294,9 @@ export class BikeSim {
     const yb = this.pos.y + this.vel.y * dt - 0.5 * T.gravity * dt * dt;
     const sf = tr.surface(nx, nz, this.idx);
 
-    if (hop || (yb > sf.h + 0.004 && v > 4)) {
+    // Roots, stones, ruts and braking bumps shake the bike but do not throw it into the air:
+    // the take-off test uses the ground without that detail.
+    if (hop || (yb - this.lastBump > sf.h - sf.bump + 0.004 && v > 4)) {
       this.takeoff(nx, Math.max(yb, sf.h + 0.01), nz, dt);
       if (hop) this.preload = 0;
       return;
@@ -295,6 +307,11 @@ export class BikeSim {
       return;
     }
     this.pos.set(nx, sf.h, nz);
+    this.lastBump = sf.bump;
+    // Wheelbase pitch over the detail: front wheel 0.62 m ahead, rear wheel 0.62 m behind.
+    const hf = tr.groundDetail(sf.s + 0.62, sf.d) + tr.obstacleDetail(sf.s + 0.62, sf.d);
+    const hr = tr.groundDetail(sf.s - 0.62, sf.d) + tr.obstacleDetail(sf.s - 0.62, sf.d);
+    this.detailPitch = Math.atan2(hf - hr, 1.24);
   }
 
   private takeoff(x: number, y: number, z: number, dt: number) {
@@ -361,6 +378,8 @@ export class BikeSim {
     const sf = tr.surface(this.pos.x, this.pos.z, this.idx);
     if (this.pos.y <= sf.h) {
       this.pos.y = sf.h;
+      this.lastBump = sf.bump;
+      this.detailPitch = 0;
       this.land();
     }
   }
@@ -471,7 +490,7 @@ export class BikeSim {
     out.y = this.pos.y;
     out.z = this.pos.z;
     out.yaw = this.yaw;
-    out.pitch = this.groundPitch;
+    out.pitch = this.groundPitch + (this.grounded ? this.detailPitch : 0);
     out.roll = this.lean;
     out.flip = this.flip;
     out.spin = this.spin;
