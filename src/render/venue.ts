@@ -4,6 +4,7 @@ import {
   BufferGeometry,
   CanvasTexture,
   DoubleSide,
+  FrontSide,
   Group,
   InstancedMesh,
   Matrix4,
@@ -446,7 +447,8 @@ export class Venue {
     if (screen) {
       this.board = this.canvasTexture(1024, 573);
       const sm = screenMaterial(this.board.tex);
-      sm.side = DoubleSide;
+      // On the arch there is one screen on each side (each shows its front only); a board in the arena is seen from any side.
+      sm.side = this.boardMode === 'arch' ? FrontSide : DoubleSide;
       this.own.push(sm);
       screen.material = sm;
       screen.castShadow = false;
@@ -1043,6 +1045,7 @@ export class Venue {
       lamps: this.lamps.length,
       board: this.boardInfo(),
       boardMode: this.boardMode,
+      beep: this.lastBeep ? this.lastBeep.text : null,
       arches: this.arches.map((a) => ({ s: Math.round(a.s * 10) / 10, stretch: Math.round(a.stretch * 100) / 100 })),
       boardScore: this.boardScore,
       gateOpen: this.gateOpen,

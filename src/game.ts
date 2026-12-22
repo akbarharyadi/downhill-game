@@ -575,7 +575,9 @@ export class Game {
         this.venue.setHotSeat(loadHotSeat(this.track.seed));
         if (keep) this.venue.restoreState(keep);
         // Compile the venue pipelines now, so the first countdown does not stall on them.
-        void this.r.renderer.compileAsync(this.venue.group, this.r.camera, this.r.scene).catch((err) => console.warn('[downhill] venue precompile failed', err));
+        // (`?debug=1&precompile=0` leaves it out, to measure the stall it removes.)
+        if (!(this.debug && new URLSearchParams(location.search).get('precompile') === '0'))
+          void this.r.renderer.compileAsync(this.venue.group, this.r.camera, this.r.scene).catch((err) => console.warn('[downhill] venue precompile failed', err));
       } catch (err) {
         console.warn('[downhill] the race venue failed, the code-made props take its place', err);
         this.venue = null;
