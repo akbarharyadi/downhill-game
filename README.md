@@ -98,11 +98,12 @@ Run `npm run build` and upload the contents of `dist/`.
 | Flip (in the air) | J (hold S for a front flip) | X | FLIP |
 | Spin (in the air) | K (steer sets the direction) | B | SPIN |
 | Grab (in the air) | L | Y | GRAB |
+| Shove left / right | Q / E | LB (the stick sets the side; else the nearest rider) | SHOVE (the nearest rider) |
 | Reset to checkpoint | R | Back / Select | - |
 | Camera (helmet or chase) | C | R3 (right stick click) | - |
 | Pause | Esc | - | - |
 
-Gamepads rumble on landings and crashes where the browser supports the vibration API. Touch buttons show on touch devices.
+Gamepads rumble on landings, bumps and crashes where the browser supports the vibration API. Touch buttons show on touch devices.
 
 ## How to play
 
@@ -111,6 +112,12 @@ Gamepads rumble on landings and crashes where the browser supports the vibration
 - In the air, hold J, K or L for flips, spins and grabs. Release the grab and finish the rotation before you land.
 - A clean landing scores points and fills the boost meter. A bad landing (over-rotation, sideways, still grabbing, or a very hard impact) is a crash. After a crash, the rider starts again at the last checkpoint.
 - If you stay off the track for more than 4 seconds, the game puts you back at the last checkpoint.
+- Riders are solid. You can bump and lean on another rider, but you cannot ride through them. A bump trades some speed.
+- A hard hit knocks a rider down (a "takedown"): a slam into the side, or a hit from behind at a much higher speed. A head-on hit or a very hard hit knocks both riders down. A light rub is only a bump.
+- Press Q or E to shove the rider beside you. The shove is a short lunge to that side. If it hits square on the side, the other rider goes down. The shove has a 1.6 s cooldown. A rider who shoves back at the same time does not go down.
+- A takedown gives 400 points and a quarter of the boost meter. The HUD shows "Takedown!", and the other rider sees "Taken down by" and your name.
+- The AI riders pass on the side with room, or follow when the trail is too narrow. Faster AI riders sometimes shove back after a hit.
+- After a crash or a reset, the rider is a ghost for 1.6 s and other riders go through it.
 - The same seed always gives the same track on every machine. Enter a word or a number in "Track seed", or click the dice button.
 
 ## Multiplayer
@@ -125,6 +132,10 @@ How it works:
 - The host is a browser like the others. The host owns the seed, the countdown and the results, simulates the AI riders, and relays rider states to the other players (star topology).
 - Each player is in control of their own rider and sends its state about 20 times a second. The other players interpolate it (about 110 ms behind).
 - If a player leaves, or sends nothing for 10 seconds, the race goes on for the others. If the host leaves, the clients finish the race with local results.
+- Contact: each client pushes only its own rider out of the others, as it sees them. The host does this for the AI riders.
+- Takedowns: the client that sees its rider hit another rider hard enough sends a `hit` message (its position, the closing speed and its race time). The host passes it on to the client of the victim, or handles it for an AI rider or the host's own rider.
+- The victim's client decides the crash. It ignores a hit when the attacker is not near where the victim sees it, when the victim was not near the hit point in the last 1.2 s, when the race time is more than 2.5 s off, or when the victim is already down or a ghost. It accepts one hit per attacker in 0.7 s, and the host passes on about 2 hit messages a second from each client (3 at once at most). The victim also judges the side, the angle and the speed again from its own view, so a claimed hit can become only a bump.
+- The victim's view also counts: if the victim sees a hard hit itself, it goes down without a message. The attacker gets the points when the victim's state shows the crash.
 - The default broker is the public PeerJS server `https://0.peerjs.com/`. It only connects the peers; game data goes directly between the browsers.
 
 ### Use your own PeerJS broker
@@ -197,7 +208,7 @@ The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare wi
 | Folder | Content |
 | --- | --- |
 | `src/track` | Seeded track: spline, height profile, singletrack bench with cut bank, spoil lip and berm walls, dirt and wooden kickers, tabletops, rollers, roots, stones and rock gardens, ruts and braking bumps, checkpoints, trees and rocks, surface queries |
-| `src/physics` | Arcade bike physics, tricks, crashes, checkpoints and tuning numbers |
+| `src/physics` | Arcade bike physics, tricks, crashes, checkpoints and tuning numbers, rider contact and takedowns (`contact.ts`), start grid |
 | `src/ai` | AI rider controller |
 | `src/render` | Renderer and post-processing, splat terrain, trail corridor and track materials, roots, stones, course tape, forest LODs and impostors, undergrowth, grass, light shafts, tyre dust and falling leaves, character rider, helmet and chase cameras, speed lines |
 | `src/assets` | Asset manifest, loader with progress and retry, procedural textures, sky and models |
@@ -209,7 +220,9 @@ The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare wi
 
 ## Balance check
 
-`npx tsx tools/simcheck.ts 12345 777` races 4 AI riders headless on each seed. It prints finish times, average and top speed, crashes, air time and tricks. `npx tsx tools/simdebug.ts 12345` prints where long jumps and crashes happen.
+`npx tsx tools/simcheck.ts 12345 777` races 4 AI riders headless on each seed, with rider contact. It prints finish times, average and top speed, crashes, takedowns, air time and tricks, and per seed the contacts, bumps, takedowns, shoves and the deepest overlap. Add `--nocontact` to race without contact. `npx tsx tools/simdebug.ts 12345` prints where long jumps and crashes happen. `npx tsx src/physics/contact.test.ts` and `npx tsx src/net/validate.test.ts` test the contact rules and the network checks.
+
+Rider contact has its own debug hooks: `__downhill.contactState()` (contact counts, hit message counts, the log and the riders), `sideBySide({ id, gap, speed, side })`, `placeBeside(id, gap)`, `place(s, d, speed)`, `placeRider(id, s, d, speed)`, `hold(on, id)`, `wideSpot(s, halfWidth)` and `remoteContact(on)`. `docs/screenshots/contact/` shows the start grid, a bump, a takedown, and a takedown in multiplayer on the screens of the attacker and the victim.
 
 ## Debug hooks
 
