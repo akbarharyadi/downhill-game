@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Track } from './track';
 import { trackHash } from './trackHash';
+import { TRACK_GEN } from './version';
 
 const SEEDS = [...new Set(Array.from({ length: 40 }, (_, i) => (i * 2654435761 + 99991) >>> 0).concat([12345, 777, 4242, 1, 2, 3]))];
 
@@ -21,6 +22,18 @@ let fails = 0;
 function check(name: string, ok: boolean, info = '') {
   if (!ok) fails++;
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${info ? ` (${info})` : ''}`);
+}
+
+// Golden hashes for the generator version TRACK_GEN (version.ts). A change to the generator changes these: bump
+// TRACK_GEN (old records, ghosts and links are then ignored) and replace the hashes with the new ones.
+const GOLDEN_GEN = 2;
+const GOLDEN: Record<number, string> = { 1: '64b4f07d', 2: 'aca859f6', 3: 'cb99b481', 4: '8c34ab1b', 100: '69d76c68', 777: 'df7ee684', 2024: '43a1411a', 4242: 'a19ad7c1', 9001: 'b039860c', 12345: '5660dbf7' };
+{
+  const now = Object.fromEntries(Object.keys(GOLDEN).map((s) => [s, trackHash(new Track(Number(s)))]));
+  const changed = Object.entries(GOLDEN).filter(([s, h]) => now[s] !== h).map(([s]) => s);
+  const note = changed.length ? `seeds ${changed.join(',')} build another track: bump TRACK_GEN in src/track/version.ts, then update GOLDEN_GEN and GOLDEN here` : '';
+  check(`the golden track hashes of ${Object.keys(GOLDEN).length} seeds match`, changed.length === 0 && TRACK_GEN === GOLDEN_GEN, note || `gen ${TRACK_GEN}`);
+  if (changed.length === 0 && TRACK_GEN !== GOLDEN_GEN) console.log('     the hashes are the same but TRACK_GEN changed: set GOLDEN_GEN');
 }
 
 const t0 = performance.now();

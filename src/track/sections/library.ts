@@ -2,7 +2,7 @@ import type { SectionDef, SectionKind } from './types';
 
 /**
  * The section library. Lengths and gradients come from real downhill courses: about 2 km and 500 m of drop, built from
- * short named sections. Gradients are scaled per track so the total drop lands in 450..550 m.
+ * short named sections. The drop follows the course length (an average gradient of 17 to 18.5 %).
  */
 export const SECTIONS: Record<SectionKind, SectionDef> = {
   start: { kind: 'start', pace: 'edge', len: [150, 170], grad: [0.17, 0.21], turns: { amp: [0.1, 0.2], wave: [160, 220], noise: false }, bank: 1, roots: 0.3, stones: 0.4 },

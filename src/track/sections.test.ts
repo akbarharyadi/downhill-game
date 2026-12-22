@@ -26,7 +26,8 @@ for (const seed of seeds) {
   const tr = new Track(seed);
   const course = tr.finishS - tr.startS;
   c(`seed ${seed}: course 1.8..2.6 km`, course >= 1800 && course <= 2600, `${course.toFixed(0)} m`);
-  c(`seed ${seed}: drop 450..550 m`, tr.drop >= 450 && tr.drop <= 550, `${tr.drop.toFixed(0)} m`);
+  // The drop follows the length: the average gradient is 17.2 to 18.5 % (the Race pace depends on it).
+  c(`seed ${seed}: average gradient 17..18.7 %`, tr.drop / tr.length >= 0.17 && tr.drop / tr.length <= 0.187, `${tr.drop.toFixed(0)} m over ${tr.length.toFixed(0)} m`);
   const ks = tr.sections.map((s) => s.kind);
   for (const k of ks) kinds.add(k);
   c(`seed ${seed}: starts with the start, ends with the finish jump`, ks[0] === 'start' && ks[ks.length - 1] === 'finishJump');
