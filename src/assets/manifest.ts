@@ -35,7 +35,7 @@ export interface ModelEntry {
 }
 
 /** Surface texture sets the game uses. */
-export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark'] as const;
+export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark', 'tread', 'slab'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** Model groups the game scatters. */

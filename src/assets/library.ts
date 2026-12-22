@@ -105,6 +105,9 @@ const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
   mud: { kind: 'dirt', scale: 4 },
   leaves: { kind: 'dirt', scale: 4 },
   bark: { kind: 'wood', scale: 2.4 },
+  // Scan tiles (trail tread and rock slab): without the files the trail material leaves them out.
+  tread: { kind: 'dirt', scale: 2.4 },
+  slab: { kind: 'rock', scale: 3 },
 };
 
 /**

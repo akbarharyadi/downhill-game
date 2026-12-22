@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CCBY_BIKE, CCBY_FERN, CCBY_TREES, HDRI, MODELS, RIDER, RIDER_ANIMS, SOUNDS, TEXTURES } from './catalog.mjs';
 import { OUT, kb, parseArgs } from './config.mjs';
+import { SCANS, scanScale } from './scan-bake.mjs';
 
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_TOTAL = 250 * 1024 * 1024;
@@ -27,6 +28,12 @@ export function writeManifest(args = parseArgs()) {
     const albedo = `textures/${t.id}_albedo.ktx2`;
     const nra = `textures/${t.id}_nra.ktx2`;
     if (exists(albedo) && exists(nra)) textures[t.id] = { albedo, nra, scale: t.scale };
+  }
+  // Trail detail baked from the CC BY photogrammetry scans (scan-bake.mjs).
+  for (const sc of SCANS) {
+    const albedo = `textures/${sc.id}_albedo.ktx2`;
+    const nra = `textures/${sc.id}_nra.ktx2`;
+    if (exists(albedo) && exists(nra)) textures[sc.id] = { albedo, nra, scale: scanScale(sc.id) };
   }
   const models = { tree: [], rock: [], rider: null, bike: null };
   for (const m of MODELS) {
@@ -81,9 +88,10 @@ export function checkSizes() {
 
 async function main() {
   const args = parseArgs();
-  const steps = new Set(String(args.steps || 'textures,models,hdri,audio,manifest').split(','));
+  const steps = new Set(String(args.steps || 'textures,scans,models,hdri,audio,manifest').split(','));
   steps.add('manifest');
   if (steps.has('textures')) await (await import('./textures.mjs')).buildTextures(args);
+  if (steps.has('scans')) await (await import('./scan-bake.mjs')).buildScans(args);
   if (steps.has('models')) {
     await (await import('./models.mjs')).buildModels(args);
     await (await import('./models-ccby.mjs')).buildCcbyModels(args);

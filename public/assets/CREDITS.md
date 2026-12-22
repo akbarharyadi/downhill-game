@@ -1,7 +1,7 @@
 # Asset credits and licences
 
 Most files in `public/assets/` come from CC0 (public domain) sources. CC0 does not require credit, but we credit every source anyway.
-Five 3D models are licensed under CC BY 4.0 and need the credit below. The game also shows them in the menu (Credits).
+Five 3D models and two photogrammetry scans are licensed under CC BY 4.0 and need the credit below. The game also shows them in the menu (Credits).
 The source list and the licence evidence are in `assets-raw/MANIFEST.md` (outside the repository). `tools/assets/` converted the files; the "Changes" column says what the pipeline did.
 
 ## Textures (`textures/`)
@@ -49,6 +49,15 @@ These models are licensed under Creative Commons Attribution 4.0 International (
 | `pine_wenedi.glb` | "Pine Tree [Game-ready]" | Oskar "K1TT3N" Adamczyk (https://sketchfab.com/K1TT3N) | https://sketchfab.com/3d-models/pine-tree-game-ready-dc3fbd9205cf4027a4455d1f415e0478 | CC BY 4.0 | Converted (meshopt, KTX2 with alpha); scaled to 18 m and narrowed; three levels of detail (1650, 897 and 254 triangles); recoloured and given soft crown normals in the game |
 | `birch_evolveduk.glb` | "Birch tree" | evolveduk (https://sketchfab.com/evolveduk) | https://sketchfab.com/3d-models/birch-tree-aa842dffd9654d33b8b91170ce83c172 | CC BY 4.0 | Converted (meshopt, KTX2 with alpha); scaled to 11 m; three levels of detail (7.4k, 2.8k and 0.7k triangles); recoloured and given soft crown normals in the game |
 | `fern_polypody.glb` | "Realistic HD Common polypody fern (43/55)" | PlantCatalog (https://sketchfab.com/PlantCatalog) | https://sketchfab.com/3d-models/realistic-hd-common-polypody-fern-4355-891b474098c54e8db9d5fb07b372e2c9 | CC BY 4.0 | Converted (meshopt, KTX2 with alpha); specular-glossiness material changed to base colour; scaled to 1 m; recoloured in the game |
+
+## CC BY 4.0 scans (`textures/`)
+
+Licensed under Creative Commons Attribution 4.0 International (http://creativecommons.org/licenses/by/4.0/). We changed them: `tools/assets/scan-bake.mjs` projects the scan's colour texture and its surface height straight down onto a grid, cuts one piece (`tools/assets/scan-tiles.json`), makes it seamless, evens out the baked light, and writes a colour map and a packed normal, roughness and height map. The scan meshes are not included.
+
+| Files | Asset | Author | Source | Licence | Changes |
+| ----- | ----- | ------ | ------ | ------- | ------- |
+| `tread_*` | "Jurassic MTB Trail (Top Section)" | matthewhilton (https://sketchfab.com/matthewhilton) | https://sketchfab.com/3d-models/jurassic-mtb-trail-top-section-d4f7dde2126944deb6b68f527e3b348c | CC BY 4.0 | A 2.4 m piece of the trail tread, 512 px, KTX2; normal map from the height (the 0.6 m average removed) |
+| `slab_*` | "Hall Ranch Bitter Brush Trail - The Rock Garden" | Michael.Lohr (https://sketchfab.com/Michael.Lohr) | https://sketchfab.com/3d-models/hall-ranch-bitter-brush-trail-the-rock-garden-faf077c665b84beaaa5ae237f04e3a11 | CC BY 4.0 | A 3 m piece of the rock slab band (scan units taken as 10 m), 512 px, KTX2; normal map from the height |
 
 The bike has no brand logos. The source frame carried the generic word "BICYCLE" as a decal; we removed it.
 

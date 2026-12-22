@@ -46,6 +46,16 @@
       "albedo": "textures/bark_albedo.ktx2",
       "nra": "textures/bark_nra.ktx2",
       "scale": 1.4
+    },
+    "tread": {
+      "albedo": "textures/tread_albedo.ktx2",
+      "nra": "textures/tread_nra.ktx2",
+      "scale": 2.4
+    },
+    "slab": {
+      "albedo": "textures/slab_albedo.ktx2",
+      "nra": "textures/slab_nra.ktx2",
+      "scale": 3
     }
   },
   "models": {
