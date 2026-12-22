@@ -270,13 +270,13 @@ export class Venue {
     this.rows = st.rows;
     this.drawBoard();
     if (st.beep) this.startBeep(st.beep.k, st.beep.shorts, st.beep.text);
-    if (st.clock !== '\u0000') this.drawClock(st.clock, st.clock === 'READY' ? 80 : st.clock.length > 2 ? 150 : 210);
+    this.drawClock(st.clock, st.clock === 'READY' ? 80 : st.clock.length > 2 ? 150 : 210);
     this.gateOpen = st.gateOpen;
     this.gateOpening = st.gateOpening;
     this.goAge = st.goAge;
     this.setBar();
-    // The lamps went out already when the GO text had its three seconds.
-    if (st.goAge < 0) this.lamps.forEach(lampOff);
+    // The lamps went out already when the GO text had its three seconds; during the short beeps they stay as startBeep set them.
+    if (st.goAge < 0 && (!st.beep || st.beep.k > st.beep.shorts)) this.lamps.forEach(lampOff);
   }
 
   /** The bar follows `gateOpen`: a quick lift with a small overshoot. */
