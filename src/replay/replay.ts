@@ -93,6 +93,8 @@ export class ReplayMode {
   private shotKind = '';
   private fov = 50;
   private time = 0;
+  /** The chase camera starts again behind the rider (after a seek or a cut to it). */
+  private chaseFresh = true;
   /** Debug: the last shot and the number of cuts. */
   stats = { cuts: 0, shot: '', spots: 0 };
 
@@ -137,6 +139,7 @@ export class ReplayMode {
     this.director.reset();
     this.host.helmet.reset();
     this.lookInit = false;
+    this.chaseFresh = true;
     this.ui.sync();
   }
 
@@ -155,6 +158,16 @@ export class ReplayMode {
     this.director.reset();
     this.host.helmet.reset();
     this.lookInit = false;
+    this.chaseFresh = true;
+  }
+
+  /** The chase camera for this frame (it starts behind the rider again when needed). */
+  private chase(p: RiderPose, step: number) {
+    if (this.chaseFresh) {
+      this.host.chase.setTrack(this.host.track);
+      this.chaseFresh = false;
+    }
+    this.host.chase.update(p, Math.max(step, 1e-3), false);
   }
 
   /** Photo mode: paused, free camera; leaving it goes back to the camera and the play state before. */
@@ -217,6 +230,7 @@ export class ReplayMode {
           this.stats.cuts++;
           this.stats.shot = `${kind}@${Math.round(shot.until)}`;
           if (shot.kind === 'spot') this.lookInit = false;
+          else this.chaseFresh = true;
           this.host.helmet.reset();
         }
       }
@@ -242,11 +256,11 @@ export class ReplayMode {
           cam.fov = this.fov;
           cam.updateProjectionMatrix();
         }
-      } else this.host.chase.update(p, Math.max(step, 1e-3), false);
-    } else if (this.camera === 'chase') this.host.chase.update(p, Math.max(step, 1e-3), false);
+      } else this.chase(p, step);
+    } else if (this.camera === 'chase') this.chase(p, step);
     else if ((this.camera === 'helmet' || this.camera === 'chest') && fx?.view.character && p.crash <= 0) mount = this.camera;
     else if (this.camera === 'free') this.free.update(cam, dt);
-    else this.host.chase.update(p, Math.max(step, 1e-3), false);
+    else this.chase(p, step);
     this.shotKind = kind;
     this.free.enabled = this.camera === 'free';
     // First-person cameras on the focus rider.

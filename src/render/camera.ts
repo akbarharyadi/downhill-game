@@ -43,8 +43,8 @@ export class ChaseCamera {
       const gy = tr.surface(pt.x, pt.z, sc / TRACK_STEP, false).h;
       target.set(pt.x, Math.max(gy + height, p.y + height * 0.45), pt.z);
     }
-    if (p.crash > 0) {
-      // Hold back and watch.
+    if (p.crash > 0 && this.initialised) {
+      // Hold back and watch (a camera that starts in a crash, as in a replay, first goes behind the rider).
       target.copy(this.pos);
     }
     if (!this.initialised) {

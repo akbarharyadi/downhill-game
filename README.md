@@ -157,6 +157,8 @@ The full rules are in `docs/SPEC-race.md`, section "Looks and moves real".
 
 ![Photo mode with depth of field](docs/screenshots/motion/photo-mode.jpg)
 
+`docs/screenshots/motion/` also has the four crash kinds (`crash-kinds.jpg`), the suspension on a rock garden (`suspension-rockgarden.jpg`), a trackside TV camera of a replay (`replay-tv.jpg`) and the trail stones and edge decals (`trail-detail.jpg`).
+
 Checks for this part: `npx tsx src/motion/ragdoll.test.ts`, `npx tsx src/replay/buffer.test.ts`, and in a browser `node tools/motion-check.mjs --url=<preview url>` (crashes of each kind, a rock garden, a replay and a photo). The Blender scripts are in `tools/blender/` (get-up clips and the trail detail bakes).
 
 ## Play on a phone
