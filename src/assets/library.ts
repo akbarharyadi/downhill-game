@@ -180,6 +180,8 @@ export class AssetLibrary {
   private ktx2Loader: Promise<KTX2Loader> | null = null;
   private progress: LoadProgress = { done: 0, total: 0, fraction: 0, current: '', bytes: 0, downloadTotal: 0, stored: 0, failed: [] };
   private store: AssetStore | null = null;
+  /** Set when the asset store refuses a file (quota, eviction): later downloads use the HTTP cache again. */
+  private storeFailed = false;
   private storeOpened = false;
   private manifestReady = false;
   private inFlight = new Map<string, number>();
@@ -481,11 +483,15 @@ export class AssetLibrary {
         await store.delete(key);
       }
       // The store is the cache: no second copy in the HTTP cache (cache: no-store).
-      const buf = await this.download(url, { cache: 'no-store' });
+      // After a failed put (quota, eviction) the HTTP cache is used again, so a file is not downloaded on every visit.
+      const buf = await this.download(url, this.storeFailed ? {} : { cache: 'no-store' });
       const bad = await verifyAsset(buf, t);
       if (bad) throw new Error(`the file does not match the manifest (${bad})`);
       // Store before the decoder takes the buffer (a transcoder worker can detach it).
-      if (!(await store.put(key, buf, mimeFor(t.path)))) this.log.push(`${t.path}: could not be stored`);
+      if (!(await store.put(key, buf, mimeFor(t.path)))) {
+        this.storeFailed = true;
+        this.log.push(`${t.path}: could not be stored`);
+      }
       return { buf, key, fromStore: false };
     }
     const buf = await this.download(url);

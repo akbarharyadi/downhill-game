@@ -78,6 +78,8 @@ self.addEventListener('fetch', (event) => {
         try {
           // no-cache: ask the server whether the page changed (a 304 costs almost nothing), so a deploy shows at once even with a 10 minute max-age.
           const res = await withTimeout(fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }), 4000);
+          // A redirected response (e.g. /index.html -> / on Cloudflare) cannot answer a navigation: send the browser to the new address, and do not store it.
+          if (res.redirected) return Response.redirect(res.url, 302);
           if (res.ok) void c.put(PAGE_KEY, res.clone());
           return res;
         } catch {
