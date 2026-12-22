@@ -314,6 +314,9 @@ export class CharacterRider {
   private hasSaved = false;
   private hideHead = uniform(0, 'float');
   private helmetObj: Group | null = null;
+  /** Meshes made for this rider (helmet, shoes, pads) and the kit material: freed in dispose(). The skinned geometry is shared and stays. */
+  private owned: Object3D[] = [];
+  private kitMat: MeshStandardNodeMaterial | null = null;
   /** Ankle to ball of the foot in pivot space (a flat foot, toe slightly up), and where the ankle sits above the pedal top. */
   private footVec = new Vector3(0, -0.07, -0.14);
   private ankleOff = new Vector3(0, 0.12, 0.14);
@@ -341,6 +344,7 @@ export class CharacterRider {
     this.model.rotation.y = Math.PI;
     this.holder.add(this.model);
     const mat = kitMaterial(primary, secondary, this.hideHead);
+    this.kitMat = mat;
     this.model.traverse((o) => {
       const sm = o as SkinnedMesh;
       if (sm.isSkinnedMesh) {
@@ -366,6 +370,7 @@ export class CharacterRider {
       local.decompose(h.position, h.quaternion, h.scale);
       head.add(h);
       this.helmetObj = h;
+      this.owned.push(h);
     }
     this.addShoesAndPads(ch, primary, secondary);
     this.mixer = new AnimationMixer(this.model);
@@ -405,6 +410,7 @@ export class CharacterRider {
       const world = new Matrix4().compose(bp.add(off.clone().applyQuaternion(q).multiplyScalar(sc)), q, new Vector3(sc, sc, sc));
       new Matrix4().copy(bone.matrixWorld).invert().multiply(world).decompose(obj.position, obj.quaternion, obj.scale);
       bone.add(obj);
+      this.owned.push(obj);
     };
     for (const sfx of ['l', 'r']) {
       const foot = this.bones[`foot_${sfx}` as BoneName];
@@ -660,5 +666,16 @@ export class CharacterRider {
   dispose() {
     this.mixer.stopAllAction();
     this.holder.removeFromParent();
+    this.kitMat?.dispose();
+    for (const root of this.owned) {
+      root.removeFromParent();
+      root.traverse((o) => {
+        const m = o as Mesh;
+        if (!m.isMesh) return;
+        m.geometry.dispose();
+        for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+      });
+    }
+    this.owned = [];
   }
 }
