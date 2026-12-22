@@ -310,6 +310,8 @@ export class CharacterRider {
   private celebrating = false;
   private time = 0;
   private saved = new Map<Bone, Quaternion>();
+  private savedPelvis = new Vector3();
+  private hasSaved = false;
   private hideHead = uniform(0, 'float');
   private helmetObj: Group | null = null;
   /** Ankle to ball of the foot in pivot space (a flat foot, toe slightly up), and where the ankle sits above the pedal top. */
@@ -557,14 +559,31 @@ export class CharacterRider {
       this.holder.position.set(0.3 * clamp(t * 3, 0, 1), -0.85, -1.3 * clamp(t * 2, 0, 1));
     } else this.holder.position.set(0, 0, 0);
 
+    // Undo last frame's IK first. three.js writes a bone only when its clip value changes from the frame before,
+    // so on a steady clip the IK rotations would otherwise add up frame after frame (the torso would spin).
+    if (this.hasSaved) {
+      for (const [bone, q] of this.saved) bone.quaternion.copy(q);
+      this.bones.pelvis?.position.copy(this.savedPelvis);
+    }
     this.mixer.update(dt);
     this.pivot.updateMatrixWorld(true);
     if (this.contacts && !this.contactInit) this.initContacts();
-    if (this.ik < 0.01 || !this.bones.pelvis) return;
+    if (this.ik < 0.01 || !this.bones.pelvis) {
+      this.hasSaved = false;
+      return;
+    }
 
     const B = this.bones;
-    for (const n of BONES) if (B[n]) this.saved.set(B[n], B[n].quaternion.clone());
-    const pelvisPos = B.pelvis.position.clone();
+    for (const n of BONES) {
+      const b = B[n];
+      if (!b) continue;
+      const q = this.saved.get(b);
+      if (q) q.copy(b.quaternion);
+      else this.saved.set(b, b.quaternion.clone());
+    }
+    this.savedPelvis.copy(B.pelvis.position);
+    this.hasSaved = true;
+    const pelvisPos = this.savedPelvis;
 
     // ---- pelvis over the bike: seated when idle, standing attack position when riding
     const crouch = p.crouch;
@@ -633,7 +652,7 @@ export class CharacterRider {
 
     // ---- blend with the clip pose by the IK weight (fades out in a crash, back in after it)
     if (this.ik < 0.999) {
-      for (const [bone, q] of this.saved) bone.quaternion.copy(q.slerp(bone.quaternion, this.ik));
+      for (const [bone, q] of this.saved) bone.quaternion.copy(_q.copy(q).slerp(bone.quaternion, this.ik));
       B.pelvis.position.lerpVectors(pelvisPos, B.pelvis.position, this.ik);
     }
   }
