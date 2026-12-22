@@ -12,7 +12,7 @@ import type { UI, SplitChip } from '../ui/ui';
 import { formatTime } from '../util/math';
 import { raceCourse, type RaceCourse } from './course';
 import { GhostPlayer, GhostRecorder, type GhostRun } from './ghost';
-import { loadHotSeat, loadPb, markTipShown, offerHotSeat, savePbIfBetter, tipsShown, type HotSeat } from './records';
+import { discardRecord, loadHotSeat, loadPb, markTipShown, offerHotSeat, savePbIfBetter, tipsShown, type HotSeat } from './records';
 import { Commentator, deltaText } from './commentator';
 
 /** What the Race run needs to know about a rider (the game's rider entry has these). */
@@ -57,6 +57,8 @@ export interface RaceDeps {
   ghosts: boolean;
   /** First-run riding tips. */
   tips: boolean;
+  /** A solo run (no room): the AI riders' times may be kept as the stored hot seat. */
+  solo: boolean;
   /** Multiplayer: our split goes to the host; the host also sends its AI riders' splits. */
   sendSplit?: (id: string, i: number, time: number, pen: number) => void;
 }
@@ -76,6 +78,8 @@ export class RaceRun {
   private hot: HotSeat | null;
   /** The room's best finisher (multiplayer), from the host. */
   private roomHot: { name: string; time: number } | null = null;
+  /** The best finisher of this room that is not stored: remote riders and the host's AI riders. Memory only. */
+  private memHot: HotSeat | null = null;
   private ghostSlots: GhostSlot[] = [];
   private ghostsOn: boolean;
   private comm = new Commentator();
@@ -104,7 +108,14 @@ export class RaceRun {
   }
 
   private addGhost(run: GhostRun, label: string) {
-    const player = new GhostPlayer(run);
+    let player: GhostPlayer;
+    try {
+      player = new GhostPlayer(run);
+    } catch {
+      // A damaged record (bad base64): remove it so the next run starts clean.
+      discardRecord(this.d.track.seed, run);
+      return;
+    }
     if (player.length < 2) return;
     const view = new RiderView(this.d.assets, run.ai ? 5 : 4);
     view.addTo(this.d.scene);
@@ -152,10 +163,9 @@ export class RaceRun {
 
   /** The hot-seat holder now: the room's best or the stored record, whichever is faster. */
   hotSeat(): { name: string; time: number } | null {
-    const a = this.roomHot;
-    const b = this.hot;
-    if (a && (!b || a.time < b.time)) return a;
-    return b ? { name: b.name, time: b.time } : null;
+    let best: { name: string; time: number } | null = this.hot ? { name: this.hot.name, time: this.hot.time } : null;
+    for (const c of [this.roomHot, this.memHot]) if (c && (!best || c.time < best.time)) best = { name: c.name, time: c.time };
+    return best;
   }
 
   setRoomHotSeat(h: { name: string; time: number } | null) {
@@ -182,11 +192,13 @@ export class RaceRun {
     let best: { time: number; name: string } | null = null;
     for (const [id, t] of this.riders) {
       const v = t.splits[i];
-      if (id === self || v === undefined) continue;
+      if (id === self || v === undefined || v < 0) continue;
       if (!best || v < best.time) best = { time: v, name: this.names.get(id) ?? id };
     }
-    const h = this.hot;
-    if (h && h.splits[i] !== undefined && (!best || h.splits[i] < best.time)) best = { time: h.splits[i], name: h.name };
+    for (const h of [this.hot, this.memHot]) {
+      const v = h?.splits[i];
+      if (h && v !== undefined && v >= 0 && (!best || v < best.time)) best = { time: v, name: h.name };
+    }
     return best;
   }
 
@@ -222,7 +234,7 @@ export class RaceRun {
   private localSplit(r: RaceRider, i: number, time: number) {
     const chips: SplitChip[] = [];
     const pbT = this.pb?.splits[i];
-    if (pbT !== undefined) {
+    if (pbT !== undefined && pbT >= 0) {
       const dt = time - pbT;
       chips.push({ text: deltaText(dt), sub: 'YOUR BEST', kind: dt < 0 ? 'green' : 'red' });
     }
@@ -304,8 +316,12 @@ export class RaceRun {
     const splits = t.splits.map((x) => x ?? -1);
     const run = t.recorder.finish({ seed, name: r.name, time, splits, trap: t.trap, ai: r.isAi });
     const before = this.hotSeat();
-    const took = offerHotSeat(seed, { name: r.name, time, splits, ai: r.isAi, ghost: run.n > 10 ? run : null });
-    if (took) this.hot = loadHotSeat(seed);
+    const entry: HotSeat = { name: r.name, time, splits, ai: r.isAi, ghost: run.n > 10 ? run : null };
+    // Only our own run, and the AI riders of a solo run, are written to localStorage. Riders of a room (a stranger
+    // can send any time) stay in memory for this room only.
+    if (r.kind === 'local' || (r.kind === 'ai' && this.d.solo)) {
+      if (offerHotSeat(seed, entry)) this.hot = loadHotSeat(seed);
+    } else if (time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
     if (r.kind === 'local') {
       const oldPb = this.pb;
       const isPb = savePbIfBetter(run);

@@ -189,12 +189,23 @@ function fromBase64(s: string): Uint8Array {
   return out;
 }
 
+/** True for a string that atob accepts: base64 characters, padded to a multiple of 4. */
+function isBase64(s: unknown): s is string {
+  return typeof s === 'string' && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s);
+}
+
 /** True when a value read back from storage looks like a ghost run for this seed. */
 export function isGhostRun(v: unknown, seed: number): v is GhostRun {
   if (typeof v !== 'object' || v === null) return false;
   const r = v as Record<string, unknown>;
   return (
     r.v === 1 &&
+    isBase64(r.data) &&
+    typeof r.n === 'number' &&
+    Number.isInteger(r.n) &&
+    r.n >= 0 &&
+    r.n <= 20000 &&
+    (r.data as string).length >= Math.floor((r.n * BYTES * 4) / 3) - 4 &&
     r.seed === seed &&
     typeof r.name === 'string' &&
     typeof r.time === 'number' &&

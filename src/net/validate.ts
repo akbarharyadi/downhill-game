@@ -250,7 +250,49 @@ export const HIT_CHECK = {
   trailMs: 1200,
   /** A claimed closing speed is cut to the speed difference we see plus this (m/s): room for a shove lunge. */
   relSlack: 8,
+  /** The same attacker takes the same victim down at most once in this time (ms). */
+  takedownPairMs: 8000,
 };
+
+/** A remote rider whose snapshots move faster than `maxSpeed` (plus `slack` m) is a cheat or a teleport: it is not solid. */
+export const MOTION = { maxSpeed: 45, slack: 6, suspectMs: 4000, maxReported: 50 };
+
+/**
+ * Watches the snapshots of one remote rider. A snapshot that is further from the last one than a rider can
+ * travel in the time between them (or that reports an impossible speed) makes the rider untouchable for a few
+ * seconds: it cannot hit anyone, and nobody can hit it through it. A checkpoint reset looks the same, and the
+ * rider is also immune for a moment after it.
+ */
+export class MotionWatch {
+  private ax = NaN;
+  private az = 0;
+  private at = 0;
+  /** The clock time (ms) until which the rider is suspect. */
+  until = 0;
+  /** Jumps seen so far (for tests and debugging). */
+  jumps = 0;
+
+  /** Add a snapshot. Returns true when it is a jump. */
+  push(now: number, x: number, z: number, speed: number): boolean {
+    let jump = speed > MOTION.maxReported;
+    if (Number.isFinite(this.ax)) {
+      const allowed = (MOTION.maxSpeed * Math.max(0, now - this.at)) / 1000 + MOTION.slack;
+      if (Math.hypot(x - this.ax, z - this.az) > allowed) jump = true;
+    }
+    this.ax = x;
+    this.az = z;
+    this.at = now;
+    if (jump) {
+      this.jumps++;
+      this.until = now + MOTION.suspectMs;
+    }
+    return jump;
+  }
+
+  suspect(now: number): boolean {
+    return now < this.until;
+  }
+}
 
 export interface TrailPoint {
   /** Clock time (ms). */
@@ -269,6 +311,8 @@ export interface HitView {
   now: number;
   /** When we last accepted a hit from this attacker (ms), if ever. */
   lastAcceptedAt?: number;
+  /** When this attacker last took us down (ms), if ever. */
+  lastTakedownAt?: number;
 }
 
 /** `px/pz`: our own position that the hit matched (where the attacker saw us). */
@@ -292,6 +336,7 @@ export function checkHit(h: HitData, v: HitView): HitVerdict {
   if (!v.attacker) return { ok: false, reason: 'unknown attacker' };
   if (!v.victim.canCrash) return { ok: false, reason: 'immune' };
   if (v.lastAcceptedAt !== undefined && v.now - v.lastAcceptedAt < C.rateMs) return { ok: false, reason: 'rate' };
+  if (v.lastTakedownAt !== undefined && v.now - v.lastTakedownAt < C.takedownPairMs) return { ok: false, reason: 'pair limit' };
   if (!(Math.abs(h.time - v.raceTime) <= C.timeTol)) return { ok: false, reason: 'time' };
   const a = v.attacker;
   const far = distToSegment(h.x, h.z, a.x - a.vx * C.attackerLag, a.z - a.vz * C.attackerLag, a.x + a.vx * C.attackerLead, a.z + a.vz * C.attackerLead);
@@ -330,12 +375,36 @@ export function checkHit(h: HitData, v: HitView): HitVerdict {
 
 // ------------------------------------------------------------------ split check (host side)
 
-/** Fastest believable progress (m/s) along the course: the Race clamp is 25 m/s on the ground. */
-export const SPLIT_MAX_SPEED = 30;
+/**
+ * What the host believes from a remote rider, per mode. Race is capped at 25 m/s on the ground (honest runs take
+ * 199 to 210 s on 2526 m), so a progress above 26 m/s is a forged one. Head-to-head has boost and a ground limit of
+ * 48 m/s. `wallFloor` is the lowest share of the host's own clock that a reported time may have: a slow device
+ * runs its clock slow, but a rider cannot be much faster than the host's clock.
+ */
+export const PROGRESS_LIMITS: Record<GameMode, { speed: number; wallFloor: number }> = {
+  race: { speed: 26, wallFloor: 0.95 },
+  h2h: { speed: 40, wallFloor: 0.7 },
+};
+
+/** The most track progress (m) a remote rider can have made after `wall` seconds, with a small allowance. */
+export function creditedProgress(mode: GameMode, wall: number): number {
+  return PROGRESS_LIMITS[mode].speed * Math.max(0, wall) + 10;
+}
+
+/**
+ * Host: the finish time (with the penalty) that is believed for a reported `time`. A low time is not rejected, but it
+ * is raised to the progress limit of the mode and to the floor from the host's clock.
+ */
+export function believedTime(mode: GameMode, time: number, pen: number, wall: number, distance: number, minTime = 0): number {
+  const L = PROGRESS_LIMITS[mode];
+  return Math.max(time, wall * L.wallFloor, distance / L.speed, minTime) + pen;
+}
 
 export interface SplitView {
   /** Split points (track s), from the deterministic course. */
   splitS: readonly number[];
+  /** The game mode: it sets the speed limit and the clock floor. */
+  mode: GameMode;
   startS: number;
   /** The most progress (track s) the host has seen and can believe from this rider. */
   credS: number;
@@ -362,6 +431,5 @@ export function checkSplit(i: number, time: number, pen: number, v: SplitView): 
   if (!(time >= v.lastTime)) return { ok: false, reason: 'time went back' };
   if (!(pen >= v.lastPen) || pen % 5 !== 0) return { ok: false, reason: 'bad penalty' };
   if (!(v.credS >= v.splitS[i] - 15)) return { ok: false, reason: 'not seen there' };
-  const least = (v.splitS[i] - v.startS) / SPLIT_MAX_SPEED;
-  return { ok: true, time: Math.max(time, v.wall * 0.7, least) + pen };
+  return { ok: true, time: believedTime(v.mode, time, pen, v.wall, v.splitS[i] - v.startS) };
 }

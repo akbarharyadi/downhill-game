@@ -1,5 +1,5 @@
 // Run: npx tsx src/net/validate.test.ts
-import { HIT_CHECK, MAX_HIT_REL, RateLimiter, STATE_LEN, checkHit, checkSplit, parseClientMsg, parseHostMsg, sanitisePlayers, sanitiseResults, sanitiseState, type HitView, type SplitView } from './validate';
+import { HIT_CHECK, MAX_HIT_REL, MOTION, MotionWatch, PROGRESS_LIMITS, RateLimiter, believedTime, creditedProgress, STATE_LEN, checkHit, checkSplit, parseClientMsg, parseHostMsg, sanitisePlayers, sanitiseResults, sanitiseState, type HitView, type SplitView } from './validate';
 import { MAX_SPLITS } from '../race/course';
 import { PROTOCOL_VERSION } from './protocol';
 
@@ -123,7 +123,7 @@ check('host hot seat null', parseHostMsg({ t: 'hotseat', hot: null })?.t === 'ho
 check('host hot seat bad time', parseHostMsg({ t: 'hotseat', hot: { name: 'A', time: -1 } }) === null && parseHostMsg({ t: 'hotseat', hot: { name: 'A', time: 'x' } }) === null);
 
 // The host checks a split: course with splits at 500, 1000, 1500, 2000 m from a start at 14 m.
-const sv = (o: Partial<SplitView> = {}): SplitView => ({ splitS: [500, 1000, 1500, 2000], startS: 14, credS: 1005, wall: 80, last: 0, lastTime: 40, lastPen: 0, ...o });
+const sv = (o: Partial<SplitView> = {}): SplitView => ({ splitS: [500, 1000, 1500, 2000], mode: 'race', startS: 14, credS: 1005, wall: 80, last: 0, lastTime: 40, lastPen: 0, ...o });
 const s1 = checkSplit(1, 79, 0, sv());
 check('split accepted', s1.ok && s1.time === 79);
 const s2 = checkSplit(1, 79, 5, sv());
@@ -136,7 +136,58 @@ check('split with a penalty that went down ignored', !checkSplit(1, 79, 0, sv({ 
 check('split with an odd penalty ignored', !checkSplit(1, 79, 3, sv()).ok);
 check('split index out of range ignored', !checkSplit(4, 79, 0, sv({ credS: 3000 })).ok);
 const low = checkSplit(1, 41, 0, sv());
-check('split time too low is raised to what the host can believe', low.ok && low.time >= 80 * 0.7 && low.time >= (1000 - 14) / 30);
+check('split time too low is raised to what the host can believe', low.ok && low.time >= 80 * 0.95 && low.time >= (1000 - 14) / 26);
+// A forged fast Race: 39 m/s. At 63 s the host has seen at most 26 m/s of progress, so a finish is not believable.
+const fast = checkSplit(3, 51, 0, sv({ credS: 2000, wall: 52 }));
+check('Race split 3 (2000 m) at 51 s is raised to the 26 m/s limit', fast.ok && fast.time >= (2000 - 14) / 26);
+check('Head-to-head keeps its own limits', PROGRESS_LIMITS.h2h.speed === 40 && PROGRESS_LIMITS.h2h.wallFloor === 0.7 && PROGRESS_LIMITS.race.speed < 30);
+check('Race credits at most 26 m/s of progress', creditedProgress('race', 63) < 14 + 1700 && creditedProgress('h2h', 63) > 2000);
+const honest = believedTime('race', 205, 0, 206, 2526);
+check('an honest Race finish keeps its time', honest === 205);
+const forged = believedTime('race', 63.15, 0, 63.5, 2526);
+check('a forged 63 s Race finish is raised to the speed limit and the clock floor', forged >= 2526 / 26 && forged >= 63.5 * 0.95);
+check('a Race finish gets its penalty on top', believedTime('race', 205, 10, 206, 2526) === 215);
+check('Head-to-head: a 0.7 clock floor, a 40 m/s limit', believedTime('h2h', 30, 0, 100, 2526) === 70 && believedTime('h2h', 90, 0, 100, 2526) === 90);
+
+// Takedown limits: one takedown per attacker and victim in 8 s.
+const hv = (o: Partial<HitView> = {}): HitView => ({
+  trail: [],
+  victim: { x: 0, z: 0, vx: 0, vz: -10, canCrash: true },
+  attacker: { x: 0.9, z: 0, vx: 0, vz: -10 },
+  raceTime: 30,
+  now: 100000,
+  ...o,
+});
+const hh = { x: 0.9, z: 0, rel: 5, time: 30 };
+check('a first hit is accepted', checkHit(hh, hv()).ok);
+check('a second takedown by the same attacker in 8 s is refused', !checkHit(hh, hv({ lastTakedownAt: 100000 - 5000 })).ok);
+check('the same attacker may take down again after 8 s', checkHit(hh, hv({ lastTakedownAt: 100000 - 9000 })).ok);
+check('a hit from a different attacker is not limited by the pair', checkHit(hh, hv({ lastTakedownAt: undefined })).ok);
+check('the pair limit is 8 s', HIT_CHECK.takedownPairMs === 8000);
+
+// A rider whose snapshots jump is untouchable for a few seconds.
+const w = new MotionWatch();
+let t = 1000;
+let jumped = false;
+for (let i = 0; i < 100; i++) jumped = w.push((t += 50), 0, -i * 0.5, 10) || jumped; // 10 m/s, 20 snapshots a second
+check('a normal rider is never suspect', !jumped && !w.suspect(t));
+const gap = new MotionWatch();
+gap.push(1000, 0, 0, 10);
+gap.push(2000, 0, -30, 30); // 1 s later, 30 m: fine
+check('a fast but possible move is not a jump', !gap.suspect(2000));
+gap.push(2100, 0, -330, 30); // 300 m in 0.1 s
+check('a 300 m jump in 0.1 s makes the rider suspect', gap.suspect(2100) && gap.jumps === 1);
+check('the rider is suspect for a few seconds', gap.suspect(2100 + MOTION.suspectMs - 1) && !gap.suspect(2100 + MOTION.suspectMs + 1));
+const burst = new MotionWatch();
+burst.push(1000, 0, 0, 20);
+burst.push(1001, 0, -1, 20); // a packet burst after a stall: two snapshots 1 ms apart
+check('a packet burst is not a jump', !burst.suspect(1001));
+const copy = new MotionWatch();
+copy.push(1000, 500, 500, 10);
+copy.push(1050, 12, -3, 10); // the attacker copies the victim's state from far away
+check('a copy of the victim state from far away is a jump', copy.suspect(1050));
+const spd = new MotionWatch();
+check('an impossible reported speed is a jump', spd.push(1000, 0, 0, 120) && spd.suspect(1000));
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
 process.exit(fails ? 1 : 0);

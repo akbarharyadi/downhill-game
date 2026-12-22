@@ -17,7 +17,7 @@ import { emptyInput, type RiderInput } from './input/types';
 import { ContactSystem, CONTACT, bodyOf, bounce, coreNormal, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
 import { startSlot } from './physics/grid';
 import type { Neighbour } from './ai/ai';
-import { checkHit, checkSplit, type TrailPoint } from './net/validate';
+import { MotionWatch, believedTime, checkHit, checkSplit, creditedProgress, type TrailPoint } from './net/validate';
 import type { HitData, HotSeatInfo } from './net/protocol';
 import type { GameMode } from './physics/tuning';
 import { RaceRun } from './race/run';
@@ -59,6 +59,10 @@ interface RiderEntry {
   trail: TrailPoint[];
   /** Riders we own: when we last accepted a hit from each attacker (ms). */
   hitAt: Map<string, number>;
+  /** Riders we own: when each attacker last took us down (ms). One takedown per attacker in a few seconds. */
+  takedownAt: Map<string, number>;
+  /** Remote riders: a rider whose snapshots jump cannot touch or hit anyone for a few seconds. */
+  watch: MotionWatch;
 }
 
 interface Settings {
@@ -80,8 +84,6 @@ interface Settings {
 }
 
 const STEP = 1 / 120;
-/** Fastest progress along the track (m/s) that the host believes from a remote rider. The ground limit is 48. */
-const MAX_PROGRESS_SPEED = 40; // honest top speed with boost is about 33 m/s
 const COUNTDOWN = 3.5;
 /** Race start hut: five short beeps a second apart, then the long one (the clock starts on it). */
 const RACE_COUNTDOWN = 6.3;
@@ -744,6 +746,8 @@ export class Game {
         nb: { id: p.id, s: tr.startS, d: 0, x: 0, z: 0, speed: 0, active: false },
         trail: [],
         hitAt: new Map(),
+        takedownAt: new Map(),
+        watch: new MotionWatch(),
       };
       entry.contact.pose = entry.pose;
       // Head-to-head: the start grid, two riders per row, so no two bikes overlap at the gate. Race: every rider
@@ -786,6 +790,7 @@ export class Game {
         selfId: this.selfId,
         ghosts: this.settings.ghosts,
         tips: this.settings.tips,
+        solo: !net,
         sendSplit: net ? (id, i, time, pen) => !this.hostLost && net.sendSplit(id, i, time, pen) : undefined,
       });
       for (const r of this.riders) {
@@ -850,7 +855,7 @@ export class Game {
     if (pen % 5 !== 0 || (seen && pen < seen.pen)) return null;
     // A low time is not rejected (a hidden tab or a slow device runs the rider's clock slow),
     // but it is raised to what the host can believe, so it cannot beat honest riders by much.
-    return Math.max(time, wall * 0.7, (tr.finishS - tr.startS) / MAX_PROGRESS_SPEED) + pen;
+    return believedTime(this.mode, time, pen, wall, tr.finishS - tr.startS);
   }
 
   /** Host: is this split message from a remote rider believable? Returns the split time (penalty in it), or null. */
@@ -861,6 +866,7 @@ export class Game {
     const seen = this.splitSeen.get(id) ?? { last: -1, time: 0, pen: 0 };
     const v = checkSplit(i, time, pen, {
       splitS: this.race.course.splits,
+      mode: this.mode,
       startS: this.track.startS,
       credS: e.credS,
       wall: (performance.now() - this.countdownEnd) / 1000,
@@ -900,9 +906,10 @@ export class Game {
     if (this.net?.isHost) {
       // Host: remember how far the rider can really be by now (used to check a finish).
       const wall = Math.max(0, (now - this.countdownEnd) / 1000);
-      e.credS = Math.max(e.credS, Math.min(pose.s, this.track.startS + MAX_PROGRESS_SPEED * wall + 10));
+      e.credS = Math.max(e.credS, Math.min(pose.s, this.track.startS + creditedProgress(this.mode, wall)));
     }
     e.buffer.push(now, pose);
+    e.watch.push(now, pose.x, pose.z, pose.speed);
     e.lastStateAt = now;
     if (d.finishTime !== null && e.finishTime === null) {
       e.finishTime = d.finishTime;
@@ -1328,7 +1335,7 @@ export class Game {
         nb.speed = p.speed;
         // A remote rider that sends nothing for a second is not solid (we do not know where it is).
         const fresh = now - r.lastStateAt < 1000;
-        nb.active = fresh && p.crash <= 0 && !p.ghost && r.finishTime === null;
+        nb.active = fresh && p.crash <= 0 && !p.ghost && r.finishTime === null && !r.watch.suspect(now);
         r.contact.active = nb.active && this.debugRemoteContact && this.mode !== 'race';
         // Velocity: the reported speed along the bike, the sideways part from the snapshots (a shove lunge).
         const v = r.buffer ? r.buffer.velocity(now, this.tmpVel) : { x: 0, z: 0 };
@@ -1475,6 +1482,7 @@ export class Game {
       raceTime: this.raceTime,
       now,
       lastAcceptedAt: victim.hitAt.get(from),
+      lastTakedownAt: victim.takedownAt.get(from),
     });
     if (!verdict.ok) return ignore(verdict.reason);
     victim.hitAt.set(from, now);
@@ -1504,6 +1512,7 @@ export class Game {
     }
     sim.applyImpulse(nrm.nx * dv, nrm.nz * dv);
     if (sim.knockDown(`Taken down by ${attacker.name}`)) {
+      victim.takedownAt.set(from, now);
       this.hitStats.accepted++;
       this.contact.stats.takedowns++;
       this.logContact(`takedown by hit ${from} -> ${to} (${j.kind}, rel ${verdict.rel.toFixed(1)})`);
