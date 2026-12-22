@@ -57,7 +57,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowMapSize: 2048,
       shadowBox: 45,
       post: { ao: false, bloom: true, motionBlur: false, grade: true },
-      world: { antiTile: true, grassDensity: 0.55, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8 },
+      world: { antiTile: true, grassDensity: 0.45, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8 },
       atmosphere: { shafts: 0.7, leaves: 260, dust: 192 },
     };
   return {
@@ -67,7 +67,7 @@ export function qualityPreset(level: QualityLevel): Quality {
     shadowMapSize: 4096,
     shadowBox: 60,
     post: { ao: true, bloom: true, motionBlur: true, grade: true },
-    world: { antiTile: true, grassDensity: 1.1, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1 },
+    world: { antiTile: true, grassDensity: 0.8, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1 },
     atmosphere: { shafts: 1, leaves: 520, dust: 320 },
   };
 }
@@ -76,10 +76,12 @@ export function qualityPreset(level: QualityLevel): Quality {
 export class Renderer {
   readonly renderer: WebGPURenderer;
   readonly scene = new Scene();
-  readonly camera = new PerspectiveCamera(68, 1, 0.1, 4000);
+  readonly camera = new PerspectiveCamera(68, 1, 0.1, 16000);
   readonly sun = new DirectionalLight(0xfff1dc, 3.2);
   readonly hemi = new HemisphereLight(0xcfe3ff, 0x4a5a3a, 0.35);
   readonly sunDir = new Vector3(-0.45, 0.75, 0.35).normalize();
+  /** Colour of the air far away (for the aerial perspective of the distant mountains). */
+  readonly haze = new Color(0x9fbcd8);
   backend = 'unknown';
   private pipeline: RenderPipeline | null = null;
   /** 0..1 motion blur strength, set from the rider's speed each frame. */
@@ -93,10 +95,12 @@ export class Renderer {
     const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
     this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance', forceWebGL });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality.pixelRatio));
-    // AgX by default; ?tonemap=aces switches to ACES Filmic for comparison.
-    const aces = new URLSearchParams(location.search).get('tonemap') === 'aces';
-    this.renderer.toneMapping = aces ? ACESFilmicToneMapping : AgXToneMapping;
-    this.renderer.toneMappingExposure = aces ? 0.9 : 1.0;
+    // ACES Filmic by default (the contrast and colour of camera footage); ?tonemap=agx switches to AgX for comparison.
+    const agx = new URLSearchParams(location.search).get('tonemap') === 'agx';
+    this.renderer.toneMapping = agx ? AgXToneMapping : ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = agx ? 1.4 : 1.1;
+    // Dither the 8-bit output: no banding in the sky gradient and the fog.
+    this.renderer.dithering = true;
     this.renderer.shadowMap.enabled = quality.shadows;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.domElement.id = 'game-canvas';
@@ -109,7 +113,7 @@ export class Renderer {
     this.sun.castShadow = quality.shadows;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
-    this.sun.shadow.radius = 3;
+    this.sun.shadow.radius = 1.5;
     this.applyShadowBox();
     // The local rider's helmet is on its own layer (hidden from the helmet camera); it still casts a shadow.
     this.sun.shadow.camera.layers.enable(HELMET_LAYER);
@@ -161,17 +165,19 @@ export class Renderer {
     // Slightly warm afternoon sun.
     this.sun.color.copy(sky.sunColor).multiply(new Color(1.0, 0.9, 0.76));
     if (sky.real) {
-      // Under the canopy most of the sky is hidden: less sky light, so the sun patches stand out.
-      this.scene.environmentIntensity = 0.3;
-      this.scene.backgroundIntensity = 1;
-      this.sun.intensity = 4.8;
-      this.hemi.intensity = 0.08;
-      // Haze between the trees: a warm grey-green that the far forest fades into.
-      const fog = sky.horizon.clone().lerp(new Color(0.55, 0.58, 0.5), 0.55);
+      // A strong sun and little sky light: crisp sun patches and dark shade under the canopy, like camera footage
+      // on a clear day. The sky is a little brighter than the exposure of the forest (slightly blown out).
+      this.scene.environmentIntensity = 0.5;
+      this.scene.backgroundIntensity = 1.45;
+      this.sun.intensity = 6.2;
+      this.hemi.intensity = 0.05;
+      // Light haze between the trees: the colour of the sky at the horizon, a little greyer.
+      const fog = sky.horizon.clone().lerp(new Color(0.62, 0.66, 0.66), 0.4);
       const l = Math.max(fog.r, fog.g, fog.b);
-      if (l > 0.7) fog.multiplyScalar(0.7 / l);
+      if (l > 0.75) fog.multiplyScalar(0.75 / l);
       (this.scene.fog as FogExp2).color.copy(fog);
-      (this.scene.fog as FogExp2).density = 0.0055;
+      (this.scene.fog as FogExp2).density = 0.0032;
+      this.haze.copy(fog);
     } else {
       this.scene.environmentIntensity = 0.55;
       this.sun.intensity = 2.6;
@@ -225,8 +231,11 @@ export class Renderer {
       // Motion blur samples a texture, so it runs on the scene pass output directly.
       // No blur on the sky (depth at the far plane): its velocity is not meaningful.
       const notSky = float(1).sub(step(0.99995, scenePass.getTextureNode('depth').r));
-      const vel = scenePass.getTextureNode('velocity').mul(this.blurAmount).mul(notSky);
-      rgb = motionBlur(color, vel, int(12)).rgb;
+      // The blur length is limited (2 % of the screen): fast parts such as the wheel spokes would otherwise show
+      // as separate copies.
+      const v0 = scenePass.getTextureNode('velocity').xy.mul(this.blurAmount).mul(notSky);
+      const vel = v0.mul(float(0.02).div(v0.length().max(0.02)));
+      rgb = motionBlur(color, vel, int(16)).rgb;
     }
     if (p.ao) {
       const aoPass = ao(scenePass.getTextureNode('depth'), null as unknown as Node, this.camera);
@@ -242,12 +251,15 @@ export class Renderer {
       rgb = rgb.add(b.rgb);
     }
     if (p.grade) {
-      // Slightly warm highlights, cool shadows, a touch more contrast and a soft vignette.
-      const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722));
-      const warm = mix(vec3(0.96, 0.99, 1.04), vec3(1.04, 1.0, 0.95), lum.div(lum.add(0.6)));
+      // Film-like grade in linear light: more contrast around mid grey (applied to the luminance, so hues stay),
+      // a little more saturation, slightly warm highlights and cool shadows, and a soft vignette.
+      const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(1e-4);
+      const lum2 = lum.div(0.18).pow(1.08).mul(0.18);
+      rgb = rgb.mul(lum2.div(lum));
+      const warm = mix(vec3(0.97, 0.995, 1.03), vec3(1.03, 1.0, 0.96), lum2.div(lum2.add(0.5)));
       rgb = rgb.mul(warm);
-      rgb = mix(vec3(lum, lum, lum), rgb, 1.18);
-      const vig = screenUV.distance(vec3(0.5, 0.5, 0).xy).remapClamp(0.45, 0.95, 1, 0.78);
+      rgb = mix(vec3(lum2, lum2, lum2), rgb, 1.1);
+      const vig = screenUV.distance(vec2(0.5, 0.5)).remapClamp(0.45, 0.95, 1, 0.82);
       rgb = rgb.mul(vig);
       // Helmet camera: a darker vignette.
       const vigLens = screenUV.distance(vec2(0.5, 0.5)).remapClamp(0.35, 0.9, 1, 0.62);
