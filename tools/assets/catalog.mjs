@@ -1,0 +1,84 @@
+// What the pipeline converts, from which raw file, and how the game uses it.
+// Every source here is CC0 (see assets-raw/MANIFEST.md and public/assets/CREDITS.md).
+
+/**
+ * Terrain and surface texture sets. Each becomes two KTX2 files:
+ *   <id>_albedo.ktx2  ETC1S, sRGB colour
+ *   <id>_nra.ktx2     UASTC + Zstandard, linear: R,G = normal XY (OpenGL), B = roughness, A = ambient occlusion
+ * `scale` is the world size in metres of one texture repeat.
+ */
+export const TEXTURES = [
+  { id: 'trail', src: { ph: 'rocky_trail' }, scale: 3.2 },
+  { id: 'dirt', src: { ph: 'forest_ground_04' }, scale: 3.0 },
+  { id: 'gravel', src: { ph: 'rocks_ground_01' }, scale: 2.4 },
+  { id: 'forest', src: { ph: 'forest_leaves_04' }, scale: 2.8 },
+  { id: 'grass', src: { acg: 'Ground037' }, scale: 3.6 },
+  { id: 'rock', src: { ph: 'rock_face_03' }, scale: 7 },
+  { id: 'mud', src: { ph: 'brown_mud_02' }, scale: 3.4 },
+  // Bark for the trees and the kickers, taken from the Poly Haven dead tree trunk scan.
+  { id: 'bark', src: { phModel: 'dead_tree_trunk' }, scale: 1.4, size: 1024 },
+];
+
+/**
+ * Models. `target` is the triangle budget per mesh after simplification.
+ * `split` makes each mesh node of the file its own variant in the game.
+ */
+export const MODELS = [
+  { id: 'rock_07', src: { phModel: 'rock_07' }, target: 3000, group: 'rock', scale: 9 },
+  { id: 'rock_09', src: { phModel: 'rock_09' }, target: 2500, group: 'rock', scale: 16 },
+  { id: 'rock_moss_set_01', src: { phModel: 'rock_moss_set_01' }, target: 2500, group: 'rock', split: true, scale: 0.75 },
+  { id: 'tree_stump_01', src: { phModel: 'tree_stump_01' }, target: 3500, group: 'stump', scale: 1 },
+  { id: 'tree_stump_02', src: { phModel: 'tree_stump_02' }, target: 3500, group: 'stump', scale: 1 },
+  { id: 'dead_tree_trunk', src: { phModel: 'dead_tree_trunk' }, target: 3500, group: 'trunk', scale: 1.6 },
+  { id: 'pine_roots', src: { phModel: 'pine_roots' }, target: 3000, group: 'root', split: true, scale: 1.2 },
+  { id: 'dry_branches_medium_01', src: { phModel: 'dry_branches_medium_01' }, target: 1800, group: 'branch', split: true, scale: 1.4 },
+  { id: 'fern_02', src: { phModel: 'fern_02' }, target: 1600, group: 'fern', split: true, scale: 1.1 },
+];
+
+/**
+ * The Scots pine from assets-raw/manual (optional). Three LODs from one source:
+ * LOD0 is the source mesh, LOD1 and LOD2 are simplified. The game makes the far impostor.
+ */
+export const PINE = {
+  id: 'scots_pine',
+  src: 'manual/scots-pine/source/scots-pine-realistic-raw.glb',
+  height: 17,
+  lods: [{ ratio: 1 }, { ratio: 0.3, error: 0.05 }, { ratio: 0.07, error: 0.2, sloppy: true }],
+  textureSize: 1024,
+};
+
+/** The Quaternius base character from assets-raw/manual (optional). Only the body mesh and its skeleton are kept. */
+export const RIDER = {
+  id: 'rider_body',
+  dir: 'manual/quaternius-ubc/Universal Base Characters[Standard]/Base Characters/Godot - UE',
+  file: 'Superhero_Male_FullBody.gltf',
+  keepMesh: /Retopology|SuperHero_Male/i,
+};
+
+/** Sky. The 2K file is always used; `--hdri-4k` also copies the 4K file and uses it instead. */
+export const HDRI = {
+  id: 'kloofendal_48d_partly_cloudy_puresky',
+  dir: 'polyhaven/hdri/kloofendal_48d_partly_cloudy_puresky',
+};
+
+/**
+ * Sounds. Loops get a crossfade at the loop point. Each sound is written as Ogg Opus and MP3;
+ * the game picks the first format the browser can play.
+ */
+export const SOUNDS = [
+  { id: 'tyres', src: 'freesound/321851_3204902-hq.mp3', start: 56, dur: 20, loop: true, kbps: 96 },
+  { id: 'freehub', src: 'freesound/156996_2284406-hq.mp3', start: 2, dur: 12, loop: true, kbps: 80 },
+  { id: 'wind', src: 'freesound/267899_59530-hq.mp3', start: 0, dur: 30, loop: true, kbps: 80 },
+  { id: 'land', src: 'freesound/504626_4437257-hq.mp3', start: 0, dur: 1.6, kbps: 96, mono: true },
+  { id: 'crowd', src: 'freesound/678544_14787385-hq.mp3', start: 0, dur: 18, loop: true, kbps: 80 },
+  { id: 'music', src: 'opengameart/super_wreck_roadway_loop.wav', start: 0, dur: 0, loop: true, kbps: 128, music: true },
+];
+
+/** Animation clips from the Quaternius Universal Animation Library (optional, assets-raw/manual). Same rig as RIDER. */
+export const RIDER_ANIMS = {
+  id: 'rider_anims',
+  src: 'manual/quaternius-ual/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb',
+  // Driving_Loop: seated base pose for riding (the code bends it into the attack position).
+  // Sitting_Idle_Loop: wait at the start gate. Death01: crash. Sitting_Exit: get up. Hit_Chest: hard landing.
+  keep: ['Driving_Loop', 'Sitting_Idle_Loop', 'Death01', 'Sitting_Exit', 'Hit_Chest'],
+};

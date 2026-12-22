@@ -1,23 +1,138 @@
 {
-  "version": 1,
-  "hdri": null,
+  "version": 2,
+  "hdri": "hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr",
   "textures": {
-    "dirt": null,
-    "grass": null,
-    "rock": null,
-    "wood": null
+    "trail": {
+      "albedo": "textures/trail_albedo.ktx2",
+      "nra": "textures/trail_nra.ktx2",
+      "scale": 3.2
+    },
+    "dirt": {
+      "albedo": "textures/dirt_albedo.ktx2",
+      "nra": "textures/dirt_nra.ktx2",
+      "scale": 3
+    },
+    "gravel": {
+      "albedo": "textures/gravel_albedo.ktx2",
+      "nra": "textures/gravel_nra.ktx2",
+      "scale": 2.4
+    },
+    "forest": {
+      "albedo": "textures/forest_albedo.ktx2",
+      "nra": "textures/forest_nra.ktx2",
+      "scale": 2.8
+    },
+    "grass": {
+      "albedo": "textures/grass_albedo.ktx2",
+      "nra": "textures/grass_nra.ktx2",
+      "scale": 3.6
+    },
+    "rock": {
+      "albedo": "textures/rock_albedo.ktx2",
+      "nra": "textures/rock_nra.ktx2",
+      "scale": 7
+    },
+    "mud": {
+      "albedo": "textures/mud_albedo.ktx2",
+      "nra": "textures/mud_nra.ktx2",
+      "scale": 3.4
+    },
+    "bark": {
+      "albedo": "textures/bark_albedo.ktx2",
+      "nra": "textures/bark_nra.ktx2",
+      "scale": 1.4
+    }
   },
   "models": {
-    "tree": [],
-    "rock": [],
-    "rider": null
+    "tree": [
+      {
+        "url": "models/scots_pine.glb",
+        "height": 17,
+        "lods": true
+      }
+    ],
+    "rock": [
+      {
+        "url": "models/rock_07.glb",
+        "size": 2.2
+      },
+      {
+        "url": "models/rock_09.glb",
+        "size": 2.2
+      },
+      {
+        "url": "models/rock_moss_set_01.glb",
+        "size": 2.2,
+        "split": true
+      }
+    ],
+    "rider": {
+      "url": "models/rider_body.glb",
+      "height": 1.78,
+      "anims": "models/rider_anims.glb"
+    },
+    "stump": [
+      {
+        "url": "models/tree_stump_01.glb",
+        "size": 1.4
+      },
+      {
+        "url": "models/tree_stump_02.glb",
+        "size": 1.4
+      }
+    ],
+    "trunk": [
+      {
+        "url": "models/dead_tree_trunk.glb",
+        "size": 5.5
+      }
+    ],
+    "root": [
+      {
+        "url": "models/pine_roots.glb",
+        "size": 2.4,
+        "split": true
+      }
+    ],
+    "branch": [
+      {
+        "url": "models/dry_branches_medium_01.glb",
+        "size": 1.5,
+        "split": true
+      }
+    ],
+    "fern": [
+      {
+        "url": "models/fern_02.glb",
+        "size": 1.1,
+        "split": true
+      }
+    ]
   },
   "sounds": {
-    "wind": null,
-    "tyres": null,
-    "land": null,
-    "crash": null,
-    "boost": null,
-    "music": null
+    "tyres": [
+      "sounds/tyres.ogg",
+      "sounds/tyres.mp3"
+    ],
+    "freehub": [
+      "sounds/freehub.ogg",
+      "sounds/freehub.mp3"
+    ],
+    "wind": [
+      "sounds/wind.ogg",
+      "sounds/wind.mp3"
+    ],
+    "land": [
+      "sounds/land.ogg",
+      "sounds/land.mp3"
+    ],
+    "crowd": [
+      "sounds/crowd.ogg",
+      "sounds/crowd.mp3"
+    ],
+    "music": [
+      "sounds/music.ogg",
+      "sounds/music.mp3"
+    ]
   }
 }
