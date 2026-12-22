@@ -55,7 +55,7 @@ const NEAR = 30;
 /** A spectator that already has a character keeps it this much farther out. */
 const KEEP = 4;
 /** How many of the nearest characters cast shadows. */
-const SHADOW_NEAR = 8;
+const SHADOW_NEAR = 4;
 /** Seconds a cheer lasts when the rider passes. */
 const CHEER_TIME = 3.6;
 
@@ -73,7 +73,7 @@ export function crowdBudget(q: { level: string }): CrowdBudget | null {
     case 'medium':
       return { skinned: 12, share: 0.5, shadows: false };
     case 'high':
-      return { skinned: 30, share: 1, shadows: true };
+      return { skinned: 16, share: 1, shadows: true };
     case 'ultra':
       return { skinned: 40, share: 1, shadows: true };
     // 'low' and every mobile-class level: no crowd.
