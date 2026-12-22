@@ -16,8 +16,11 @@ const _q2 = new Quaternion();
 /** Vertical field of view of the helmet camera (about 106 degrees across on a 16:9 screen). */
 const BASE_FOV = 76;
 
+/** Where the action camera is mounted: on top of the full-face helmet, or on a chest harness. */
+export type CameraMount = 'helmet' | 'chest';
+
 /**
- * First-person camera on the rider's helmet, like the action cameras of real downhill videos. The camera sits on
+ * First-person camera on the rider's helmet or chest, like the action cameras of real downhill videos. The camera sits on
  * the head bone (a little above and ahead of the eyes), so it moves with the lean, the crouch and the landing
  * compression of the rider. On top of that it adds
  * - a fine shake that grows with speed and with the roughness of the ground (measured from the bumps in the pose),
@@ -25,6 +28,13 @@ const BASE_FOV = 76;
  * - a little roll and look-ahead into corners,
  * - a limited share of the flip rotation, so that the horizon stays readable in tricks.
  * All motion is a sum of slow sines and springs, not random jumps, to stay easy on the eyes.
+ *
+ * Stabilisation works like the electronic stabilisation of an action camera with horizon lock: the yaw and pitch
+ * follow the rider through a low-pass filter, the roll stays near the world horizon, and the fine high-frequency
+ * judder of the ground is added after the filter (the stabiliser cannot remove it all).
+ *
+ * The chest mount sits on the harness about 1.2 m above the ground, follows the upper back (spine_03 bone) and looks
+ * down over the bars, the hands and the front wheel. It is not horizon-locked (a chest harness rolls with the rider).
  */
 export class HelmetCamera {
   private fov = BASE_FOV;
@@ -56,8 +66,9 @@ export class HelmetCamera {
   }
 
   /** Returns false when the head pose is not available (the caller then uses the chase camera). */
-  update(p: RiderPose, dt: number, ch: CharacterRider, boosting: boolean): boolean {
-    if (!ch.headPose(_head, _hq)) return false;
+  update(p: RiderPose, dt: number, ch: CharacterRider, boosting: boolean, mount: CameraMount = 'helmet'): boolean {
+    const chest = mount === 'chest';
+    if (!(chest ? ch.chestPose(_head) : ch.headPose(_head, _hq))) return false;
     this.time += dt;
     if (!this.started) {
       this.started = true;
@@ -102,7 +113,9 @@ export class HelmetCamera {
     _off.copy(_loc).sub(this.headLow).multiplyScalar(0.9);
     // A deep crouch or a hard landing must not drop the camera into the stem.
     _off.set(clamp(_off.x, -0.05, 0.05), clamp(_off.y, -0.1, 0.06), clamp(_off.z, -0.08, 0.08));
-    _loc.set(0, 0.62, 0.1).add(_off);
+    // Helmet: about 1.5 m above the ground, a little behind the stem. Chest: about 1.2 m, over the bottom bracket.
+    if (chest) _loc.set(0, 0.46, 0.24).add(_off);
+    else _loc.set(0, 0.62, 0.1).add(_off);
     _loc.y += this.kickY * 0.05 + sh1 * amp * 0.006;
     _loc.x += sh3 * amp * 0.004;
     ch.pivotToWorld(_loc);
@@ -111,17 +124,21 @@ export class HelmetCamera {
 
     // Orientation: the bike's pitch, yaw and roll (the roll is softened), a share of the flip, and the shake.
     const lookAhead = clamp(this.turn * 0.11, -0.2, 0.2);
-    _e.set(p.pitch * 0.95 - 0.36, -p.yaw - lookAhead, clamp(p.roll * 0.55 - this.turn * 0.035, -0.55, 0.55));
+    // Horizon lock (helmet): only a trace of the bike's roll is left. The chest harness rolls with the rider.
+    const roll = chest ? clamp(p.roll * 0.8 - this.turn * 0.05, -0.7, 0.7) : clamp(p.roll * 0.08 - this.turn * 0.01, -0.12, 0.12);
+    _e.set(p.pitch * 0.95 - (chest ? 0.42 : 0.36), -p.yaw - lookAhead, roll);
     _q1.setFromEuler(_e);
     // Flips and spins: the camera follows the head, with the flip limited to 70 % and the spin in full.
     _e2.set(p.flip * 0.7, -p.spin, 0);
     _q2.setFromEuler(_e2);
     _q1.multiply(_q2);
-    _e.set(this.kickP * 0.12 + sh1 * amp * 0.0035, sh2 * amp * 0.003, sh3 * amp * 0.004);
-    _q1.multiply(_q2.setFromEuler(_e));
+    // Stabiliser: a low-pass on the orientation (faster in the air, where it would lag behind the flips).
     if (this.qSmooth.lengthSq() < 0.5) this.qSmooth.copy(_q1);
-    this.qSmooth.slerp(_q1, 1 - Math.exp(-dt * 40));
-    this.cam.quaternion.copy(this.qSmooth);
+    this.qSmooth.slerp(_q1, 1 - Math.exp(-dt * (p.grounded ? 14 : 30)));
+    // What the stabiliser leaves: the landing kick and a fine judder from the ground (stronger on the chest).
+    const j = chest ? 1.6 : 1;
+    _e.set(this.kickP * 0.12 + sh1 * amp * 0.0035 * j, sh2 * amp * 0.003 * j, sh3 * amp * 0.0025 * j);
+    this.cam.quaternion.copy(this.qSmooth).multiply(_q2.setFromEuler(_e));
 
     const fovTarget = BASE_FOV + clamp((p.speed - 8) * 0.35, 0, 7) + (boosting ? 3 : 0);
     this.fov += (fovTarget - this.fov) * damp(3, dt);

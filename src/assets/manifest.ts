@@ -27,6 +27,8 @@ export interface ModelEntry {
   lods?: boolean;
   /** Rider only: a .glb with animation clips for the same skeleton. */
   anims?: string;
+  /** Rider only: the new rider model (LOD0/LOD1 meshes, team-colour mask, morph, grip pose). The old rider is the fallback. */
+  mtb?: string;
   /** Trees: the species name, and its share of the trees near the trail and in the far forest. */
   species?: string;
   weight?: { near: number; far: number };
@@ -35,7 +37,7 @@ export interface ModelEntry {
 }
 
 /** Surface texture sets the game uses. */
-export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark'] as const;
+export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark', 'tread', 'slab'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** Model groups the game scatters. */

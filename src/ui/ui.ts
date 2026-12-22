@@ -4,7 +4,21 @@ import type { PlayerInfo, ResultRow } from '../net/protocol';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-export type ScreenName = 'loading' | 'menu' | 'lobby' | 'results' | 'pause' | 'none';
+export type ScreenName = 'loading' | 'menu' | 'lobby' | 'results' | 'pause' | 'help' | 'none';
+
+/** One chip of the split bubble: a delta against the personal best or the leader. */
+export interface SplitChip {
+  text: string;
+  sub: string;
+  kind: 'green' | 'red' | 'neutral';
+}
+
+/** A row of a controls table: the action, a mode note, and cells (text, or a button when `onClick` is set). */
+export interface ControlRow {
+  label: string;
+  mode?: string;
+  cells: { text: string; onClick?: () => void; wait?: boolean }[];
+}
 
 export interface ProgressDot {
   id: string;
@@ -37,8 +51,17 @@ export class UI {
     again: $<HTMLButtonElement>('btn-again'),
     menu: $<HTMLButtonElement>('btn-menu'),
     resume: $<HTMLButtonElement>('btn-resume'),
+    course: $<HTMLButtonElement>('btn-course'),
     restart: $<HTMLButtonElement>('btn-restart'),
     quit: $<HTMLButtonElement>('btn-quit'),
+    modeRace: $<HTMLInputElement>('in-mode-race'),
+    modeH2h: $<HTMLInputElement>('in-mode-h2h'),
+    tips: $<HTMLInputElement>('in-tips'),
+    ghosts: $<HTMLInputElement>('in-ghosts'),
+    lobbyMode: $<HTMLSelectElement>('in-lobby-mode'),
+    ctlReset: $<HTMLButtonElement>('btn-ctl-reset'),
+    ctlTabs: $('ctl-tabs'),
+    helpClose: $<HTMLButtonElement>('btn-help-close'),
   };
   private hud = $('hud');
   private touch = $('touch');
@@ -53,9 +76,132 @@ export class UI {
   private dots = new Map<string, HTMLElement>();
   private tags = new Map<string, HTMLElement>();
   private lastCount = '';
+  private splitEl = $('hud-split');
+  private trapEl = $('hud-trap');
+  private commEl = $('hud-comm');
+  private promptEl = $('hud-prompt');
+  private splitTimer = 0;
+  private trapTimer = 0;
+  private commTimer = 0;
+  private promptTimer = 0;
 
   show(name: ScreenName) {
-    for (const id of ['loading', 'menu', 'lobby', 'results', 'pause']) $(id).classList.toggle('show', id === name);
+    for (const id of ['loading', 'menu', 'lobby', 'results', 'pause', 'help']) $(id).classList.toggle('show', id === name);
+  }
+
+  /** Game mode: hides the controls of the other mode and names the solo button. */
+  setMode(mode: 'race' | 'h2h') {
+    document.body.classList.toggle('mode-race', mode === 'race');
+    document.body.classList.toggle('mode-h2h', mode === 'h2h');
+    this.el.solo.textContent = mode === 'race' ? 'Start run' : 'Race solo vs 3 riders';
+    this.el.host.textContent = mode === 'race' ? 'Host race' : 'Host head-to-head';
+    $('res-col4').textContent = mode === 'race' ? 'Gap' : 'Tricks';
+  }
+
+  /** One-line key reminder on the loading screen (HTML from our own strings only). */
+  loadKeys(html: string) {
+    $('load-keys').innerHTML = html;
+  }
+
+  /** One-line key reminder in the start hut; empty hides it. */
+  hudKeys(html: string) {
+    const e = $('hud-keys');
+    if (e.innerHTML !== html) e.innerHTML = html;
+  }
+
+  /** Split delta bubble: green ahead, red behind. */
+  splitBubble(label: string, chips: SplitChip[], time = 3.5) {
+    const e = this.splitEl;
+    e.innerHTML = '';
+    const l = document.createElement('div');
+    l.className = 'lbl';
+    l.textContent = label;
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (const c of chips) {
+      const d = document.createElement('div');
+      d.className = `chip ${c.kind}`;
+      const sm = document.createElement('small');
+      sm.textContent = c.sub;
+      d.append(sm, document.createTextNode(c.text));
+      row.appendChild(d);
+    }
+    e.append(l, row);
+    e.classList.add('show');
+    this.splitTimer = time;
+  }
+
+  speedTrap(kmh: number) {
+    this.trapEl.innerHTML = `SPEED TRAP <b>${Math.round(kmh)}</b> km/h`;
+    this.trapEl.classList.add('show');
+    this.trapTimer = 3;
+  }
+
+  /** A commentator line. */
+  comment(text: string, time = 4) {
+    if (!text) return;
+    this.commEl.textContent = text;
+    this.commEl.classList.add('show');
+    this.commTimer = time;
+  }
+
+  /** A first-run riding tip. */
+  tip(text: string, time = 3.2) {
+    this.promptEl.textContent = text;
+    this.promptEl.classList.add('show');
+    this.promptTimer = time;
+  }
+
+  /** Hot seat line at the top of the HUD (HTML from our own strings, names escaped by the caller). */
+  hotLine(html: string) {
+    const e = $('hud-hot');
+    if (e.innerHTML !== html) e.innerHTML = html;
+  }
+
+  /** The splits and standings panel (hold Tab); null hides it. */
+  splitsPanel(html: string | null) {
+    const e = $('hud-splits');
+    if (html === null) {
+      e.classList.remove('show');
+      return;
+    }
+    if (e.innerHTML !== html) e.innerHTML = html;
+    e.classList.add('show');
+  }
+
+  /** Fill a controls table. */
+  controls(tableId: string, rows: ControlRow[]) {
+    const t = $(tableId);
+    t.innerHTML = '';
+    for (const r of rows) {
+      const tr = document.createElement('tr');
+      const a = document.createElement('td');
+      a.textContent = r.label;
+      tr.appendChild(a);
+      const m = document.createElement('td');
+      m.className = 'mode';
+      m.textContent = r.mode ?? '';
+      tr.appendChild(m);
+      for (const c of r.cells) {
+        const td = document.createElement('td');
+        if (c.onClick) {
+          const b = document.createElement('button');
+          b.className = 'bind' + (c.wait ? ' wait' : '');
+          b.textContent = c.text;
+          b.addEventListener('click', c.onClick);
+          td.appendChild(b);
+        } else {
+          td.className = 'fixed';
+          td.textContent = c.text;
+        }
+        tr.appendChild(td);
+      }
+      t.appendChild(tr);
+    }
+  }
+
+  setText(id: string, text: string) {
+    $(id).textContent = text;
   }
 
   setLoading(text: string) {
@@ -95,6 +241,24 @@ export class UI {
 
   get touchRoot() {
     return this.touch;
+  }
+
+  /** A notice under the controls note with buttons (a key conflict). An empty text hides it. */
+  ctlNotice(text: string, buttons: { text: string; onClick: () => void }[] = []) {
+    const e = $('ctl-notice');
+    e.innerHTML = '';
+    e.classList.toggle('hidden', !text);
+    if (!text) return;
+    const p = document.createElement('span');
+    p.textContent = text + ' ';
+    e.appendChild(p);
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.className = 'small';
+      el.textContent = b.text;
+      el.addEventListener('click', b.onClick);
+      e.appendChild(el);
+    }
   }
 
   error(msg: string) {
@@ -137,16 +301,27 @@ export class UI {
 
   // ------------------------------------------------------------------ HUD
 
-  hudUpdate(d: { pos: number; of: number; time: number; speed: number; boost: number; score: number; cp: number; cps: number; boosting: boolean }) {
+  hudUpdate(d: { pos: number; of: number; time: number; speed: number; boost: number; score: number; cp: number; cps: number; boosting: boolean; cpText?: string; scoreText?: string }) {
     $('hud-pos').textContent = String(d.pos);
     $('hud-of').textContent = `/${d.of}`;
     $('hud-time').textContent = formatTime(d.time);
     $('hud-speed').textContent = String(Math.round(d.speed * 3.6));
-    $('hud-score').textContent = `${d.score} pts`;
-    $('hud-cp').textContent = `CP ${d.cp}/${d.cps}`;
+    $('hud-score').textContent = d.scoreText ?? `${d.score} pts`;
+    $('hud-cp').textContent = d.cpText ?? `CP ${d.cp}/${d.cps}`;
     const b = $('hud-boost');
     b.style.width = `${Math.round(d.boost * 100)}%`;
     b.style.filter = d.boosting ? 'brightness(1.5)' : '';
+  }
+
+  /** Race HUD: the delta of the last split (empty text clears it). */
+  hudDelta(text: string, sub = '', kind: 'green' | 'red' | 'neutral' = 'neutral') {
+    const e = $('hud-delta');
+    e.className = `delta race-only ${kind}`;
+    e.textContent = '';
+    if (!text) return;
+    const s = document.createElement('small');
+    s.textContent = sub;
+    e.append(s, document.createTextNode(text));
   }
 
   progress(dots: ProgressDot[], checkpoints: number[]) {
@@ -178,6 +353,7 @@ export class UI {
   }
 
   resetHud() {
+    this.hudDelta('');
     this.progressEl.innerHTML = '';
     this.dots.clear();
     for (const t of this.tags.values()) t.remove();
@@ -186,6 +362,11 @@ export class UI {
     this.warnEl.textContent = '';
     this.countEl.textContent = '';
     $('hud-net').textContent = '';
+    for (const e of [this.splitEl, this.trapEl, this.commEl, this.promptEl]) e.classList.remove('show');
+    this.splitTimer = this.trapTimer = this.commTimer = this.promptTimer = 0;
+    $('hud-keys').innerHTML = '';
+    $('hud-hot').innerHTML = '';
+    $('hud-splits').classList.remove('show');
   }
 
   trick(name: string, score: number | null, fail = false) {
@@ -237,6 +418,14 @@ export class UI {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.toastEl.classList.remove('show');
     }
+    const fade = (t: number, el: HTMLElement) => {
+      if (t > 0 && t - dt <= 0) el.classList.remove('show');
+      return t > 0 ? t - dt : 0;
+    };
+    this.splitTimer = fade(this.splitTimer, this.splitEl);
+    this.trapTimer = fade(this.trapTimer, this.trapEl);
+    this.commTimer = fade(this.commTimer, this.commEl);
+    this.promptTimer = fade(this.promptTimer, this.promptEl);
   }
 
   /** Name tags over other riders. Pass screen coords or null to hide. */
@@ -267,18 +456,22 @@ export class UI {
 
   // ------------------------------------------------------------------ results
 
-  results(rows: ResultRow[], selfId: string, final: boolean, canRestart: boolean) {
+  results(rows: ResultRow[], selfId: string, final: boolean, canRestart: boolean, race?: { hot: string; pb: string }) {
     $('res-title').textContent = final ? 'RESULTS' : 'RESULTS (riders still on course)';
     const body = $('res-body');
     body.innerHTML = '';
+    $('res-hot').innerHTML = race?.hot ?? '';
+    $('res-pb').textContent = race?.pb ?? '';
+    const best = rows.find((r) => r.time !== null)?.time ?? null;
     rows.forEach((r, i) => {
       const tr = document.createElement('tr');
       if (r.id === selfId) tr.className = 'me';
+      const gap = r.time === null || best === null ? '' : r.time === best ? '' : `+${(r.time - best).toFixed(2)}`;
       const cells = [
         r.time === null ? '–' : String(i + 1),
         r.name + (r.ai ? ' (AI)' : ''),
         r.time === null ? (final ? 'DNF' : 'riding…') : formatTime(r.time),
-        String(r.score),
+        race ? gap : String(r.score),
       ];
       cells.forEach((c, k) => {
         const td = document.createElement('td');

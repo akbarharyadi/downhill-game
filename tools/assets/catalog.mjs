@@ -45,6 +45,15 @@ export const RIDER = {
   keepMesh: /Retopology|SuperHero_Male/i,
 };
 
+/**
+ * The new rider: our own Blender model (CC0 MakeHuman/MPFB body, CC0 Quaternius skeleton). Source: `--rider-mtb=<file>`,
+ * else assets-raw/manual/rider-mtb/rider_mtb.glb. It replaces RIDER (kept as the fallback) when its file loads.
+ */
+export const RIDER_MTB = {
+  id: 'rider_mtb',
+  src: 'manual/rider-mtb/rider_mtb.glb',
+};
+
 /** Sky. The 2K file is always used; `--hdri-4k` also copies the 4K file and uses it instead. */
 export const HDRI = {
   id: 'kloofendal_48d_partly_cloudy_puresky',

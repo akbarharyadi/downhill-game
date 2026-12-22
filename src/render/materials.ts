@@ -1,22 +1,32 @@
-import { Color, MeshStandardNodeMaterial, type Node, type Side } from 'three/webgpu';
+import { Color, MeshStandardNodeMaterial, Vector3, type Material, type Node, type Side } from 'three/webgpu';
 import {
   attribute,
   cameraPosition,
+  cameraViewMatrix,
+  cos,
   clamp,
   distance,
   dot,
   float,
+  materialColor,
   max,
   mix,
   mx_noise_float,
   normalMap,
+  positionGeometry,
+  positionLocal,
   positionWorld,
+  sin,
   smoothstep,
   sqrt,
   texture,
+  time,
+  uniform,
   uv,
   vec2,
   vec3,
+  vec4,
+  velocity,
 } from 'three/tsl';
 import type { SurfaceSet } from '../assets/library';
 
@@ -56,6 +66,15 @@ export interface SplatLayer {
   wet?: number;
   /** How much the layer's AO (used as a height map) pushes through its neighbours at the blend edges. */
   height?: number;
+  /** Saturation multiplier (below 1: greyer). */
+  sat?: number;
+  /**
+   * The layer is mapped along the trail: a vec4 attribute with (s, d) in metres (along, across) in x and y, and a vec4 attribute
+   * with the along and across directions in the world X/Z plane (for the normal). Ruts and bumps then follow the trail.
+   */
+  trail?: { uv: string; frame: string };
+  /** A fine detail set laid over a coarse layer (scan tiles): its brightness and normal are added. */
+  detail?: SurfaceSet;
 }
 
 export interface SplatOptions {
@@ -64,6 +83,18 @@ export interface SplatOptions {
   /** Vertex attributes with the layer weights: a vec4 for layers 0..3 and an optional float for layer 4. */
   weightsA: string;
   weightB?: string;
+  /** 0..1: how closed the canopy is above the ground (the sky light is cut, the sun is not). */
+  canopy?: Node<'float'>;
+  /**
+   * 0..1: wear of the riding line. Worn ground gets patches of dry, lighter dust; the rest patches of
+   * dark, damp loam. Without it, only the slow brightness variation applies.
+   */
+  wear?: Node<'float'>;
+  /**
+   * Indices of the layers that are forest floor (leaf litter, needles). Their weight breaks the uniform mulch up with
+   * patches of moss, needles and darker or lighter litter.
+   */
+  floor?: number[];
 }
 
 const ROT = 0.83;
@@ -99,14 +130,27 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
   const t: N[] = [];
   layers.forEach((L, i) => {
     const s = L.set.scale;
-    const uvA = p.div(s);
+    const tuv = L.trail ? attribute(L.trail.uv, 'vec4').xy : null;
+    const frame = L.trail ? attribute(L.trail.frame, 'vec4') : null;
+    const uvA = tuv ? tuv.div(s) : p.div(s);
     const a0 = texture(L.set.albedo, uvA);
     const d0 = texture(L.set.nra, uvA);
     let col: V3 = a0.rgb;
     let n: V2 = d0.rg.mul(2).sub(1);
+    // Trail-mapped layer: turn the tile normal (along, across) into the X/Z frame of the mesh UVs.
+    if (frame) n = frame.xy.mul(n.x).add(frame.zw.mul(n.y));
     let r: N = d0.b;
     let o: N = d0.a;
-    if (opts.antiTile) {
+    if (L.detail) {
+      // Fine detail over the coarse scan: brightness ratio of the detail texture and its normal, in world UVs.
+      const dd = texture(L.detail.albedo, p.div(L.detail.scale));
+      const dn = texture(L.detail.nra, p.div(L.detail.scale));
+      const dl = dd.rgb.dot(vec3(0.2126, 0.7152, 0.0722));
+      col = col.mul(clamp(dl.div(0.22), 0.45, 1.7).pow(0.8));
+      n = n.add(dn.rg.mul(2).sub(1).mul(0.75));
+      o = o.mul(0.7).add(dn.a.mul(0.3));
+    }
+    if (opts.antiTile && !tuv) {
       const uvB = pr.div(s * 1.9).add(vec2(0.37 * (i + 1), 0.21 * (i + 1)));
       const a1 = texture(L.set.albedo, uvB);
       const d1 = texture(L.set.nra, uvB);
@@ -121,6 +165,10 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     const tint = L.tint ?? new Color(1, 1, 1);
     const wet = L.wet ?? 0;
     col = col.mul(vec3(tint.r, tint.g, tint.b)).mul(1 - wet * 0.35);
+    if (L.sat !== undefined && L.sat !== 1) {
+      const l = col.dot(vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(l, l, l), col, L.sat);
+    }
     r = r.mul(1 - wet * 0.55);
     cols.push(col);
     nxy.push(n);
@@ -150,10 +198,108 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     o = o.add(ao[i].mul(b[i]));
   }
   col = col.div(sum).mul(mix(0.8, 1.12, macro));
+  if (opts.wear) {
+    // Patches: dry dust on the worn line (lighter, greyer), damp dark loam elsewhere.
+    const wear = opts.wear;
+    const pn = mx_noise_float(vec3(p.mul(0.35), 11.3));
+    const pn2 = mx_noise_float(vec3(p.mul(0.09), 5.9));
+    const dust = smoothstep(0.0, 0.55, pn.add(pn2.mul(0.5))).mul(wear);
+    const loam = smoothstep(0.05, 0.6, pn2.negate().add(pn.mul(0.3))).mul(float(1).sub(dust));
+    const l = col.dot(vec3(0.2126, 0.7152, 0.0722));
+    col = mix(col, mix(vec3(l, l, l), col, 0.45).mul(1.45).add(vec3(0.02, 0.018, 0.012)), dust.mul(0.7));
+    col = mix(col, col.mul(vec3(0.62, 0.59, 0.57)), loam.mul(0.55));
+  }
+  if (opts.floor?.length) {
+    // Forest floor: patches of moss, tan needle drifts, and slow darker and lighter litter, each at its own scale.
+    let fw: N = weightOf(opts.floor[0]);
+    for (let i = 1; i < opts.floor.length; i++) fw = fw.add(weightOf(opts.floor[i]));
+    const mask = clamp(fw, 0, 1).mul(opts.wear ? float(1).sub(opts.wear.mul(0.9)) : float(1));
+    const q = p.mul(1);
+    const nA = mx_noise_float(vec3(q.mul(0.21), 19.7));
+    const nB = mx_noise_float(vec3(q.mul(0.52), 23.1));
+    const nC = mx_noise_float(vec3(q.mul(1.7), 29.3));
+    const moss = smoothstep(0.22, 0.6, nA.mul(0.8).add(nB.mul(0.35))).mul(mask);
+    const needle = smoothstep(0.2, 0.55, nB.negate().mul(0.7).add(nC.mul(0.5)).add(nA.mul(0.2))).mul(mask).mul(float(1).sub(moss));
+    const light = mix(float(0.55), float(1.55), smoothstep(-0.45, 0.45, nA.negate().add(nB.mul(0.4)))); // litter albedo, darker to lighter
+    col = mix(col, col.mul(light), mask);
+    const lm = col.dot(vec3(0.2126, 0.7152, 0.0722));
+    // Moss: olive-green, low albedo, with the grain of the litter showing through.
+    col = mix(col, vec3(0.04, 0.056, 0.026).mul(mix(float(0.7), float(1.5), lm.mul(7).clamp(0, 1))), moss.mul(0.55));
+    // Needle drifts: tan-brown, a little lighter than the litter.
+    col = mix(col, vec3(0.17, 0.125, 0.075).mul(mix(float(0.7), float(1.2), nC.mul(0.5).add(0.5))), needle.mul(0.8));
+  }
   n = n.div(sum).mul(float(1).sub(far.mul(0.4)));
   m.colorNode = col;
   m.normalNode = normalMap(encodeNormal(n));
   m.roughnessNode = clamp(r.div(sum), 0.25, 1);
-  m.aoNode = o.div(sum);
+  m.aoNode = opts.canopy ? o.div(sum).mul(mix(float(1), float(0.45), opts.canopy)) : o.div(sum);
   return m;
+}
+
+/**
+ * Motion vector of a static surface from the camera motion only: the current world position projected with the
+ * current and the previous camera. The forest instances are re-sorted every frame, so their own previous instance
+ * matrices are wrong; this keeps TRAA and the motion blur correct on them.
+ */
+export function cameraVelocity(): Node<'vec2'> {
+  const v = velocity as unknown as {
+    currentProjectionMatrix: Node<'mat4'>;
+    previousProjectionMatrix: Node<'mat4'>;
+    previousCameraViewMatrix: Node<'mat4'>;
+  };
+  const wp = vec4(positionWorld, 1);
+  const cur = v.currentProjectionMatrix.mul(cameraViewMatrix).mul(wp);
+  const prev = v.previousProjectionMatrix.mul(v.previousCameraViewMatrix).mul(wp);
+  return cur.xy.div(cur.w).sub(prev.xy.div(prev.w));
+}
+
+/** Cut-out materials (leaves, fern fronds, impostors): alpha test with MSAA, or hashed alpha under TRAA. */
+const cutouts = new Set<Material>();
+let hashed = false;
+
+function applyCutout(m: Material) {
+  const base = (m.userData.alphaCut as number | undefined) ?? (m.userData.alphaCut = m.alphaTest || 0.5);
+  m.alphaHash = hashed;
+  m.alphaTest = hashed ? 0 : base;
+  m.alphaToCoverage = !hashed && m.userData.a2c === true;
+  m.needsUpdate = true;
+}
+
+/** Register a cut-out material; `a2c`: alpha to coverage when MSAA runs. */
+export function registerCutout(m: Material, a2c = false) {
+  m.userData.a2c = a2c;
+  cutouts.add(m);
+  applyCutout(m);
+}
+
+/** Hashed alpha (TRAA resolves the noise into soft edges) or alpha test for every registered cut-out material. */
+export function setHashedCutouts(on: boolean) {
+  if (on === hashed) return;
+  hashed = on;
+  for (const m of cutouts) applyCutout(m);
+}
+
+/** Direction to the sun and its colour (times intensity), shared by the foliage materials; set by the renderer. */
+export const sunUniforms = { dir: uniform(new Vector3(0, 1, 0)), color: uniform(new Color(1, 1, 1)) };
+
+/**
+ * Leaf shading terms for a cut-out foliage material:
+ * - translucency: thin leaves glow when the sun is behind them (the view looks toward the sun through the crown),
+ * - wind: a slow sway that grows with the height above the model origin, and a fast flutter of the leaf tips.
+ * `sway` is metres of movement at `ref` metres height. Instances are re-sorted every frame, so the phase comes from the
+ * world position of the vertex, not from the instance index.
+ */
+export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; ref: number; flutter: number; glow: number }) {
+  const viewDir = positionWorld.sub(cameraPosition).normalize();
+  const back = max(viewDir.dot(sunUniforms.dir), 0).pow(5);
+  // The leaf colour: the colour node when there is one, else the material's colour times its map.
+  const base = (m.colorNode ? (m.colorNode as unknown as Node<'vec4'>).rgb : materialColor.rgb) as Node<'vec3'>;
+  m.emissiveNode = base.mul(sunUniforms.color).mul(back.mul(opts.glow));
+  // The height comes from the geometry (model metres); positionLocal already holds the instance transform here, so
+  // its x and z give each tree its own phase.
+  const y = max(positionGeometry.y, 0).div(opts.ref);
+  const ph = positionLocal.x.mul(0.21).add(positionLocal.z.mul(0.17));
+  const sway = vec3(sin(time.mul(0.9).add(ph)), 0, cos(time.mul(0.7).add(ph.mul(1.3)))).mul(y.pow(1.5).mul(opts.sway));
+  const flutter = vec3(0, sin(time.mul(6.5).add(positionGeometry.x.mul(9)).add(positionGeometry.z.mul(7)).add(ph)), 0).mul(y.min(1).mul(opts.flutter));
+  m.positionNode = positionLocal.add(sway).add(flutter);
 }

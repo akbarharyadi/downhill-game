@@ -1,5 +1,5 @@
 import { Vector3, type PerspectiveCamera } from 'three/webgpu';
-import type { Track } from '../track/track';
+import { TRACK_STEP, type Track } from '../track/track';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp, lerp } from '../util/math';
 
@@ -31,6 +31,18 @@ export class ChaseCamera {
     const dist = 2.9 + speed * 0.03;
     const height = 1.55 + speed * 0.018;
     const target = this.tmp.set(p.x - fx * dist, p.y + height, p.z - fz * dist);
+    // On the trail the camera follows the trail itself, like a camera rider behind: it stays inside the corridor (not
+    // in the trees on the inside of a corner) and does not swing out with the bike's heading.
+    const tr = this.track;
+    const nr = tr.nearest(p.x, p.z, p.s / TRACK_STEP);
+    const hw = tr.halfWidthAt(nr.s);
+    if (Math.abs(nr.d) < hw + 1.5 && nr.s > dist + 1) {
+      const sc = nr.s - dist;
+      const dc = clamp(nr.d * 0.6, -(hw - 0.25), hw - 0.25);
+      const pt = tr.pointXZ(sc, dc);
+      const gy = tr.surface(pt.x, pt.z, sc / TRACK_STEP, false).h;
+      target.set(pt.x, Math.max(gy + height, p.y + height * 0.45), pt.z);
+    }
     if (p.crash > 0) {
       // Hold back and watch.
       target.copy(this.pos);

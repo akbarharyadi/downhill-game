@@ -1,17 +1,25 @@
 import { Vector3 } from 'three/webgpu';
 import type { Track } from '../track/track';
 import type { RiderInput } from '../input/types';
-import { TUNING as T } from './tuning';
+import { TUNING as T, speedTuning, type GameMode, type SpeedTuning } from './tuning';
+import { FEEL, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
 
 export type SimEvent =
-  | { type: 'takeoff' }
-  | { type: 'land'; impact: number; trick: TrickResult | null }
+  | { type: 'takeoff'; scrub: boolean }
+  | { type: 'land'; impact: number; trick: TrickResult | null; verdict: LandingVerdict; loss: number; reason: string }
   | { type: 'crash'; reason: string }
-  | { type: 'respawn'; reason: 'crash' | 'offtrack' | 'manual' }
+  /** `crash`: remounted at the crash spot. `offtrack`/`manual`: back to the course (`penalty` seconds in Race). */
+  | { type: 'respawn'; reason: 'crash' | 'offtrack' | 'manual'; penalty: number }
   | { type: 'checkpoint'; index: number }
   | { type: 'finish' }
-  | { type: 'boost' };
+  | { type: 'boost' }
+  /** A near-crash: a foot down. */
+  | { type: 'dab'; reason: string }
+  /** Race style (no score): whip, table-top or scrub. */
+  | { type: 'style'; name: string }
+  /** Hard braking on rough ground (rumble). */
+  | { type: 'roughBrake' };
 
 export interface TrickResult {
   name: string;
@@ -39,6 +47,8 @@ export interface RiderPose {
   s: number;
   boosting: boolean;
   grounded: boolean;
+  /** Foot-down (dab) animation amount, 0..1. */
+  foot: number;
 }
 
 const GRAB_NAMES = ['Seat Snatch', 'Sky Reach', 'Tuck Grab'];
@@ -47,7 +57,8 @@ const _n = new Vector3();
 const _f = new Vector3();
 const _t = new Vector3();
 
-/** Arcade bike physics for one rider. Deterministic for a given input stream. */
+
+/** Bike physics for one rider. Deterministic for a given input stream. */
 export class BikeSim {
   readonly pos = new Vector3();
   readonly vel = new Vector3();
@@ -59,11 +70,15 @@ export class BikeSim {
   d = 0;
   onTrack = true;
   groundPitch = 0;
+  /** Mode numbers (speed caps, grip, boost and tricks). */
+  cfg: SpeedTuning;
 
   boost = 0.35;
   boosting = false;
   preload = 0;
   private jumpWasHeld = false;
+  /** Space was held on a roller or landing (a pump): its release is not a hop, except at a jump lip. */
+  private pumpedHold = false;
 
   // Air and trick state.
   airTime = 0;
@@ -78,11 +93,24 @@ export class BikeSim {
   private grabTime = 0;
   private grabHeld = false;
   liveTrick = '';
+  /** Bike pitch in the air (rad); the rider moves it with the weight shift. */
+  airPitch = 0;
+  /** Race style in the air: whip (yaw of the bike, rad) and table-top (roll, rad), with their peaks. */
+  whip = 0;
+  tableTop = 0;
+  private peakWhip = 0;
+  private peakTable = 0;
+  private scrubbed = false;
+  /** Track position of the last take-off (for the casing rule). */
+  takeoffS = 0;
 
   crashed = false;
   crashTimer = 0;
+  /** Tumble time of the current crash (s). */
+  crashTime = 0;
   ghostTimer = 0;
   offTrackTimer = 0;
+  private farTimer = 0;
   lastCheckpoint = -1;
   finished = false;
   totalScore = 0;
@@ -94,10 +122,80 @@ export class BikeSim {
   /** Lateral start lane, so respawns go back to a free line. */
   lane = 0;
 
+  /** Grip budget: share above 100% while sliding (0 when the tyres grip). */
+  slide = 0;
+  /** Pump acceleration of the last step (m/s²; negative on a face). */
+  pump = 0;
+  /** Seconds left of a dab (no pedalling, soft steering), and the foot-down animation amount. */
+  dabTimer = 0;
+  foot = 0;
+  private dabCooldown = 0;
+  private nearTimer = 0;
+  private washTimer = 0;
+  private otbTimer = 0;
+  private roughBrakeTime = 0;
+  /** Seconds added to the race time (resets to the course in Race). */
+  penalty = 0;
+  /** Furthest grounded position on the trail (where a reset to the course goes). */
+  lastOnTrackS = 0;
+  /** Counters for the balance check. */
+  stats = { dabs: 0, cased: 0, flat: 0, staggers: 0, scrubs: 0, styles: 0, slides: 0, resets: 0 };
+
+  /** Sideways push from rider contact (world x/z, m/s). It decays on the ground. */
+  pushX = 0;
+  pushZ = 0;
+  /** Shove: a short sideways lunge (world x/z, m/s) while lungeTimer > 0. */
+  lungeX = 0;
+  lungeZ = 0;
+  lungeTimer = 0;
+  /** Seconds until the next shove. */
+  shoveCooldown = 0;
+  /** A shove for the contact pass to resolve: 0 none, -1 left, 1 right, 2 toward the nearest rider. */
+  shoveRequest = 0;
+  private shoveHeld = false;
+
   private resetRequested = false;
+  /** A look-ahead copy (the AI's jump planner): no checkpoint or finish events. */
+  private probe = false;
   events: SimEvent[] = [];
 
-  constructor(private track: Track) {}
+  constructor(
+    private track: Track,
+    readonly mode: GameMode = 'h2h',
+  ) {
+    this.cfg = speedTuning(mode);
+  }
+
+  /** Copy the riding state of another sim (for the AI's jump look-ahead). No events, checkpoints or finish. */
+  copyFrom(o: BikeSim) {
+    this.pos.copy(o.pos);
+    this.vel.copy(o.vel);
+    this.yaw = o.yaw;
+    this.speed = o.speed;
+    this.grounded = o.grounded;
+    this.idx = o.idx;
+    this.s = o.s;
+    this.d = o.d;
+    this.onTrack = o.onTrack;
+    this.groundPitch = o.groundPitch;
+    this.preload = o.preload;
+    this.jumpWasHeld = o.jumpWasHeld;
+    this.pumpedHold = o.pumpedHold;
+    this.airTime = o.airTime;
+    this.airPitch = o.airPitch;
+    this.takeoffS = o.takeoffS;
+    this.lastBump = o.lastBump;
+    this.crashed = o.crashed;
+    this.ghostTimer = 0;
+    this.finished = false;
+    this.probe = true;
+    this.flip = this.spin = this.grab = this.whip = this.tableTop = 0;
+    this.dabTimer = o.dabTimer;
+    this.dabCooldown = 0;
+    this.nearTimer = this.washTimer = this.otbTimer = 0;
+    this.clearPush();
+    this.events.length = 0;
+  }
 
   placeAt(s: number, d: number, speed: number) {
     const tr = this.track;
@@ -112,35 +210,182 @@ export class BikeSim {
     this.grounded = true;
     this.vel.set(Math.sin(this.yaw) * speed, 0, -Math.cos(this.yaw) * speed);
     this.flip = this.spin = this.grab = 0;
+    this.whip = this.tableTop = 0;
     this.crashed = false;
     this.crashTimer = 0;
     this.offTrackTimer = 0;
+    this.farTimer = 0;
     this.airTime = 0;
     this.liveTrick = '';
     this.lastBump = 0;
     this.detailPitch = 0;
+    this.slide = 0;
+    this.dabTimer = 0;
+    this.nearTimer = this.washTimer = this.otbTimer = 0;
+    this.lastOnTrackS = this.s;
+    this.clearPush();
+  }
+
+  private clearPush() {
+    this.pushX = this.pushZ = 0;
+    this.lungeX = this.lungeZ = 0;
+    this.lungeTimer = 0;
+    this.shoveRequest = 0;
+  }
+
+  /** Move the rider sideways out of another rider (contact). */
+  nudge(dx: number, dz: number) {
+    this.pos.x += dx;
+    this.pos.z += dz;
+  }
+
+  /**
+   * Velocity change from a contact (world x/z, m/s). On the ground the part along the bike changes the speed and
+   * the sideways part becomes a push that fades out; in the air it changes the flight.
+   */
+  applyImpulse(dvx: number, dvz: number) {
+    if (this.crashed) {
+      this.vel.x += dvx;
+      this.vel.z += dvz;
+      return;
+    }
+    if (!this.grounded) {
+      this.vel.x += dvx;
+      this.vel.z += dvz;
+      return;
+    }
+    const fx = Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    const along = dvx * fx + dvz * fz;
+    const side = dvx * -fz + dvz * fx;
+    const v = Math.max(0, this.speed + along);
+    const k = this.speed > 0.01 ? v / this.speed : 0;
+    this.speed = v;
+    this.vel.x *= k;
+    this.vel.y *= k;
+    this.vel.z *= k;
+    // A push against the own lunge ends the lunge.
+    if (this.lungeTimer > 0 && dvx * this.lungeX + dvz * this.lungeZ < 0) this.lungeTimer = 0;
+    this.pushX += -fz * side;
+    this.pushZ += fx * side;
+    // The hit rocks the bike a little.
+    this.lean = clamp(this.lean - side * 0.05, -0.9, 0.9);
+  }
+
+  /** Start a shove: a sideways lunge to `side` (-1 left, 1 right). */
+  startLunge(side: number, speed: number, time: number, cooldown: number) {
+    const fx = Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    this.lungeX = -fz * side * speed;
+    this.lungeZ = fx * side * speed;
+    this.lungeTimer = time;
+    this.shoveCooldown = cooldown;
+    this.lean = clamp(this.lean - side * 0.35, -0.9, 0.9);
+  }
+
+  /** Knock the rider down (a takedown). False when the rider cannot crash now (crashed, ghost or finished). */
+  knockDown(reason: string): boolean {
+    if (this.crashed || this.ghostTimer > 0 || this.finished) return false;
+    this.crash(reason);
+    return this.crashed;
+  }
+
+  /** Update the contact push for one ground step. */
+  private stepPush(dt: number) {
+    if (this.lungeTimer > 0) {
+      this.lungeTimer -= dt;
+      this.pushX = this.lungeX;
+      this.pushZ = this.lungeZ;
+      return;
+    }
+    if (this.pushX !== 0 || this.pushZ !== 0) {
+      const k = Math.exp(-6 * dt);
+      this.pushX *= k;
+      this.pushZ *= k;
+      if (this.pushX * this.pushX + this.pushZ * this.pushZ < 1e-4) this.pushX = this.pushZ = 0;
+    }
   }
 
   requestReset() {
     this.resetRequested = true;
   }
 
-  private respawn(reason: 'crash' | 'offtrack' | 'manual') {
-    const cp = this.lastCheckpoint >= 0 ? this.track.checkpoints[this.lastCheckpoint] : this.track.startS;
-    const hw = this.track.halfWidthAt(cp + 2);
-    this.placeAt(cp + 2, clamp(this.lane, -(hw - 0.45), hw - 0.45), T.respawnSpeed);
+  /**
+   * The nearest s at or before `s` that is not on a jump face: the run-in before the jump (a rider put back on the
+   * face would stall on the ramp, and one put past it would skip the jump). Only when the search back reaches the
+   * start does it look forward.
+   */
+  clearOfJumps(s: number): number {
+    const tr = this.track;
+    if (!tr.onJumpFace(s)) return Math.min(s, tr.finishS - 1);
+    let x = s;
+    for (let k = 0; k < 120 && x > tr.startS && tr.onJumpFace(x); k++) x -= 1;
+    if (!tr.onJumpFace(x)) return Math.max(tr.startS, x);
+    x = s;
+    for (let k = 0; k < 60 && tr.onJumpFace(x); k++) x += 1;
+    return Math.min(x, tr.finishS - 1);
+  }
+
+  private respawn(reason: 'offtrack' | 'manual') {
+    let penalty = 0;
+    const tr = this.track;
+    if (this.mode === 'race') {
+      // Race: back to the course where the rider left it, with a time penalty.
+      penalty = this.cfg.resetPenalty;
+      this.penalty += penalty;
+      const s = this.clearOfJumps(Math.max(tr.startS, this.lastOnTrackS - 2));
+      const hw = tr.halfWidthAt(s);
+      this.placeAt(s, clamp(tr.lineAt(s), -(hw - 0.45), hw - 0.45), T.respawnSpeed * 0.5);
+    } else {
+      const cp = this.lastCheckpoint >= 0 ? tr.checkpoints[this.lastCheckpoint] : tr.startS;
+      const hw = tr.halfWidthAt(cp + 2);
+      this.placeAt(cp + 2, clamp(this.lane, -(hw - 0.45), hw - 0.45), T.respawnSpeed);
+    }
+    this.stats.resets++;
     this.ghostTimer = T.ghostTime;
-    this.events.push({ type: 'respawn', reason });
+    this.events.push({ type: 'respawn', reason, penalty });
+  }
+
+  /** After the tumble: back on the bike where the crash ended, on the trail, from a standstill. */
+  private remount() {
+    const tr = this.track;
+    const s = this.clearOfJumps(clamp(this.s, tr.startS, tr.finishS - 1));
+    const hw = tr.halfWidthAt(s);
+    const lap = this.lastCheckpoint;
+    this.placeAt(s, clamp(this.d, -(hw - 0.45), hw - 0.45), 0);
+    this.lastCheckpoint = lap;
+    this.ghostTimer = T.ghostTime;
+    this.events.push({ type: 'respawn', reason: 'crash', penalty: 0 });
   }
 
   private crash(reason: string) {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return;
     this.crashed = true;
     this.crashTimer = 0;
+    const v = Math.max(this.speed, Math.hypot(this.vel.x, this.vel.z));
+    this.crashTime = clamp(T.crashTimeMin + v / T.crashSpeedTime, T.crashTimeMin, T.crashTimeMax);
+    // A rider knocked sideways slides sideways.
+    this.vel.x += this.pushX;
+    this.vel.z += this.pushZ;
+    this.clearPush();
     this.grounded = true;
     this.boosting = false;
     this.liveTrick = '';
+    this.slide = 0;
+    this.dabTimer = 0;
     this.events.push({ type: 'crash', reason });
+  }
+
+  /** A near-crash: a foot goes down and the rider loses some speed (0.3-0.6 s in all). */
+  private dab(reason: string) {
+    if (this.dabCooldown > 0 || this.crashed) return;
+    this.speed *= FEEL.dabKeep;
+    this.vel.multiplyScalar(FEEL.dabKeep);
+    this.dabTimer = FEEL.dabTime2;
+    this.foot = 1;
+    this.dabCooldown = 1.2;
+    this.stats.dabs++;
+    this.events.push({ type: 'dab', reason });
   }
 
   /**
@@ -165,14 +410,49 @@ export class BikeSim {
     return out.set(-gx, 1, -gz).normalize();
   }
 
+  /** Rough ground under the bike: braking bumps, a rock garden, or roots and stones under the wheels. */
+  private roughAt(s: number): boolean {
+    const tr = this.track;
+    if (tr.sampleArr(tr.brakeW, s) > 0.3 || this.lastBump > 0.035) return true;
+    for (const g of tr.rockGardens) if (s >= g.s0 && s <= g.s1) return true;
+    return false;
+  }
+
+  /** Pitch of the trail without features (rollers, tables, kickers) at s, from the base profile. */
+  private basePitch(s: number): number {
+    const tr = this.track;
+    return Math.atan((tr.sampleArr(tr.baseY, s + 1.5) - tr.sampleArr(tr.baseY, Math.max(0, s - 1.5))) / 3);
+  }
+
+  /** True when a jump lip is within a few metres of s (behind or ahead). */
+  private nearLip(s: number): boolean {
+    const j = this.track.nextJump(s - 2.5);
+    return !!j && j.lipS - s < 2.5;
+  }
+
+  /** Seconds until an automatic reset to the course, or null when none is coming. */
+  resetIn(): number | null {
+    if (this.finished || this.crashed) return null;
+    if (this.mode === 'race') {
+      if (this.farTimer > 0.2) return Math.max(0, RACE_FAR_TIME - this.farTimer);
+      return this.offTrackTimer > 2 ? Math.max(0, RACE_OFF_LIMIT - this.offTrackTimer) : null;
+    }
+    return this.offTrackTimer > 1 ? Math.max(0, T.offTrackLimit - this.offTrackTimer) : null;
+  }
+
   /**
    * Advance one fixed step. `locked` holds the rider at the gate (countdown).
    */
   step(input: RiderInput, dt: number, locked: boolean) {
     const tr = this.track;
     if (this.ghostTimer > 0) this.ghostTimer -= dt;
+    if (this.shoveCooldown > 0) this.shoveCooldown -= dt;
+    if (this.dabCooldown > 0) this.dabCooldown -= dt;
+    if (this.dabTimer > 0) this.dabTimer -= dt;
+    if (this.foot > 0) this.foot = Math.max(0, this.foot - dt / 0.6);
 
     if (locked) {
+      this.shoveHeld = input.shove;
       this.preload = input.jump ? Math.min(1, this.preload + dt / T.preloadTime) : Math.max(0, this.preload - dt * 4);
       this.jumpWasHeld = false;
       this.speed = 0;
@@ -193,11 +473,18 @@ export class BikeSim {
       return;
     }
 
+    // Shove (Head-to-head only; resolved by the contact pass, which knows where the other riders are).
+    if (this.cfg.arcade && input.shove && !this.shoveHeld && this.grounded && this.shoveCooldown <= 0 && !this.finished) {
+      this.shoveRequest = input.shoveDir < -0.5 ? -1 : input.shoveDir > 0.5 ? 1 : 2;
+    }
+    this.shoveHeld = input.shove;
+
     if (this.grounded) this.stepGround(input, dt);
     else this.stepAir(input, dt);
+    if (this.crashed) return;
 
-    // Boost (works on ground and in the air for a little extra carry).
-    this.boosting = input.boost && this.boost > 0.01 && !this.crashed;
+    // Boost (Head-to-head only; works on ground and in the air for a little extra carry).
+    this.boosting = this.cfg.arcade && input.boost && this.boost > 0.01;
     if (this.boosting) this.boost = Math.max(0, this.boost - T.boostDrain * dt);
 
     // Track bookkeeping.
@@ -206,8 +493,9 @@ export class BikeSim {
     this.s = sf.s;
     this.d = sf.d;
     this.onTrack = sf.onTrack;
+    if (sf.onTrack && this.grounded) this.lastOnTrackS = Math.max(this.lastOnTrackS, sf.s);
 
-    if (!this.finished) {
+    if (!this.finished && !this.probe) {
       const nextCp = tr.checkpoints[this.lastCheckpoint + 1];
       if (nextCp !== undefined && this.s >= nextCp && Math.abs(this.d) < sf.halfWidth + 5) {
         this.lastCheckpoint++;
@@ -220,16 +508,25 @@ export class BikeSim {
       }
     }
 
-    // Off-track handling.
+    // Off-track handling. Race: riding on the grass beside the trail is allowed (it is slow); only far off the
+    // course, or off it for long, puts the rider back on it.
     if (!sf.onTrack && !this.finished) this.offTrackTimer += dt;
     else this.offTrackTimer = Math.max(0, this.offTrackTimer - dt * 2);
-    if (!this.crashed && !this.finished && (this.offTrackTimer > T.offTrackLimit || Math.abs(this.d) > T.hardResetDist)) {
+    if (this.mode === 'race') {
+      if (Math.abs(this.d) > sf.halfWidth + RACE_FAR && !this.finished) this.farTimer += dt;
+      else this.farTimer = Math.max(0, this.farTimer - dt * 2);
+    }
+    const reset =
+      this.mode === 'race'
+        ? this.farTimer > RACE_FAR_TIME || this.offTrackTimer > RACE_OFF_LIMIT || Math.abs(this.d) > T.hardResetDist
+        : this.offTrackTimer > T.offTrackLimit || Math.abs(this.d) > T.hardResetDist;
+    if (!this.finished && reset) {
       this.respawn('offtrack');
       return;
     }
 
     // Obstacles: trees always, rocks when low.
-    if (!this.crashed && this.ghostTimer <= 0) {
+    if (this.ghostTimer <= 0) {
       const o = tr.hitObstacle(this.pos.x, this.pos.z, 0.35);
       if (o && (o.kind === 'tree' || this.pos.y < o.y + o.r * 1.1)) {
         if (this.speed > 6 || !this.grounded) this.crash(o.kind === 'tree' ? 'Hit a tree' : 'Hit a rock');
@@ -248,29 +545,82 @@ export class BikeSim {
 
   private stepGround(input: RiderInput, dt: number) {
     const tr = this.track;
+    const C = this.cfg;
     const n = this.normalAt(this.pos.x, this.pos.z, _n);
     _f.set(Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     _t.copy(_f).addScaledVector(n, -_f.dot(n)).normalize();
     let v = this.speed;
+    const weight = clamp(input.weight, -1, 1);
+    const pitchNow = Math.asin(clamp(_t.y, -1, 1));
 
     const onTrack = this.onTrack;
-    let a = -T.gravity * T.slopeGain * _t.y;
-    a -= (onTrack ? T.drag : T.grassDrag) * v * v * (this.boosting ? 0.5 : 1);
-    if (v > 0.2) a -= onTrack ? T.rolling : T.grassRolling;
-    if (v > T.softCap) a -= T.softCapDrag * (v - T.softCap) * (v - T.softCap);
-    if (input.pedal > 0 && v < T.pedalTopSpeed) a += input.pedal * T.pedalForce * (1 - v / T.pedalTopSpeed);
-    if (input.brake > 0) a -= input.brake * T.brakeForce;
+    // The trail slope pulls with the arcade slope gain; features (rollers, tables, kickers) at about real gravity,
+    // so a face does not eat more speed than a real one.
+    const base = this.basePitch(this.s);
+    const featureSlope = pitchNow - base;
+    let a = -T.gravity * (T.slopeGain * Math.sin(base) + T.featureGain * (_t.y - Math.sin(base)));
+    a -= (onTrack ? C.drag : T.grassDrag) * v * v * (this.boosting ? 0.5 : 1);
+    if (v > 0.2) a -= onTrack ? C.rolling : T.grassRolling;
+    if (v > C.softCap) a -= C.softCapDrag * (v - C.softCap) * (v - C.softCap);
+    if (input.pedal > 0 && v < C.pedalTopSpeed && this.dabTimer <= 0) a += input.pedal * C.pedalForce * (1 - v / C.pedalTopSpeed);
     if (this.boosting) a += T.boostForce;
-    v = clamp(v + a * dt, 0, 48);
 
-    // Steering. Turning is quicker at low speed, berms help.
-    let rate = (T.turnRate / (1 + v / T.turnFalloff)) * input.steer;
-    if (v < 2) rate *= v / 2;
+    // Pump: Space held on the back side of a roller or a landing gains speed, on a face it costs.
+    this.pump = v > 2 ? pumpAccel(featureSlope, input.jump) : 0;
+    a += this.pump;
+    if (input.jump && Math.abs(featureSlope) > 0.05) this.pumpedHold = true;
+
+    // Steering and braking share one grip budget.
     const bank = tr.bankAt(this.s);
-    if (Math.abs(bank) > 0.08 && Math.sign(bank) === Math.sign(input.steer)) rate *= T.bermBonus;
-    if (input.brake > 0.3) rate *= 1.15;
+    const rough = this.roughAt(this.s);
+    const grass = !onTrack;
+    const avail = availableGrip({ grip: C.grip, bank, steer: input.steer, rough, grass, weight });
+    // The steering asks for at most the grip the rider expects (dry, berm, grass): full lock is at the limit.
+    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0 });
+    const steer = input.steer * (this.dabTimer > 0 ? 0.5 : 1);
+    let rate = Math.min(T.turnRate / (1 + v / T.turnFalloff), expect / Math.max(v, 1)) * steer;
+    if (v < 2) rate *= v / 2;
+    const brakeAsk = v > 0.3 ? clamp(input.brake, 0, 1) * C.grip * FEEL.g : 0;
+    const gb = gripBudget({ lat: Math.abs(rate) * v, brake: brakeAsk, avail, rough });
+    rate *= gb.scale;
+    a -= brakeAsk * gb.scale + gb.slideLoss;
+    const wasSliding = this.slide > 0.02;
+    this.slide = gb.usage > 1 ? gb.usage - 1 : 0;
+    if (this.slide > 0.02 && !wasSliding) this.stats.slides++;
+    // Far over the limit in a turn, the front washes out; a while just over it puts a foot down.
+    if (gb.state === 'washout') this.washTimer += dt;
+    else this.washTimer = Math.max(0, this.washTimer - dt * 2);
+    if (this.washTimer > FEEL.washoutTime && this.ghostTimer <= 0) {
+      this.washTimer = 0;
+      this.crash('Washed out');
+      return;
+    }
+    if (gb.usage > FEEL.dabFrom && gb.latShare > 0.3) this.nearTimer += dt;
+    else this.nearTimer = Math.max(0, this.nearTimer - dt);
+    if (this.nearTimer > FEEL.dabTime) {
+      this.nearTimer = 0;
+      this.dab('Big moment');
+    }
+    // Hard braking on rough ground: a rumble now and then.
+    if (rough && input.brake > 0.5 && v > 6) {
+      this.roughBrakeTime += dt;
+      if (this.roughBrakeTime > 0.3) {
+        this.roughBrakeTime = 0;
+        this.events.push({ type: 'roughBrake' });
+      }
+    } else this.roughBrakeTime = 0;
+    // Hard front brake on a steep slope with the weight forward: over the bars.
+    if (overTheBars({ brake: input.brake, groundPitch: pitchNow, weight, speed: v })) this.otbTimer += dt;
+    else this.otbTimer = 0;
+    if (this.otbTimer > 0.15 && this.ghostTimer <= 0) {
+      this.otbTimer = 0;
+      this.crash('Over the bars');
+      return;
+    }
+    v = clamp(v + a * dt, 0, C.vMax);
+
     this.yaw += rate * dt;
-    this.lean = lerp(this.lean, -input.steer * Math.min(1, v / 12) * 0.55 - bank * 0.6, damp(8, dt));
+    this.lean = lerp(this.lean, -steer * Math.min(1, v / 12) * 0.55 - bank * 0.6 - Math.sign(steer) * this.slide * 0.8, damp(8, dt));
 
     _f.set(Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     _t.copy(_f).addScaledVector(n, -_f.dot(n)).normalize();
@@ -278,27 +628,32 @@ export class BikeSim {
     this.vel.copy(_t).multiplyScalar(v);
     this.speed = v;
 
-    // Jump: hold to pre-load, release to hop. Bigger pop when released on a ramp.
+    // Jump: hold to pre-load (and pump), release to hop. Bigger pop when released on a ramp. A release after a
+    // pump is not a hop, except at a jump lip (a pop).
     if (input.jump) this.preload = Math.min(1, this.preload + dt / T.preloadTime);
     let hop = false;
     if (!input.jump && this.jumpWasHeld) {
-      const pop = _t.y > 0.1 ? T.popBonus : 1;
-      const imp = (T.hopBase + T.hopPreload * this.preload) * pop;
-      this.vel.addScaledVector(n, imp);
-      hop = true;
+      if (!this.pumpedHold || this.nearLip(this.s)) {
+        const pop = _t.y > 0.1 ? T.popBonus : 1;
+        const imp = (T.hopBase + T.hopPreload * this.preload) * pop;
+        this.vel.addScaledVector(n, imp);
+        hop = true;
+      }
+      this.pumpedHold = false;
     }
     if (!input.jump) this.preload = Math.max(0, this.preload - dt * 3);
     this.jumpWasHeld = input.jump;
 
-    const nx = this.pos.x + this.vel.x * dt;
-    const nz = this.pos.z + this.vel.z * dt;
+    this.stepPush(dt);
+    const nx = this.pos.x + (this.vel.x + this.pushX) * dt;
+    const nz = this.pos.z + (this.vel.z + this.pushZ) * dt;
     const yb = this.pos.y + this.vel.y * dt - 0.5 * T.gravity * dt * dt;
     const sf = tr.surface(nx, nz, this.idx);
 
     // Roots, stones, ruts and braking bumps shake the bike but do not throw it into the air:
     // the take-off test uses the ground without that detail.
     if (hop || (yb - this.lastBump > sf.h - sf.bump + 0.004 && v > 4)) {
-      this.takeoff(nx, Math.max(yb, sf.h + 0.01), nz, dt);
+      this.takeoff(nx, Math.max(yb, sf.h + 0.01), nz, dt, input, hop);
       if (hop) this.preload = 0;
       return;
     }
@@ -313,15 +668,29 @@ export class BikeSim {
     this.detailPitch = tr.detailPitch(sf.s, sf.d);
   }
 
-  private takeoff(x: number, y: number, z: number, dt: number) {
+  private takeoff(x: number, y: number, z: number, dt: number, input: RiderInput, hop: boolean) {
     this.grounded = false;
     this.pos.set(x, y, z);
+    // A contact push carries into the flight.
+    this.vel.x += this.pushX;
+    this.vel.z += this.pushZ;
+    this.clearPush();
+    // Scrub: steer and Space held at the lip keep the bike low and fast.
+    const k = hop ? 1 : scrubFactor(input.steer, input.jump, this.nearLip(this.s));
+    this.scrubbed = k < 1 && this.vel.y > 0;
+    if (this.scrubbed) {
+      this.vel.y *= k;
+      this.stats.scrubs++;
+    }
     this.vel.y -= T.gravity * dt;
     this.airTime = 0;
     this.flip = this.spin = 0;
+    this.whip = this.tableTop = this.peakWhip = this.peakTable = 0;
+    this.airPitch = this.groundPitch;
+    this.takeoffS = this.s;
     this.grabTime = 0;
     this.flipHeld = this.spinHeld = this.grabHeld = false;
-    this.events.push({ type: 'takeoff' });
+    this.events.push({ type: 'takeoff', scrub: this.scrubbed });
   }
 
   private stepAir(input: RiderInput, dt: number) {
@@ -332,14 +701,16 @@ export class BikeSim {
       this.vel.x += Math.sin(this.yaw) * T.boostForce * 0.4 * dt;
       this.vel.z += -Math.cos(this.yaw) * T.boostForce * 0.4 * dt;
     }
+    const arcade = this.cfg.arcade;
 
-    // Spin trick (K): steer picks the direction. Otherwise steer gives a little air control.
-    if (input.spin) {
+    // Spin trick (K, Head-to-head): steer picks the direction. Otherwise steer gives a little air control.
+    if (arcade && input.spin) {
       if (!this.spinHeld) this.spinDir = input.steer < -0.2 ? -1 : 1;
       this.spin += this.spinDir * T.spinRate * dt;
     } else {
       this.spin = settle(this.spin, T.spinRate * 0.9 * dt);
-      const r = input.steer * T.airSteer * dt;
+      // Race: steering in the air is mostly the whip (the bike turns under the rider); the heading turns a little.
+      const r = input.steer * T.airSteer * (arcade ? 1 : 0.3) * dt;
       this.yaw += r;
       const c = Math.cos(r);
       const s = Math.sin(r);
@@ -350,8 +721,8 @@ export class BikeSim {
     }
     this.spinHeld = input.spin;
 
-    // Flip trick (J): back flip by default, front flip with pitch down.
-    if (input.flip) {
+    // Flip trick (J, Head-to-head): back flip by default, front flip with weight forward or the brake.
+    if (arcade && input.flip) {
       if (!this.flipHeld) this.flipDir = input.pitch < -0.3 || input.brake > 0.5 ? -1 : 1;
       this.flip += this.flipDir * T.flipRate * dt;
     } else {
@@ -359,8 +730,8 @@ export class BikeSim {
     }
     this.flipHeld = input.flip;
 
-    // Grab (L): variant from the stick.
-    if (input.grab) {
+    // Grab (L, Head-to-head): variant from the stick.
+    if (arcade && input.grab) {
       if (!this.grabHeld) this.grabKind = Math.abs(input.steer) > 0.3 ? 1 : input.pitch < -0.3 || input.brake > 0.5 ? 2 : 0;
       this.grab = Math.min(1, this.grab + dt * 6);
       if (this.grab > 0.8) this.grabTime += dt;
@@ -369,9 +740,26 @@ export class BikeSim {
     }
     this.grabHeld = input.grab;
 
-    this.liveTrick = this.describeTrick(false).name;
-    this.lean = lerp(this.lean, -input.steer * 0.3, damp(4, dt));
-    this.groundPitch = lerp(this.groundPitch, Math.atan2(this.vel.y, Math.hypot(this.vel.x, this.vel.z)) * 0.6, damp(4, dt));
+    // Race style: steer whips the bike sideways; steer with Space held lays it flat (a table-top).
+    if (!arcade) {
+      const st = clamp(input.steer, -1, 1);
+      const wantWhip = input.jump ? 0 : st * T.whipMax;
+      const wantTable = input.jump ? st : 0;
+      this.whip = approach(this.whip, wantWhip, (Math.abs(wantWhip) > Math.abs(this.whip) ? T.whipRate : T.whipReturn) * dt);
+      this.tableTop = approach(this.tableTop, wantTable, (Math.abs(wantTable) > Math.abs(this.tableTop) ? 3 : 2.6) * dt);
+      this.peakWhip = Math.max(this.peakWhip, Math.abs(this.whip));
+      this.peakTable = Math.max(this.peakTable, Math.abs(this.tableTop));
+    }
+
+    // Bike pitch: the rider lets it follow the flight path; weight forward pushes the nose down, back lifts it.
+    const hv = Math.hypot(this.vel.x, this.vel.z);
+    const path = Math.atan2(this.vel.y, Math.max(0.5, hv)) * 0.9;
+    this.airPitch += (path - this.airPitch) * damp(T.airPitchFollow, dt) - clamp(input.weight, -1, 1) * T.airPitchRate * dt;
+    this.airPitch = clamp(this.airPitch, -1.3, 1.3);
+
+    this.liveTrick = arcade ? this.describeTrick(false).name : '';
+    this.lean = lerp(this.lean, -input.steer * 0.3 - this.tableTop, damp(4, dt));
+    this.groundPitch = this.airPitch;
 
     this.pos.addScaledVector(this.vel, dt);
     const sf = tr.surface(this.pos.x, this.pos.z, this.idx);
@@ -379,6 +767,9 @@ export class BikeSim {
       this.pos.y = sf.h;
       this.lastBump = sf.bump;
       this.detailPitch = 0;
+      this.idx = sf.idx;
+      this.s = sf.s;
+      this.d = sf.d;
       this.land();
     }
   }
@@ -392,6 +783,9 @@ export class BikeSim {
     const velYaw = Math.atan2(this.vel.x, -this.vel.z);
     const sideways = hv > 3 ? Math.abs(wrapAngle(velYaw - this.yaw)) : 0;
     this.grounded = true;
+    _f.set(Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    _t.copy(_f).addScaledVector(n, -_f.dot(n)).normalize();
+    const groundPitch = Math.asin(clamp(_t.y, -1, 1));
 
     let reason = '';
     if (residFlip > T.landFlipTol) reason = 'Over-rotated';
@@ -400,28 +794,53 @@ export class BikeSim {
     else if (impact > T.maxImpact) reason = 'Hard landing';
     else if (sideways > 1.2) reason = 'Landed sideways';
 
+    // Head-to-head lands at higher speeds: the impact limits scale with it.
+    const k = this.cfg.arcade ? 1.6 : 1;
+    const short = this.airTime > 0.2 ? caseShortness(this.track, this.takeoffS, this.s) : null;
+    const judged = judgeLanding({
+      impact: impact / k,
+      pitchError: this.airPitch - groundPitch,
+      short,
+      style: this.cfg.arcade ? 0 : Math.max(Math.abs(this.whip), Math.abs(this.tableTop)),
+    });
+    if (!reason && judged.verdict === 'crash') reason = judged.reason;
+
     if (reason && this.ghostTimer <= 0) {
       this.crash(reason);
-      this.flip = this.spin = this.grab = 0;
-      this.events.push({ type: 'land', impact, trick: null });
+      this.flip = this.spin = this.grab = this.whip = this.tableTop = 0;
+      this.events.push({ type: 'land', impact, trick: null, verdict: 'crash', loss: 1, reason });
       return;
     }
 
-    const trick = this.airTime > 0.45 ? this.describeTrick(true, residFlip < 0.25 && residSpin < 0.3) : null;
+    const trick = this.cfg.arcade && this.airTime > 0.45 ? this.describeTrick(true, residFlip < 0.25 && residSpin < 0.3) : null;
     this.flip = this.spin = this.grab = 0;
     this.liveTrick = '';
-    // Keep speed along the heading, lose some on hard impacts.
-    _f.set(Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-    _t.copy(_f).addScaledVector(n, -_f.dot(n)).normalize();
-    const loss = clamp((impact - 8) * 0.02, 0, 0.3);
+    // Keep speed along the heading; landings that are short, flat or crossed up cost speed.
+    const verdict = judged.verdict === 'crash' ? 'stagger' : judged.verdict;
+    const loss = judged.verdict === 'crash' ? 0.3 : judged.loss;
     // Landing on a down-slope turns some fall into speed, but not more than a little.
     this.speed = Math.min(Math.max(0, this.vel.dot(_t)), hv * 1.08 + 1) * (1 - loss);
     this.vel.copy(_t).multiplyScalar(this.speed);
+    this.groundPitch = groundPitch;
+    if (verdict === 'cased') this.stats.cased++;
+    else if (verdict === 'flat') this.stats.flat++;
+    else if (verdict === 'stagger') this.stats.staggers++;
     if (trick && trick.score > 0) {
       this.totalScore += trick.score;
       this.boost = Math.min(1, this.boost + trick.score / 3200);
     }
-    this.events.push({ type: 'land', impact, trick: trick && trick.score > 0 ? trick : null });
+    this.events.push({ type: 'land', impact, trick: trick && trick.score > 0 ? trick : null, verdict, loss, reason: judged.reason });
+    if (judged.dab && this.ghostTimer <= 0) this.dab(judged.reason || 'Big moment');
+    // Race style: no score; the crowd and the commentator react.
+    if (!this.cfg.arcade && (verdict === 'clean' || verdict === 'flat') && !judged.dab) {
+      const name = this.peakWhip > 0.55 ? 'Whip' : this.peakTable > 0.6 ? 'Table-top' : this.scrubbed && this.airTime > 0.25 ? 'Scrub' : '';
+      if (name) {
+        this.stats.styles++;
+        this.events.push({ type: 'style', name });
+      }
+    }
+    this.whip = this.tableTop = 0;
+    this.scrubbed = false;
   }
 
   /** Name and score of the current or just-landed trick combo. */
@@ -453,7 +872,7 @@ export class BikeSim {
 
   private stepCrashed(dt: number) {
     this.crashTimer += dt;
-    // Slide to a stop along the ground.
+    // Tumble and slide to a stop along the ground.
     const hv = Math.hypot(this.vel.x, this.vel.z);
     if (hv > 0.01) {
       const nv = Math.max(0, hv - 9 * dt);
@@ -468,9 +887,9 @@ export class BikeSim {
     this.d = sf.d;
     this.pos.y = sf.h;
     this.speed = 0;
-    if (this.crashTimer > T.crashTime) {
+    if (this.crashTimer > this.crashTime) {
       this.crashed = false;
-      this.respawn('crash');
+      this.remount();
     }
   }
 
@@ -492,7 +911,8 @@ export class BikeSim {
     out.pitch = this.groundPitch + (this.grounded ? this.detailPitch : 0);
     out.roll = this.lean;
     out.flip = this.flip;
-    out.spin = this.spin;
+    // Race: the whip shows as a yaw of the bike under the rider.
+    out.spin = this.cfg.arcade ? this.spin : this.whip;
     out.grab = this.grab;
     out.grabKind = this.grabKind;
     out.crouch = this.preload;
@@ -502,9 +922,15 @@ export class BikeSim {
     out.s = this.s;
     out.boosting = this.boosting;
     out.grounded = this.grounded;
+    out.foot = this.foot;
     return out;
   }
 }
+
+/** Race: off the course by this much beside the trail (m) for RACE_FAR_TIME (s), or off the trail for RACE_OFF_LIMIT (s), resets. */
+const RACE_FAR = 9;
+const RACE_FAR_TIME = 1.5;
+const RACE_OFF_LIMIT = 8;
 
 /** Move an angle toward the nearest whole turn. */
 function settle(a: number, step: number): number {
@@ -514,6 +940,11 @@ function settle(a: number, step: number): number {
   return a + Math.sign(diff) * step;
 }
 
+function approach(v: number, target: number, step: number): number {
+  const d = target - v;
+  return Math.abs(d) <= step ? target : v + Math.sign(d) * step;
+}
+
 export function emptyPose(): RiderPose {
-  return { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, flip: 0, spin: 0, grab: 0, grabKind: 0, crouch: 0, crash: 0, ghost: false, speed: 0, s: 0, boosting: false, grounded: true };
+  return { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, flip: 0, spin: 0, grab: 0, grabKind: 0, crouch: 0, crash: 0, ghost: false, speed: 0, s: 0, boosting: false, grounded: true, foot: 0 };
 }

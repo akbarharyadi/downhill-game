@@ -5,7 +5,6 @@ import {
   BufferGeometry,
   Camera,
   Color,
-  ConeGeometry,
   DoubleSide,
   Group,
   InstancedMesh,
@@ -13,13 +12,12 @@ import {
   Mesh,
   MeshStandardMaterial,
   MeshStandardNodeMaterial,
-  Object3D,
   PlaneGeometry,
   Quaternion,
   Vector3,
   type Material,
 } from 'three/webgpu';
-import { float, fract, mix, step, uv, vec3 } from 'three/tsl';
+import { attribute, cameraPosition, float, fract, hash, instanceIndex, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, texture, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { COLLISION_REACH, TRACK_STEP, type Track } from '../track/track';
 import type { AssetLibrary } from '../assets/library';
 import type { ScatterGroup } from '../assets/manifest';
@@ -28,7 +26,7 @@ import type { InstancePart } from '../assets/models';
 import { clamp, smoothstep } from '../util/math';
 import { fbm2, noise2 } from '../util/noise';
 import { Rng } from '../util/rng';
-import { splatMaterial, surfaceMaterial } from './materials';
+import { registerCutout, splatMaterial, surfaceMaterial } from './materials';
 import { Forest, type Impostor } from './forest';
 import { GrassField } from './grass';
 
@@ -49,6 +47,10 @@ export interface WorldQuality {
   propDistance: number;
   /** Multiplier for the undergrowth (ferns, branches, logs) near the trail. */
   undergrowth: number;
+  /** 0..1: extra trees close to the trail that close the canopy over it. */
+  canopy: number;
+  /** 0..1: small litter (twigs, leaves, cones, needles) along the trail edge. */
+  clutter: number;
 }
 
 /** Trees farther than this from the centre line are decoration (no collision). */
@@ -90,7 +92,7 @@ export class World {
   private gPos = new Float32Array(0);
   private gGrass = new Float32Array(0);
   private gForest = new Float32Array(0);
-  /** Trees: x, z, y (NaN: from the terrain), scale, rotation, kind (0 near, 1 far decoration, 2 at the trail edge). */
+  /** Trees: x, z, y (NaN: from the terrain), scale, rotation, kind (0 near, 1 far decoration, 2 at the trail edge, 3 canopy). */
   private treeXZ: number[] = [];
   private forestCells = new Map<number, number>();
 
@@ -115,6 +117,7 @@ export class World {
     this.buildRoots();
     this.buildProps();
     this.buildGrass();
+    this.buildLitter();
     this.buildBackdrop();
     this.group.add(this.forest.group, this.grass.group);
     this.group.traverse((o) => {
@@ -242,10 +245,49 @@ export class World {
         }
       }
     }
+    this.planCanopy();
     for (let t = 0; t < this.treeXZ.length; t += 6) {
       const key = this.cellKey(this.treeXZ[t], this.treeXZ[t + 1]);
       this.forestCells.set(key, (this.forestCells.get(key) ?? 0) + 1);
     }
+  }
+
+  /**
+   * Canopy trees: tall decorative trees 4 to 16 m from the trail edge (outside the tape, the props and the riding
+   * corridor), so the crowns close over the trail and the sun reaches it only in patches. In clearings the trail
+   * stays open. They have no collision (the collision trees come from the track and are unchanged).
+   */
+  private planCanopy() {
+    const tr = this.track;
+    const k = this.quality.canopy;
+    // ?canopy=0 leaves the canopy trees out (for comparisons).
+    if (k <= 0 || new URLSearchParams(location.search).get("canopy") === "0") return;
+    const rng = new Rng(tr.seed ^ 0xca70);
+    const gates = [tr.startS + 6, ...tr.checkpoints, tr.finishS];
+    for (let s = 30; s < tr.length - 10; s += 4) {
+      const hw = tr.halfWidthAt(s);
+      const i = Math.floor(s / TRACK_STEP);
+      for (const side of [-1, 1]) {
+        // Stretches of closed canopy and gaps where the sun comes through (noise along the trail, per side).
+        const gap = smoothstep(-0.25, 0.35, noise2(s / 45, side * 3.1, tr.seed + 61));
+        if (!rng.chance(0.6 * k * gap)) continue;
+        const e = 4 + Math.pow(rng.next(), 1.3) * 12;
+        const p = tr.pointXZ(s + rng.range(-1, 1), side * (hw + e));
+        if (gates.some((g) => Math.abs(g - s) < 10)) continue;
+        // A few trees still stand in the clearings.
+        if (tr.isClearing(p.x, p.z) && !rng.chance(0.15)) continue;
+        // Corners: the offset point can fold back toward the trail.
+        const nr = tr.nearestScan(p.x, p.z, i, 140);
+        if (Math.abs(nr.d) < tr.halfWidthAt(nr.s) + 3.6) continue;
+        this.treeXZ.push(p.x, p.z, NaN, rng.range(0.95, 1.45), rng.range(0, 6.28), 3);
+      }
+    }
+  }
+
+  /** 0..1: how closed the canopy is over a ground point (from the tree count around it), 0 in clearings. */
+  private canopyAt(x: number, z: number): number {
+    if (this.track.isClearing(x, z)) return 0;
+    return smoothstep(0.4, 2.2, this.forestDensityAt(x, z));
   }
 
   /** Trees per 10 m cell around (x, z), smoothed over the neighbours. */
@@ -278,8 +320,9 @@ export class World {
     let forest = clamp(smoothstep(0.2, 1.2, fd) + n1 * 0.35, 0, 1);
     if (!tr.isClearing(x, z)) forest = Math.max(forest, 1 - smoothstep(30, 55, ad - hw));
     layer(1, forest);
-    // Bare soil patches in the forest.
-    layer(0, smoothstep(0.35, 0.7, n2) * forest * 0.5);
+    // Bare soil patches in the forest, and patches of moss and grass where light comes through.
+    layer(0, smoothstep(0.35, 0.7, n2) * forest * 0.35);
+    layer(2, smoothstep(0.05, 0.45, fbm2(x * 0.045, z * 0.045, tr.seed + 13, 2)) * forest * 0.55);
     const mud = clamp(smoothstep(0.08, 0.35, concave) * smoothstep(0.86, 0.95, ny), 0, 1);
     layer(4, mud);
     const rock = clamp(1 - smoothstep(0.62, 0.8, ny + n2 * 0.06), 0, 1);
@@ -353,6 +396,7 @@ export class World {
     const wB = new Float32Array(count);
     const grassW = new Float32Array(count);
     const forestW = new Float32Array(count);
+    const shadeW = new Float32Array(count);
     const w = [0, 0, 0, 0, 0];
     for (let r = 0; r < rows; r++)
       for (let c = 0; c < nc; c++) {
@@ -374,9 +418,11 @@ export class World {
         wB[k] = w[4];
         grassW[k] = w[2];
         forestW[k] = w[1];
+        shadeW[k] = this.canopyAt(x, z);
       }
     g.setAttribute('splatA', new BufferAttribute(wA, 4));
     g.setAttribute('splatB', new BufferAttribute(wB, 1));
+    g.setAttribute('canopy', new BufferAttribute(shadeW, 1));
     g.computeBoundingSphere();
     this.terrainMat = this.terrainMaterial();
     const m = new Mesh(g, this.terrainMat);
@@ -399,13 +445,13 @@ export class World {
     const a = this.assets;
     return splatMaterial(
       [
-        { set: a.surface('dirt'), height: 1.4, tint: new Color(0.78, 0.7, 0.62) },
-        { set: a.surface('forest'), height: 1.0, tint: new Color(0.8, 0.74, 0.68) },
+        { set: a.surface('dirt'), height: 1.4, tint: new Color(0.7, 0.64, 0.58), sat: 0.7 },
+        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
         { set: a.surface('grass'), height: 0.9, tint: new Color(0.72, 0.84, 0.6) },
         { set: a.surface('rock'), height: 1.6 },
         { set: a.surface('mud'), height: 0.6, wet: 0.5 },
       ],
-      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB' },
+      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB', canopy: attribute('canopy', 'float'), floor: [1] },
     );
   }
 
@@ -419,15 +465,34 @@ export class World {
   private buildCorridor() {
     const tr = this.track;
     const a = this.assets;
+    // At most 6 surface sets: with the shadow map and the sky map that is 14 sampled textures (WebGPU allows 16).
+    // The packed tread is the photogrammetry tile of a real trail (ruts, braking bumps, embedded stones), mapped along
+    // the trail and laid over the fine Poly Haven dirt; the rock gardens use the scanned rock slab. Without the scan
+    // files the procedural fallback keeps the old CC0 layers.
+    const tread = a.surface('tread');
+    const slab = a.surface('slab');
+    const trailFrame = { uv: 'trailUV', frame: 'trailFrame' };
     const trailMat = splatMaterial(
       [
-        { set: a.surface('dirt'), height: 1.2, tint: new Color(0.66, 0.56, 0.47) },
-        { set: a.surface('mud'), height: 0.7, wet: 0.35, tint: new Color(0.8, 0.72, 0.64) },
-        { set: a.surface('leaves'), height: 1.1, tint: new Color(0.9, 0.82, 0.74) },
-        { set: a.surface('forest'), height: 1.0, tint: new Color(0.8, 0.74, 0.68) },
-        { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7) },
+        tread.real
+          ? { set: tread, detail: a.surface('dirt'), trail: trailFrame, height: 1.5, tint: new Color(0.74, 0.71, 0.68), sat: 0.6 }
+          : { set: a.surface('dirt'), height: 1.2, tint: new Color(0.66, 0.56, 0.47), sat: 0.8 },
+        { set: a.surface('mud'), height: 0.7, wet: 0.35, tint: new Color(0.72, 0.66, 0.6), sat: 0.75 },
+        { set: a.surface('leaves'), height: 1.1, tint: new Color(0.8, 0.74, 0.66), sat: 0.7 },
+        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
+        slab.real
+          ? { set: slab, height: 1.8, tint: new Color(0.78, 0.7, 0.62), sat: 0.5 }
+          : { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7) },
       ],
-      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB' },
+      {
+        antiTile: this.quality.antiTile,
+        weightsA: 'splatA',
+        weightB: 'splatB',
+        // WebGPU allows 8 vertex buffers: the canopy and the wear ride in the trail UV attribute.
+        canopy: attribute('trailUV', 'vec4').w,
+        wear: attribute('trailUV', 'vec4').z,
+        floor: [2, 3],
+      },
     );
     // Lanes of the bench mesh, left to right: f is the side (or the bench fraction when e is 0), e the metres outside.
     const inner: { f: number; e: number }[] = [];
@@ -508,6 +573,12 @@ export class World {
     const nrm = g.attributes.normal;
     const wA = new Float32Array(count * 4);
     const wB = new Float32Array(count);
+    const shade = new Float32Array(count);
+    // (s, d from the riding line, wear, canopy) for the bench; the hillside strip has its own canopy attribute.
+    const tUV = new Float32Array(count * 4);
+    const tFrame = new Float32Array(count * 4);
+    const fp0 = { x: 0, z: 0 };
+    const fp1 = { x: 0, z: 0 };
     const w = [0, 0, 0, 0, 0];
     const tr2 = this.track;
     for (let k = 0; k < count; k++) {
@@ -518,6 +589,7 @@ export class World {
       const ny = nrm.getY(k);
       const hw = tr2.halfWidthAt(s);
       const ad = Math.abs(d);
+      shade[k] = this.canopyAt(x, z);
       if (bench) {
         // [packed dirt, mud, leaf litter, forest floor] + rocky trail
         let wd = 1;
@@ -537,23 +609,42 @@ export class World {
         const n1 = noise2(x * 0.3, z * 0.3, tr2.seed + 33);
         const n2 = fbm2(s * 0.05, d * 0.4, tr2.seed + 31, 2);
         const e = ad - hw;
+        // Trail-mapped UVs and frame: along the trail, across it from the riding line.
+        const ln = tr2.lineAt(s);
+        tUV[k * 4] = s;
+        tUV[k * 4 + 1] = d - ln;
+        tUV[k * 4 + 3] = shade[k];
+        tr2.pointXZ(s - 0.5, d, fp0);
+        tr2.pointXZ(s + 0.5, d, fp1);
+        let ax = fp1.x - fp0.x;
+        let az = fp1.z - fp0.z;
+        const al = Math.hypot(ax, az) || 1;
+        ax /= al;
+        az /= al;
+        tr2.pointXZ(s, d + 0.5, fp1);
+        tr2.pointXZ(s, d - 0.5, fp0);
+        const sideSign = Math.sign((fp1.x - fp0.x) * -az + (fp1.z - fp0.z) * ax) || 1;
+        tFrame.set([ax, az, -az * sideSign, ax * sideSign], k * 4);
         if (e <= 0.001) {
-          const dl = d - tr2.lineAt(s);
+          const dl = d - ln;
           const line = Math.exp(-(dl * dl) / 0.3);
+          tUV[k * 4 + 2] = clamp(Math.exp(-(dl * dl) / 0.6) * (0.6 + 0.5 * n2), 0, 1);
           const dip = tr2.centreY(Math.max(0, s - 6)) * 0.5 + tr2.centreY(Math.min(tr2.length, s + 6)) * 0.5 - tr2.centreY(s);
           mixIn(clamp(gardenAt(s) * (0.4 + 0.25 * n1) + smoothstep(0.6, 0.9, n1) * 0.25, 0, 1), (v) => (wr += v));
           mixIn(clamp(smoothstep(0.04, 0.3, dip) * 0.7 + smoothstep(0.3, 0.75, n2) * 0.5, 0, 1) * (0.35 + 0.65 * line), (v) => (wm += v));
-          mixIn(clamp(smoothstep(0.45, 1.0, ad / hw + n1 * 0.18) * (1 - line * 0.85), 0, 1), (v) => (wl += v));
+          mixIn(clamp(smoothstep(0.3, 0.85, ad / hw + n1 * 0.18) * (1 - line * 0.85), 0, 1), (v) => (wl += v));
+          // Needles and moss creep in from the edges: the packed line is narrower than the bench.
+          mixIn(clamp(smoothstep(0.72, 1.0, ad / hw + n1 * 0.12) * 0.7, 0, 1), (v) => (wf += v));
         } else {
           wd = 0;
           wl = 1;
           // Exposed soil on the steep cut bank, forest floor farther out.
-          mixIn(clamp((1 - smoothstep(0.7, 0.88, ny)) * (1 - smoothstep(1.2, 2.1, e)), 0, 1) * 0.85, (v) => (wd += v));
+          mixIn(clamp((1 - smoothstep(0.7, 0.88, ny)) * (1 - smoothstep(0.8, 1.6, e)), 0, 1) * 0.45, (v) => (wd += v));
           // Packed dirt up the wall of a berm (outside of the corner).
           const bank = tr2.bankAt(s);
           const outer = Math.sign(bank) === -Math.sign(d) ? Math.abs(bank) / 0.46 : 0;
           mixIn(clamp(outer * 1.4, 0, 1) * (1 - smoothstep(0.5, 1.3, e)), (v) => (wd += v));
-          mixIn(smoothstep(0.45, 2.3, e + n1 * 0.25), (v) => (wf += v));
+          mixIn(smoothstep(0.2, 1.6, e + n1 * 0.25), (v) => (wf += v));
         }
         wA[k * 4] = wd;
         wA[k * 4 + 1] = wm;
@@ -575,6 +666,10 @@ export class World {
     }
     g.setAttribute('splatA', new BufferAttribute(wA, 4));
     g.setAttribute('splatB', new BufferAttribute(wB, 1));
+    if (bench) {
+      g.setAttribute('trailUV', new BufferAttribute(tUV, 4));
+      g.setAttribute('trailFrame', new BufferAttribute(tFrame, 4));
+    } else g.setAttribute('canopy', new BufferAttribute(shade, 1));
     g.computeBoundingSphere();
     const m = new Mesh(g, mat);
     m.receiveShadow = true;
@@ -593,7 +688,7 @@ export class World {
       // Species: the near trees (collision trees along the trail) and the far forest use different mixes.
       // At the trail edge only species with a high crown stand (the rider passes under the branches, not through them).
       const far = t[i + 5] === 1;
-      const edge = t[i + 5] === 2;
+      const edge = t[i + 5] === 2 || t[i + 5] === 3;
       const w = (k: number) => (edge && species.length > 1 && LOW_CROWN.has(species[k].id) ? 0 : far ? species[k].weight.far : species[k].weight.near);
       let total = 0;
       for (let k = 0; k < species.length; k++) total += w(k);
@@ -688,40 +783,71 @@ export class World {
     const tapeIdx: number[] = [];
     const H = 0.82;
     const W = 0.05;
+    // The tape runs well outside the bench on both sides (the riders use the whole bench and a little more), and a
+    // straight piece of tape between two stakes must never cut into that corridor on the inside of a corner.
+    const CLEAR = 1.25;
+    const clearAt = (x: number, z: number, s: number) => {
+      const nr = tr.nearestScan(x, z, s / TRACK_STEP, 40);
+      return Math.abs(nr.d) - tr.halfWidthAt(nr.s);
+    };
+    const segmentClear = (a: { x: number; z: number; s: number }, b: { x: number; z: number; s: number }) => {
+      for (const t of [0.2, 0.4, 0.5, 0.6, 0.8]) if (clearAt(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.s + (b.s - a.s) * t) < CLEAR) return false;
+      return true;
+    };
     for (const side of [-1, 1]) {
       let prev: { x: number; y: number; z: number; s: number } | null = null;
       let along = 0;
-      for (let s = 20; s < tr.finishS + 30; s += rng.range(5.5, 8.5)) {
+      const addTape = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => {
+        // Tape between two stakes, sagging a little in the middle.
+        const segs = 4;
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const base = tapePos.length / 3;
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          const x = a.x + (b.x - a.x) * t;
+          const z = a.z + (b.z - a.z) * t;
+          const yy = a.y + (b.y - a.y) * t - 0.07 * Math.sin(Math.PI * t);
+          tapePos.push(x, yy, z, x, yy - W, z);
+          tapeUv.push(along + len * t, 1, along + len * t, 0);
+        }
+        for (let i = 0; i < segs; i++) {
+          const q = base + i * 2;
+          tapeIdx.push(q, q + 1, q + 2, q + 1, q + 3, q + 2);
+        }
+        along += len;
+      };
+      const stakeAt = (s: number) => {
+        const hw = tr.halfWidthAt(s);
+        const d = side * (hw + 1.6 + rng.range(0, 0.6));
+        const pt = tr.pointXZ(s, d);
+        // Corners: the offset point can fold back toward the trail on the inside; such a stake is left out.
+        if (clearAt(pt.x, pt.z, s) < CLEAR) return null;
+        const y = this.groundSD(s, d);
+        return { x: pt.x, y: y + H, z: pt.z, s, yaw: -tr.yawAt(s), ground: y };
+      };
+      for (let s = 20; s < tr.finishS + 30; s += rng.range(5, 7.5)) {
         if (!taped(s)) {
           prev = null;
           continue;
         }
-        const hw = tr.halfWidthAt(s);
-        const d = side * (hw + rng.range(0.45, 0.85));
-        const pt = tr.pointXZ(s, d);
-        const y = this.meshY(s, d);
-        stakes.push({ x: pt.x, y, z: pt.z, yaw: -tr.yawAt(s), flag: rng.chance(0.08) });
-        const cur = { x: pt.x, y: y + H, z: pt.z, s };
-        if (prev && s - prev.s < 10) {
-          // Tape between the two stakes, sagging a little in the middle.
-          const segs = 4;
-          const len = Math.hypot(cur.x - prev.x, cur.z - prev.z);
-          const base = tapePos.length / 3;
-          for (let i = 0; i <= segs; i++) {
-            const t = i / segs;
-            const x = prev.x + (cur.x - prev.x) * t;
-            const z = prev.z + (cur.z - prev.z) * t;
-            const yy = prev.y + (cur.y - prev.y) * t - 0.07 * Math.sin(Math.PI * t);
-            tapePos.push(x, yy, z, x, yy - W, z);
-            tapeUv.push(along + len * t, 1, along + len * t, 0);
-          }
-          for (let i = 0; i < segs; i++) {
-            const a = base + i * 2;
-            tapeIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-          }
-          along += len;
+        let cur = stakeAt(s);
+        if (!cur) {
+          prev = null;
+          continue;
         }
+        if (prev && s - prev.s < 10 && !segmentClear(prev, cur)) {
+          // A stake in the middle (tighter spacing through the corner), else the tape stops here.
+          const mid = stakeAt((prev.s + s) / 2);
+          if (mid && segmentClear(prev, mid) && segmentClear(mid, cur)) {
+            stakes.push({ x: mid.x, y: mid.ground, z: mid.z, yaw: mid.yaw, flag: false });
+            addTape(prev, mid);
+            prev = mid;
+          } else prev = null;
+        }
+        stakes.push({ x: cur.x, y: cur.ground, z: cur.z, yaw: cur.yaw, flag: rng.chance(0.08) });
+        if (prev && s - prev.s < 10) addTape(prev, cur);
         prev = cur;
+        cur = null;
       }
     }
     const stakeGeo = new BoxGeometry(0.035, 1, 0.035);
@@ -894,7 +1020,8 @@ export class World {
       const scale = (2 * st.r) / size;
       const sy = 0.75;
       const p = tr.pointXZ(st.s, st.d);
-      const y = this.meshY(st.s, st.d) + st.h - b.max.y * scale * sy;
+      // Sunk a little deeper than the physics height says: the stone sits in the soil, not on it.
+      const y = this.meshY(st.s, st.d) + st.h - b.max.y * scale * sy - 0.1 * st.r;
       list.push({ x: p.x, y, z: p.z, scale, rot: st.rot, variant: v, sy });
     }
     this.stats.stones = this.instance(variants, list, { cast: true, far: this.quality.propDistance });
@@ -907,8 +1034,8 @@ export class World {
   private buildRoots() {
     const tr = this.track;
     if (!tr.roots.length) return;
-    // Worn, exposed roots are lighter and redder than the bark on a trunk.
-    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(1.45, 1.05, 0.75) });
+    // Exposed roots: dark, damp bark, only a little lighter where the wheels wore it.
+    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.64, 0.5, 0.4) });
     const RAD = 7;
     const chunk = 300;
     const byChunk = new Map<number, typeof tr.roots>();
@@ -934,17 +1061,22 @@ export class World {
         const K = Math.max(8, Math.round(r.len / 0.18));
         path.length = 0;
         const radii: number[] = [];
+        const ph = r.s * 1.7 + r.d * 2.3;
         for (let k = 0; k <= K; k++) {
           const u = (k / K - 0.5) * r.len;
           // Along the root: ds = u sin a, dd = u cos a (see Track.obstacleDetail).
-          const wig = 0.04 * Math.sin(u * 3.1 + r.s);
+          // Bend: two slow wiggles with their own phase per root, growing toward the thin end.
+                    const wig = (0.05 + 0.05 * Math.abs((2 * u) / r.len)) * Math.sin(u * 2.3 + ph) + 0.025 * Math.sin(u * 6.1 + ph * 2.1);
           const s = r.s + u * sa + wig * ca;
           const d = r.d + u * ca - wig * sa;
           const p = tr.pointXZ(s, d);
           const end = Math.abs((2 * u) / r.len);
-          const rad = r.r * (1 - 0.35 * end);
-          // Centre 0.15 r below the ground (85 % sticks out), diving into the ground at the ends.
-          const y = this.meshY(s, d) - r.r * 0.15 - r.r * 2.2 * smoothstep(0.75, 1, end);
+          // Thickness: a taper to a thin tip, knots and pinches along the length (smooth noise of two frequencies).
+          const lump = 0.82 + 0.2 * Math.sin(u * 5.3 + ph * 1.3) + 0.12 * Math.sin(u * 11.7 + ph * 0.7);
+          const rad = Math.max(r.r * 0.22, r.r * (1 - 0.7 * end ** 1.4) * lump);
+          // Partly buried: the centre is 0.1 to 0.7 r below the ground along the length, and the ends dive in.
+          const bury = 0.05 + 0.25 * (0.5 + 0.5 * Math.sin(u * 3.7 + ph * 0.9)) + 0.3 * end;
+          const y = this.meshY(s, d) - r.r * bury - r.r * 2.2 * smoothstep(0.7, 1, end);
           path.push(new Vector3(p.x, y, p.z));
           radii.push(rad);
         }
@@ -1010,7 +1142,9 @@ export class World {
     const put = (g: keyof typeof items, s: number, d: number, scale: number, sink: number, tilt = 0, rot = rng.range(0, 6.28), sy = 1) => {
       const p = tr.pointXZ(s, d);
       const y = this.groundSD(s, d) - sink * scale;
-      items[g].push({ x: p.x, y, z: p.z, scale, rot, variant: rng.int(0, 7), tilt, sy });
+      // Ferns: mostly the Poly Haven fern (variant 1); the broad-leaved polypody (variant 0) only now and then.
+      const variant = g === 'fern' ? (rng.chance(0.2) ? 0 : 1) : rng.int(0, 7);
+      items[g].push({ x: p.x, y, z: p.z, scale, rot, variant, tilt, sy });
     };
     const forestAt = (s: number, d: number) => {
       const p = tr.pointXZ(s, d);
@@ -1023,19 +1157,20 @@ export class World {
       const nearGate = gates.some((g) => Math.abs(g - s) < 8);
       const side = () => (rng.chance(0.5) ? -1 : 1);
       // Root clusters coming out of the cut bank and the edges.
-      if (rng.chance(0.07)) put('root', s, side() * (hw + rng.range(0.5, 1.8)), rng.range(0.5, 0.85), 0.08, 0, yaw + rng.range(-0.6, 0.6));
+      if (rng.chance(0.07)) put('root', s, side() * (hw + rng.range(1.0, 2.2)), rng.range(0.5, 0.85), 0.08, 0, yaw + rng.range(-0.6, 0.6));
       // Loose stones and leaf-covered rocks on the edges.
-      if (rng.chance(0.4)) put('pebble', s, side() * (hw + rng.range(0.15, 1.6)), rng.range(0.07, 0.22), 0.3);
+      if (rng.chance(0.4)) put('pebble', s, side() * (hw + rng.range(0.35, 1.8)), rng.range(0.07, 0.22), 0.42);
       // Branches and twigs, some right at the edge.
-      if (rng.chance(0.3 * ug)) put('branch', s, side() * (hw + rng.range(0.2, 1.2) + Math.pow(rng.next(), 2) * 20), rng.range(0.6, 1.2), 0.02);
-      // Logs lying along the edge of the bench, like on a built trail.
-      if (!nearGate && rng.chance(0.035 * ug)) put('edgeLog', s, side() * (hw + rng.range(0.55, 1.0)), rng.range(0.45, 0.6), 0.25, 0, yaw + Math.PI / 2 + rng.range(-0.12, 0.12));
+      if (rng.chance(0.3 * ug)) put('branch', s, side() * (hw + rng.range(0.7, 1.5) + Math.pow(rng.next(), 2) * 20), rng.range(0.6, 1.2), 0.02);
+      // Logs lying along the edge of the bench, like on a built trail, outside the corridor the riders use.
+      if (!nearGate && rng.chance(0.035 * ug)) put('edgeLog', s, side() * (hw + rng.range(1.35, 1.8)), rng.range(0.45, 0.6), 0.25, 0, yaw + Math.PI / 2 + rng.range(-0.12, 0.12));
       for (const sd of [-1, 1]) {
         // Ferns and bushes right at the trail edge.
         if (!nearGate && rng.chance(0.6 * ug)) {
           const n = rng.int(1, 4);
           const d0 = sd * (hw + 0.3 + Math.pow(rng.next(), 1.5) * 3.5);
-          for (let k = 0; k < n; k++) put('fern', s + rng.range(-1.2, 1.2), d0 + sd * rng.range(0, 1.4), rng.range(1.1, 2.1), 0.05);
+          // Smaller and varied: squashed or stretched, a little tilted toward the light.
+          for (let k = 0; k < n; k++) put('fern', s + rng.range(-1.2, 1.2), d0 + sd * rng.range(0, 1.4), rng.range(0.6, 1.3), 0.05, rng.range(-0.15, 0.15), undefined, rng.range(0.7, 1.25));
         }
         const d = sd * (hw + 2 + Math.pow(rng.next(), 1.4) * 40);
         const f = forestAt(s, d);
@@ -1044,10 +1179,10 @@ export class World {
         // Ferns in clusters under the trees.
         if (rng.chance(0.35 * f * ug)) {
           const n = rng.int(2, 6);
-          for (let k = 0; k < n; k++) put('fern', s + rng.range(-3, 3), d + rng.range(-3, 3), rng.range(1.0, 2.0), 0.05);
+          for (let k = 0; k < n; k++) put('fern', s + rng.range(-3, 3), d + rng.range(-3, 3), rng.range(0.6, 1.4), 0.05, rng.range(-0.15, 0.15), undefined, rng.range(0.7, 1.25));
         }
         // Boulders on the hillside.
-        if (rng.chance(0.015)) put('rock', s, sd * (hw + 8 + rng.next() * 40), rng.range(0.6, 2.0), 0.3);
+        if (rng.chance(0.015)) put('rock', s, sd * (hw + 8 + rng.next() * 40), rng.range(0.6, 2.0), 0.38);
       }
     }
     const a = this.assets;
@@ -1062,6 +1197,69 @@ export class World {
     n += this.instance(a.scatter('fern'), items.fern, { cast: false, far });
     n += this.instance(a.rocks(), items.rock, { cast: true, far: 2000 });
     this.stats.props = n;
+  }
+
+  /**
+   * Small litter within about 1 m of the trail edge, outside the riding corridor: fallen leaves, clumps of needles and
+   * twigs lying on the ground, and a few small branches. One instanced card or stick each, in 150 m chunks.
+   */
+  private buildLitter() {
+    const k = this.quality.clutter;
+    if (k <= 0) return;
+    const tr = this.track;
+    const rng = new Rng(tr.seed ^ 0x1177);
+    // Leaves and needle clumps: flat cards on the ground with a procedural shape.
+    const leafGeo = new PlaneGeometry(1, 1);
+    leafGeo.rotateX(-Math.PI / 2);
+    leafGeo.userData.shared = true;
+    const leafMat = new MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0, side: DoubleSide });
+    const lu = uv().sub(0.5);
+    const ih = hash(instanceIndex);
+    const ih2 = hash(instanceIndex.add(17));
+    // Leaf: a pointed ellipse with a midrib; needle clump (one in three): thin random strokes.
+    const leafShape = float(1).sub(lu.x.mul(2.2).pow(2).add(lu.y.mul(1.15).pow(2)).add(lu.y.mul(0.9).mul(lu.x.abs().mul(4)))).clamp(0, 1);
+    const needles = step(0.6, fract(lu.x.mul(9).add(lu.y.mul(31).mul(ih2.sub(0.5))).add(ih.mul(7)))).mul(float(1).sub(lu.length().mul(2.1)).clamp(0, 1));
+    const isNeedle = step(0.67, ih);
+    leafMat.opacityNode = mix(leafShape.mul(4).clamp(0, 1), needles.mul(3).clamp(0, 1), isNeedle);
+    leafMat.alphaTest = 0.5;
+    const rib = smoothstepNode(0.03, 0.0, lu.x.abs()).mul(0.25);
+    // Colours from the forest leaves texture (brown and ochre, low saturation): one sample per card, darkened and greyed.
+    const leafSet = this.assets.surface('leaves');
+    const sampled = texture(leafSet.albedo, vec2(ih, ih2)).rgb;
+    const sl = sampled.dot(vec3(0.2126, 0.7152, 0.0722));
+    const leafCol = mix(vec3(sl, sl, sl), sampled, 0.7).mul(mix(float(0.55), float(0.95), ih2)).mul(float(1).sub(rib));
+    leafMat.colorNode = mix(leafCol, vec3(0.2, 0.15, 0.1).mul(mix(float(0.7), float(1.1), ih2)), isNeedle);
+    registerCutout(leafMat);
+    // Twigs: thin sticks.
+    const twigGeo = new BoxGeometry(1, 1, 1);
+    twigGeo.translate(0, 0.5, 0);
+    twigGeo.userData.shared = true;
+    const twigMat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.75, 0.62, 0.5) });
+    const leaves: Placement[] = [];
+    const twigs: Placement[] = [];
+    for (let s = 8; s < tr.length - 8; s += 0.35 / k) {
+      const hw = tr.halfWidthAt(s);
+      for (const side of [-1, 1]) {
+        // Outside the riding corridor: from the bench edge to about 1 m beyond it.
+        const d = side * (hw + 0.08 + Math.pow(rng.next(), 1.6) * 1.1);
+        const p = tr.pointXZ(s + rng.range(-0.2, 0.2), d);
+        const y = this.groundSD(s, d) + 0.012;
+        if (rng.chance(0.8)) leaves.push({ x: p.x, y, z: p.z, scale: rng.range(0.05, 0.12), rot: rng.range(0, 6.28), variant: 0, tilt: rng.range(-0.25, 0.25), roll: rng.range(-0.25, 0.25) });
+        if (rng.chance(0.12)) {
+          // A twig lying flat (rotated about x by 90 degrees), 0.15 to 0.6 m long.
+          twigs.push({ x: p.x, y: y + 0.005, z: p.z, scale: 1, rot: rng.range(0, 6.28), variant: 0, tilt: Math.PI / 2 + rng.range(-0.08, 0.08), sy: rng.range(0.15, 0.6) });
+        }
+      }
+    }
+    // Cards are scaled in x and z only (the y axis is the card normal after the rotation).
+    for (const l of leaves) l.sy = 1;
+    const far = this.quality.propDistance * 0.35;
+    let n = this.instance([[{ geometry: leafGeo, material: leafMat }]], leaves, { cast: false, far });
+    // Twigs: 1.2 cm thick sticks (the instance scale is uniform: bake the thickness into a scaled copy).
+    const twig = twigGeo.clone().scale(0.012, 1, 0.012);
+    twig.userData.shared = false;
+    n += this.instance([[{ geometry: twig, material: twigMat }]], twigs, { cast: true, far });
+    this.stats.props += n;
   }
 
   /** Grass clumps in clearings and on open ground near the trail, in 30 m chunks. */
@@ -1079,11 +1277,13 @@ export class World {
         const s = s0 + rng.next() * 30;
         const hw = tr.halfWidthAt(s);
         const side = rng.chance(0.5) ? -1 : 1;
-        const d = side * (hw + 1.2 + Math.pow(rng.next(), 1.3) * reach);
+        const d = side * (hw + 1.8 + Math.pow(rng.next(), 1.3) * reach);
         tr.pointXZ(s, d, p);
         const gw = this.sampleGrid(this.gGrass, 1, 0, p.x, p.z);
-        if (rng.next() > gw * gw * 1.2) continue;
-        pts.push(p.x, this.groundSD(s, d) - 0.04, p.z, rng.range(0.7, 1.4) * (0.6 + 0.4 * gw), rng.range(0, 6.28));
+        // Sparse, uneven tufts: only where the grass layer is strong, thinned by a fine patch noise.
+        const patch = smoothstep(-0.1, 0.45, fbm2(p.x * 0.35, p.z * 0.35, tr.seed + 77, 2));
+        if (rng.next() > gw * gw * gw * 1.3 * patch) continue;
+        pts.push(p.x, this.groundSD(s, d) - 0.04, p.z, rng.range(0.5, 1.6) * (0.6 + 0.4 * gw), rng.range(0, 6.28));
       }
       this.grass.addChunk(pts);
     }
@@ -1091,44 +1291,101 @@ export class World {
 
   // ------------------------------------------------------------------ backdrop
 
-  /** Forested ridges around the valley, far enough that the fog turns them blue-grey. */
+  /**
+   * Distant mountains: a ring of terrain around the valley with ridged noise (sharp crests, eroded gullies), forest on
+   * the lower slopes, rock and some snow higher up. The scene fog would turn them into flat grey shapes, so they
+   * have their own aerial perspective: the lit colour fades exponentially with distance into the colour of the sky
+   * at the horizon, and the contrast drops with it.
+   */
   private buildBackdrop() {
     const tr = this.track;
-    const mat = new MeshStandardMaterial({ color: 0x2f3a2c, roughness: 1 });
-    const rockMat = new MeshStandardMaterial({ color: 0x5b5f62, roughness: 1 });
     const midX = (tr.px[0] + tr.px[tr.n - 1]) / 2;
     const midZ = (tr.pz[0] + tr.pz[tr.n - 1]) / 2;
-    const span = Math.abs(tr.pz[tr.n - 1] - tr.pz[0]);
-    const peaks = new Object3D();
-    let seed = tr.seed;
-    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    for (let i = 0; i < 26; i++) {
-      const a = (i / 26) * Math.PI * 2 + rnd() * 0.2;
-      const r = span * 0.75 + 900 + rnd() * 600;
-      const h = 380 + rnd() * 650;
-      const w = 500 + rnd() * 500;
-      const x = midX + Math.cos(a) * r * 0.8;
-      const z = midZ + Math.sin(a) * r;
-      const base = tr.yAtZ(z) - 60;
-      const g = new ConeGeometry(w, h, 28, 10);
-      // Uneven ridge lines instead of perfect cones.
-      const p = g.attributes.position;
-      const sd = tr.seed + i * 101;
-      for (let k = 0; k < p.count; k++) {
-        const px = p.getX(k);
-        const py = p.getY(k);
-        const pz = p.getZ(k);
-        const n = fbm2(px * 0.004 + i, pz * 0.004, sd, 4);
-        const f = 1 + n * 0.45;
-        p.setXYZ(k, px * f, py + n * h * 0.12, pz * f);
+    const span = Math.hypot(tr.px[tr.n - 1] - tr.px[0], tr.pz[tr.n - 1] - tr.pz[0]);
+    const r0 = span * 0.5 + 1150;
+    const r1 = 12000;
+    const RINGS = 56;
+    const SEGS = 360;
+    const valley = tr.yAtZ(midZ) - 40;
+    const seed = tr.seed;
+    const ridged = (x: number, z: number) => {
+      let a = 0.5;
+      let f = 1 / 2600;
+      let sum = 0;
+      let w = 1;
+      for (let o = 0; o < 6; o++) {
+        const n = 1 - Math.abs(noise2(x * f, z * f, seed + 300 + o));
+        const v = n * n * w;
+        sum += v * a;
+        w = Math.min(1, v * 1.6);
+        a *= 0.5;
+        f *= 2.05;
       }
-      g.computeVertexNormals();
-      const cone = new Mesh(g, rnd() < 0.3 ? rockMat : mat);
-      cone.position.set(x, base + h / 2, z);
-      cone.rotation.y = rnd() * 3;
-      peaks.add(cone);
+      return sum;
+    };
+    const pos = new Float32Array((RINGS + 1) * SEGS * 3);
+    const hgt = new Float32Array((RINGS + 1) * SEGS);
+    for (let i = 0; i <= RINGS; i++) {
+      const u = i / RINGS;
+      const r = r0 * Math.pow(r1 / r0, Math.pow(u, 1.15));
+      for (let j = 0; j < SEGS; j++) {
+        const a = (j / SEGS) * Math.PI * 2;
+        const x = midX + Math.cos(a) * r;
+        const z = midZ + Math.sin(a) * r;
+        // Rise from the valley floor at the inner edge to high ridges a few kilometres out.
+        const rise = smoothstep(0, 2600, r - r0);
+        const big = 0.55 + 0.45 * fbm2(x / 9000, z / 9000, seed + 290, 2);
+        const h = valley - 60 + rise * (380 + 1500 * big * ridged(x, z)) + 120 * fbm2(x / 900, z / 900, seed + 291, 3) * (0.3 + rise);
+        const k = i * SEGS + j;
+        pos[k * 3] = x;
+        pos[k * 3 + 1] = h;
+        pos[k * 3 + 2] = z;
+        hgt[k] = h - valley;
+      }
     }
-    this.group.add(peaks);
+    const idx: number[] = [];
+    for (let i = 0; i < RINGS; i++)
+      for (let j = 0; j < SEGS; j++) {
+        const a = i * SEGS + j;
+        const b = i * SEGS + ((j + 1) % SEGS);
+        const c = a + SEGS;
+        const d = b + SEGS;
+        idx.push(a, c, b, b, c, d);
+      }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(pos, 3));
+    g.setAttribute('height', new BufferAttribute(hgt, 1));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    const sky = this.assets.skyInfo(new Vector3(0, 1, 0));
+    const haze = sky.horizon.clone();
+    const hl = Math.max(haze.r, haze.g, haze.b);
+    if (hl > 0) haze.multiplyScalar(Math.min(1.6, 1.1 / hl));
+    const mat = new MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
+    mat.fog = false;
+    const h = attribute('height', 'float');
+    const slope = normalWorld.y;
+    const nz = mx_noise_float(positionWorld.mul(1 / 180)).mul(0.5).add(0.5);
+    // Conifer forest, alpine meadow above the tree line, rock on steep ground and high up, snow on the highest flat parts.
+    const forest = vec3(0.028, 0.045, 0.022);
+    const meadow = vec3(0.12, 0.14, 0.07);
+    const rock = vec3(0.2, 0.19, 0.17);
+    const snow = vec3(0.85, 0.87, 0.9);
+    const treeLine = float(700).add(nz.mul(220));
+    let col = mix(forest, meadow, smoothstepNode(treeLine, treeLine.add(160), h));
+    col = mix(col, rock, smoothstepNode(0.82, 0.62, slope).max(smoothstepNode(1050, 1300, h.add(nz.mul(200)))));
+    col = mix(col, snow, smoothstepNode(1350, 1500, h.add(nz.mul(250))).mul(smoothstepNode(0.55, 0.75, slope)));
+    mat.colorNode = col;
+    // Aerial perspective.
+    const dist = positionWorld.sub(cameraPosition).length();
+    const air = float(1).sub(dist.mul(-1 / 5200).exp());
+    mat.outputNode = vec4(mix(output.rgb, vec3(haze.r, haze.g, haze.b), air.mul(0.92)), 1);
+    const m = new Mesh(g, mat);
+    m.name = 'mountains';
+    m.receiveShadow = false;
+    m.castShadow = false;
+    this.group.add(m);
   }
 
   dispose() {

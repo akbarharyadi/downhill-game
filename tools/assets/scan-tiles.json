@@ -1,0 +1,47 @@
+{
+  "tread": {
+    "use": 0,
+    "pieces": [
+      {
+        "note": "straight loam tread with ruts and braking bumps; moved off the bank",
+        "x": -97,
+        "dy": 0.6,
+        "len": 2.4,
+        "width": 2.4
+      },
+      {
+        "note": "straight tread",
+        "x": -79,
+        "len": 3,
+        "width": 3
+      },
+      {
+        "note": "tread with leaves",
+        "x": 101,
+        "len": 3,
+        "width": 3
+      }
+    ]
+  },
+  "slab": {
+    "use": 0,
+    "pieces": [
+      {
+        "note": "rock slab band, upper west side",
+        "x": -0.2,
+        "y": 2.05,
+        "a": 0,
+        "len": 3,
+        "width": 3
+      },
+      {
+        "note": "rock band, middle west side",
+        "x": -1.32,
+        "y": -1.15,
+        "a": 0,
+        "len": 3,
+        "width": 3
+      }
+    ]
+  }
+}

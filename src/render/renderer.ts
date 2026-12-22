@@ -4,25 +4,54 @@ import {
   Color,
   DirectionalLight,
   FogExp2,
+  GPUTimer,
   HemisphereLight,
+  NoToneMapping,
   PCFShadowMap,
   PerspectiveCamera,
+  Quaternion,
   RenderPipeline,
+  RGFormat,
   Scene,
   Vector3,
   WebGPURenderer,
   type Node,
 } from 'three/webgpu';
-import { convertToTexture, dot, float, int, mix, mrt, output, pass, screenUV, step, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
+import {
+  clamp,
+  convertToTexture,
+  dot,
+  float,
+  int,
+  mix,
+  mrt,
+  mx_noise_float,
+  output,
+  pass,
+  screenUV,
+  smoothstep,
+  step,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+  velocity,
+} from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { motionBlur } from 'three/addons/tsl/display/MotionBlur.js';
+import { traa } from 'three/addons/tsl/display/TRAANode.js';
+import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
+import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
+import { film } from 'three/addons/tsl/display/FilmNode.js';
 import type { AssetLibrary } from '../assets/library';
 import type { WorldQuality } from './world';
 import type { AtmosphereQuality } from './atmosphere';
 import { HELMET_LAYER } from './character';
+import { AutoExposure } from './exposure';
+import { sunUniforms } from './materials';
 
-export type QualityLevel = 'low' | 'medium' | 'high';
+export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface Quality {
   level: QualityLevel;
@@ -31,12 +60,29 @@ export interface Quality {
   shadowMapSize: number;
   /** Half size in metres of the camera-following shadow box. */
   shadowBox: number;
-  post: { ao: boolean; bloom: boolean; motionBlur: boolean; grade: boolean };
+  post: {
+    ao: boolean;
+    bloom: boolean;
+    motionBlur: boolean;
+    grade: boolean;
+    /** Temporal anti-aliasing (TRAA) instead of MSAA; foliage uses hashed alpha with it. */
+    traa: boolean;
+    /** Ray-marched light shafts from the sun's shadow map. */
+    godrays: boolean;
+    /** Ray-march steps of the god rays, and the size of their buffer (share of the picture size). */
+    godraySteps: number;
+    godrayScale: number;
+    /** GTAO: buffer size (share of the picture size) and samples. */
+    aoScale: number;
+    aoSamples: number;
+    /** Action-camera look: auto exposure, tone curve, rolling shutter, lens, grain and sharpening. */
+    camera: boolean;
+  };
   world: WorldQuality;
   atmosphere: AtmosphereQuality;
 }
 
-/** The three menu presets. */
+/** The four menu presets. */
 export function qualityPreset(level: QualityLevel): Quality {
   if (level === 'low')
     return {
@@ -45,9 +91,9 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadows: false,
       shadowMapSize: 1024,
       shadowBox: 35,
-      post: { ao: false, bloom: false, motionBlur: false, grade: false },
-      world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5 },
-      atmosphere: { shafts: 0, leaves: 0, dust: 64 },
+      post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: false },
+      world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5, canopy: 0.5, clutter: 0.3 },
+      atmosphere: { shafts: 0, leaves: 0, dust: 64, haze: 0 },
     };
   if (level === 'medium')
     return {
@@ -56,45 +102,85 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadows: true,
       shadowMapSize: 2048,
       shadowBox: 45,
-      post: { ao: false, bloom: true, motionBlur: false, grade: true },
-      world: { antiTile: true, grassDensity: 0.55, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8 },
-      atmosphere: { shafts: 0.7, leaves: 260, dust: 192 },
+      post: { ao: false, bloom: true, motionBlur: false, grade: true, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
+      world: { antiTile: true, grassDensity: 0.45, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8, canopy: 0.8, clutter: 0.7 },
+      atmosphere: { shafts: 0.7, leaves: 260, dust: 192, haze: 0.7 },
     };
+  // High: the god rays march 24 steps in a half-size buffer (they were 48: the most expensive single step of the chain).
+  if (level === 'high')
+    return {
+      level,
+      pixelRatio: 1.75,
+      shadows: true,
+      shadowMapSize: 4096,
+      shadowBox: 60,
+      post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 24, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
+      world: { antiTile: true, grassDensity: 0.8, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1, canopy: 1, clutter: 1 },
+      atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1 },
+    };
+  // Ultra: High with the most expensive steps at full strength: 48 god-ray steps in a 3/4 size buffer, GTAO at 3/4 size
+  // with 16 samples, a pixel ratio of 2, and longer draw distances.
   return {
-    level,
-    pixelRatio: 1.75,
+    level: 'ultra',
+    pixelRatio: 2,
     shadows: true,
     shadowMapSize: 4096,
     shadowBox: 60,
-    post: { ao: true, bloom: true, motionBlur: true, grade: true },
-    world: { antiTile: true, grassDensity: 1.1, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1 },
-    atmosphere: { shafts: 1, leaves: 520, dust: 320 },
+    post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 48, godrayScale: 0.75, aoScale: 0.75, aoSamples: 16, camera: true },
+    world: { antiTile: true, grassDensity: 1, grassDistance: 95, treeLod: [80, 190, 380], treeShadowLods: 2, forestDensity: 1, propDistance: 240, undergrowth: 1, canopy: 1, clutter: 1 },
+    atmosphere: { shafts: 0.6, leaves: 700, dust: 400, haze: 1 },
   };
 }
+
+/** Which camera the picture comes from: the lens and the rolling shutter differ. */
+export type LensKind = 'chase' | 'helmet' | 'chest';
+
+const _q = new Quaternion();
+const _fwd = new Vector3();
 
 /** Owns the WebGPU (or WebGL2 fallback) renderer, scene, camera, lights and post-processing. */
 export class Renderer {
   readonly renderer: WebGPURenderer;
   readonly scene = new Scene();
-  readonly camera = new PerspectiveCamera(68, 1, 0.1, 4000);
+  readonly camera = new PerspectiveCamera(68, 1, 0.1, 16000);
   readonly sun = new DirectionalLight(0xfff1dc, 3.2);
   readonly hemi = new HemisphereLight(0xcfe3ff, 0x4a5a3a, 0.35);
   readonly sunDir = new Vector3(-0.45, 0.75, 0.35).normalize();
+  /** Colour of the air far away (for the aerial perspective of the distant mountains). */
+  readonly haze = new Color(0x9fbcd8);
   backend = 'unknown';
+  /** True while TRAA runs (foliage then uses hashed alpha). */
+  temporalAA = false;
+  /** Called when temporalAA changes (the asset library switches the foliage materials). */
+  onTemporalAA: ((on: boolean) => void) | null = null;
   private pipeline: RenderPipeline | null = null;
+  private exposure: AutoExposure | null = null;
   /** 0..1 motion blur strength, set from the rider's speed each frame. */
   readonly blurAmount = uniform(0);
-  /** 0..1 helmet-camera lens: barrel distortion and a stronger vignette (Medium and High). */
+  /** 0..1 action-camera lens on the rider (helmet or chest): barrel distortion and a stronger vignette. */
   readonly lens = uniform(0);
+  /** Rolling shutter: screen shift per picture height from the camera's turn rate (x: yaw, y: pitch). */
+  private shutter = uniform(new Vector3());
+  /** 0..1: the camera looks toward the sun (lens dirt and flare show). */
+  private backlight = uniform(0);
+  private lensKind: LensKind = 'chase';
   private snap = new Vector3();
+  private lastQ = new Quaternion();
+  private lastT = 0;
+  private rate = new Vector3();
 
   constructor(canvasParent: HTMLElement, public quality: Quality) {
-    this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance' });
+    // ?renderer=webgl forces the WebGL2 backend (for checks of the fallback path).
+    const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
+    // MSAA for the direct render (Low) and the scene pass on Medium; the High scene pass turns it off for TRAA.
+    this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance', forceWebGL });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality.pixelRatio));
-    // AgX by default; ?tonemap=aces switches to ACES Filmic for comparison.
-    const aces = new URLSearchParams(location.search).get('tonemap') === 'aces';
-    this.renderer.toneMapping = aces ? ACESFilmicToneMapping : AgXToneMapping;
-    this.renderer.toneMappingExposure = aces ? 0.9 : 1.0;
+    // ACES Filmic for the direct render (Low); the post-processing chain has its own action-camera curve.
+    const agx = new URLSearchParams(location.search).get('tonemap') === 'agx';
+    this.renderer.toneMapping = agx ? AgXToneMapping : ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = agx ? 1.4 : 1.1;
+    // Dither the 8-bit output: no banding in the sky gradient and the fog.
+    this.renderer.dithering = true;
     this.renderer.shadowMap.enabled = quality.shadows;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.domElement.id = 'game-canvas';
@@ -107,7 +193,7 @@ export class Renderer {
     this.sun.castShadow = quality.shadows;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
-    this.sun.shadow.radius = 3;
+    this.sun.shadow.radius = 1.5;
     this.applyShadowBox();
     // The local rider's helmet is on its own layer (hidden from the helmet camera); it still casts a shadow.
     this.sun.shadow.camera.layers.enable(HELMET_LAYER);
@@ -159,27 +245,49 @@ export class Renderer {
     // Slightly warm afternoon sun.
     this.sun.color.copy(sky.sunColor).multiply(new Color(1.0, 0.9, 0.76));
     if (sky.real) {
-      // Under the canopy most of the sky is hidden: less sky light, so the sun patches stand out.
-      this.scene.environmentIntensity = 0.3;
-      this.scene.backgroundIntensity = 1;
-      this.sun.intensity = 4.8;
-      this.hemi.intensity = 0.08;
-      // Haze between the trees: a warm grey-green that the far forest fades into.
-      const fog = sky.horizon.clone().lerp(new Color(0.55, 0.58, 0.5), 0.55);
+      // A strong sun and little sky light: crisp sun patches and dark shade under the canopy, like camera footage
+      // on a clear day. The auto exposure of the camera chain decides how bright the sky ends up.
+      this.scene.environmentIntensity = 0.42;
+      this.scene.backgroundIntensity = 1.6;
+      this.sun.intensity = 6.6;
+      this.hemi.intensity = 0.04;
+      // Light haze between the trees: the colour of the sky at the horizon, a little greyer.
+      const fog = sky.horizon.clone().lerp(new Color(0.62, 0.66, 0.66), 0.4);
       const l = Math.max(fog.r, fog.g, fog.b);
-      if (l > 0.7) fog.multiplyScalar(0.7 / l);
+      // Under the auto exposure a bright fog turns the forest white: keep it near the brightness of lit foliage.
+      if (l > 0.42) fog.multiplyScalar(0.42 / l);
       (this.scene.fog as FogExp2).color.copy(fog);
-      (this.scene.fog as FogExp2).density = 0.0055;
+      (this.scene.fog as FogExp2).density = 0.0032;
+      this.haze.copy(fog);
     } else {
       this.scene.environmentIntensity = 0.55;
       this.sun.intensity = 2.6;
       this.hemi.intensity = 0.7;
     }
+    // Foliage translucency uses the same sun.
+    sunUniforms.dir.value.copy(this.sunDir);
+    sunUniforms.color.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
   }
 
-  /** Helmet camera lens on or off. */
+  /** Which camera is in use (lens, rolling shutter strength). */
+  setLens(kind: LensKind) {
+    this.lensKind = kind;
+    this.lens.value = kind === 'chase' ? 0 : 1;
+  }
+
+  /** Helmet camera lens on or off (kept for the callers that only know the helmet camera). */
   setHelmetLens(on: boolean) {
-    this.lens.value = on ? 1 : 0;
+    this.setLens(on ? 'helmet' : 'chase');
+  }
+
+  /** Jump the auto exposure to its target on the next frame (a new shot or a camera cut). */
+  resetExposure() {
+    if (this.exposure) this.exposure.snap.value = 1;
+  }
+
+  /** Current exposure (GPU read-back; debugging only). */
+  async readExposure() {
+    return this.exposure ? this.exposure.read(this.renderer) : null;
   }
 
   /** Keep the shadow box centred on the focus point, snapped to shadow-map texels so edges do not shimmer. */
@@ -208,65 +316,227 @@ export class Renderer {
     if (this.backend !== 'unknown') this.buildPipeline();
   }
 
-  /** Post-processing chain for the current quality: GTAO, motion blur, bloom and a colour grade. Tone mapping (AgX) runs last. */
+  /**
+   * Post-processing chain for the current quality, in this order:
+   * scene (MSAA, or TRAA on High) -> GTAO -> motion blur -> god rays -> bloom and lens dirt (linear light) ->
+   * auto exposure -> colour grade -> action-camera tone curve -> rolling shutter, barrel distortion and chromatic
+   * aberration (one bent texture read) -> sharpening -> film grain. The pipeline's output transform only converts to sRGB.
+   */
   private buildPipeline() {
     this.pipeline?.dispose();
     this.pipeline = null;
+    this.exposure?.dispose();
+    this.exposure = null;
     const p = this.quality.post;
-    if (!p.ao && !p.bloom && !p.motionBlur && !p.grade) return;
-    const pipeline = new RenderPipeline(this.renderer);
-    const scenePass = pass(this.scene, this.camera);
-    if (p.motionBlur) scenePass.setMRT(mrt({ output, velocity }));
-    const color = scenePass.getTextureNode('output');
-    let rgb = color.rgb;
-    if (p.motionBlur) {
-      // Motion blur samples a texture, so it runs on the scene pass output directly.
-      // No blur on the sky (depth at the far plane): its velocity is not meaningful.
-      const notSky = float(1).sub(step(0.99995, scenePass.getTextureNode('depth').r));
-      const vel = scenePass.getTextureNode('velocity').mul(this.blurAmount).mul(notSky);
-      rgb = motionBlur(color, vel, int(12)).rgb;
+    // Debug and timing: ?off=ao,motionblur,godrays,traa,bloom,exposure,grade,curve,ca,sharpen,grain,camera switches single
+    // post steps off (tools/perf.mjs --sweep measures each), ?gr=<n> sets the god-ray steps.
+    const params = new URLSearchParams(location.search);
+    const off = new Set((params.get('off') ?? '').split(',').filter(Boolean));
+    const grSteps = Number(params.get('gr')) || p.godraySteps;
+    // ?traa=0 turns TRAA off (MSAA and alpha-tested foliage instead). It works on both backends.
+    const useTraa = p.traa && params.get('traa') !== '0' && !off.has('traa');
+    if (useTraa !== this.temporalAA) {
+      this.temporalAA = useTraa;
+      this.onTemporalAA?.(useTraa);
     }
-    if (p.ao) {
-      const aoPass = ao(scenePass.getTextureNode('depth'), null as unknown as Node, this.camera);
-      aoPass.resolutionScale = 0.5;
+    const agx = new URLSearchParams(location.search).get('tonemap') === 'agx';
+    const cam = p.camera && !agx && !off.has('camera');
+    this.renderer.toneMapping = cam ? NoToneMapping : agx ? AgXToneMapping : ACESFilmicToneMapping;
+    if (!p.ao && !p.bloom && !p.motionBlur && !p.grade && !cam) return;
+    const pipeline = new RenderPipeline(this.renderer);
+    const scenePass = pass(this.scene, this.camera, useTraa ? { samples: 0 } : {});
+    const useMb = p.motionBlur && !off.has('motionblur');
+    const needVel = useMb || useTraa;
+    if (needVel) {
+      scenePass.setMRT(mrt({ output, velocity }));
+      scenePass.getTexture('velocity').format = RGFormat;
+    }
+    const color = scenePass.getTextureNode('output');
+    const depth = scenePass.getTextureNode('depth');
+    let rgb: Node<'vec3'> = color.rgb;
+    let colorTex: Node<'vec4'> = color;
+    if (useTraa) {
+      const t = traa(color, depth, scenePass.getTextureNode('velocity'), this.camera);
+      colorTex = (t as unknown as { getTextureNode(): Node<'vec4'> }).getTextureNode();
+      rgb = colorTex.rgb;
+    }
+    if (useMb) {
+      // No blur on the sky (depth at the far plane): its velocity is not meaningful. The blur length is limited
+      // (2 % of the screen): fast parts such as the wheel spokes would otherwise show as separate copies.
+      const notSky = float(1).sub(step(0.99995, depth.r));
+      const v0 = scenePass.getTextureNode('velocity').xy.mul(this.blurAmount).mul(notSky);
+      const vel = v0.mul(float(0.02).div(v0.length().max(0.02)));
+      rgb = (motionBlur(colorTex, vel, int(16)) as unknown as Node<'vec4'>).rgb;
+    }
+    if (p.ao && !off.has('ao')) {
+      const aoPass = ao(depth, null as unknown as Node, this.camera);
+      aoPass.resolutionScale = p.aoScale;
       aoPass.radius.value = 1.4;
       aoPass.distanceExponent.value = 1.5;
-      aoPass.samples.value = 12;
+      aoPass.samples.value = p.aoSamples;
       const aoValue = aoPass.getTextureNode().sample(screenUV).r;
       rgb = rgb.mul(mix(float(1), aoValue, 0.85));
     }
-    if (p.bloom) {
+    if (p.godrays && this.quality.shadows && !off.has('godrays')) {
+      // Light shafts: in-scattered sun light where the air between the camera and a surface is lit (sun shadow map).
+      const g = godrays(depth, this.camera, this.sun);
+      g.raymarchSteps.value = grSteps;
+      g.density.value = 0.5;
+      g.maxDensity.value = 0.45;
+      g.distanceAttenuation.value = 2;
+      g.resolutionScale = p.godrayScale;
+      const shaft = g.getTextureNode().sample(screenUV).r;
+      const sc = this.sun.color;
+      rgb = rgb.add(vec3(sc.r, sc.g, sc.b).mul(shaft).mul(this.sun.intensity * 0.01));
+    }
+    let bloomRgb: Node<'vec3'> | null = null;
+    if (p.bloom && !off.has('bloom')) {
       const b = bloom(vec4(rgb, 1), 0.12, 0.35, 0.85);
+      bloomRgb = b.rgb;
       rgb = rgb.add(b.rgb);
     }
-    if (p.grade) {
-      // Slightly warm highlights, cool shadows, a touch more contrast and a soft vignette.
-      const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722));
-      const warm = mix(vec3(0.96, 0.99, 1.04), vec3(1.04, 1.0, 0.95), lum.div(lum.add(0.6)));
+    if (cam && bloomRgb) {
+      // Lens dirt: smudges on the front glass light up when the camera looks toward the sun (driven by the bloom).
+      const d1 = mx_noise_float(vec3(screenUV.mul(vec2(6.5, 3.8)), 1.7)).mul(0.5).add(0.5);
+      const d2 = mx_noise_float(vec3(screenUV.mul(vec2(23, 13)), 4.2)).mul(0.5).add(0.5);
+      const spots = smoothstep(0.62, 0.8, d2).mul(0.7).add(smoothstep(0.45, 0.75, d1).mul(0.5));
+      rgb = rgb.add(bloomRgb.mul(spots).mul(this.backlight).mul(1.2));
+    }
+    if (cam && !off.has('exposure')) {
+      const ae = new AutoExposure(scenePass.getTexture('output'), { key: 0.15, strength: 0.8, min: 0.25, max: 5 });
+      this.exposure = ae;
+      rgb = rgb.mul(ae.value);
+    }
+    if (p.grade && !off.has('grade')) {
+      // Film-like grade in linear light: more contrast around mid grey (applied to the luminance, so hues stay),
+      // a vivid action-camera colour profile (saturation 1.06 plus a vibrance boost on dull colours, so the already
+      // saturated orange kit does not clip), golden sunlight and neutral-cool shade.
+      const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(1e-4);
+      const lum2 = lum.div(0.18).pow(1.22).mul(0.18);
+      rgb = rgb.mul(lum2.div(lum));
+      const warm = mix(vec3(0.985, 1.0, 1.015), vec3(1.07, 1.0, 0.92), lum2.div(lum2.add(0.5)));
       rgb = rgb.mul(warm);
-      rgb = mix(vec3(lum, lum, lum), rgb, 1.18);
-      const vig = screenUV.distance(vec3(0.5, 0.5, 0).xy).remapClamp(0.45, 0.95, 1, 0.78);
+      const mx = rgb.x.max(rgb.y).max(rgb.z);
+      const mn = rgb.x.min(rgb.y).min(rgb.z);
+      const chroma = mx.sub(mn).div(mx.max(1e-4)).clamp(0, 1);
+      const sat = float(1.06).add(float(0.14).mul(float(1).sub(chroma)));
+      rgb = mix(vec3(lum2, lum2, lum2), rgb, sat).max(0);
+    }
+    if (cam && !off.has('curve')) {
+      // Action-camera tone curve (a fitted filmic curve, per channel): a firm toe and a short shoulder, so the
+      // sky and sun patches clip to white early, as on a small sensor.
+      const c = rgb.max(0).mul(1.35);
+      rgb = c.mul(c.mul(2.51).add(0.03)).div(c.mul(c.mul(2.43).add(0.59)).add(0.14)).clamp(0, 1);
+      // A true black point: no milky shadows.
+      rgb = rgb.sub(0.014).max(0).div(0.986);
+    }
+    if (p.grade) {
+      const vig = screenUV.distance(vec2(0.5, 0.5)).remapClamp(0.45, 0.95, 1, 0.82);
       rgb = rgb.mul(vig);
-      // Helmet camera: a darker vignette.
+      // Rider-mounted camera: a darker vignette.
       const vigLens = screenUV.distance(vec2(0.5, 0.5)).remapClamp(0.35, 0.9, 1, 0.62);
       rgb = rgb.mul(mix(float(1), vigLens, this.lens));
     }
-    if (p.grade) {
-      // Barrel distortion of a wide action-camera lens: render the picture to a texture and sample it with bent coordinates.
-      const tex = convertToTexture(vec4(rgb, 1));
-      const c = screenUV.sub(0.5);
-      const k = this.lens.mul(0.16);
-      const bent = c.mul(float(1).add(dot(c, c).mul(k))).mul(float(1).sub(k.mul(0.46))).add(0.5);
-      pipeline.outputNode = tex.sample(bent);
+    if (!cam && !p.grade) {
+      pipeline.outputNode = vec4(rgb, 1);
       this.pipeline = pipeline;
       return;
     }
-    pipeline.outputNode = vec4(rgb, 1);
+    // One bent texture read: rolling shutter (rows are read from top to bottom, so a turning camera skews the
+    // picture), barrel distortion of the wide lens, and chromatic aberration that grows toward the edges.
+    const tex = convertToTexture(vec4(rgb, 1));
+    const uv0 = screenUV;
+    // Row time from -0.5 (top) to 0.5 (bottom).
+    const row = uv0.y.sub(0.5);
+    const rs = cam ? vec2(this.shutter.x.mul(row), this.shutter.y.mul(row)) : vec2(0, 0);
+    const c = uv0.add(rs).sub(0.5);
+    const k = this.lens.mul(0.16);
+    const r2 = dot(c, c);
+    const bent = c.mul(float(1).add(r2.mul(k))).mul(float(1).sub(k.mul(0.46)));
+    let out: Node<'vec4'>;
+    if (cam) {
+      if (off.has('ca')) out = tex.sample(bent.add(0.5));
+      else {
+        // Chromatic aberration: three reads of the picture.
+        const ca = r2.mul(0.006).mul(float(0.4).add(this.lens.mul(0.6)));
+        const R = tex.sample(bent.mul(float(1).add(ca)).add(0.5)).r;
+        const G = tex.sample(bent.add(0.5)).g;
+        const B = tex.sample(bent.mul(float(1).sub(ca)).add(0.5)).b;
+        out = vec4(R, G, B, 1);
+      }
+      // Sharpening of the camera's processing, then a fine grain (zero mean: film() only adds light).
+      if (!off.has('sharpen')) out = sharpen(out, 0.55) as unknown as Node<'vec4'>;
+      if (!off.has('grain')) {
+        const grainAmt = 0.07;
+        const g = film(out, float(grainAmt)) as unknown as Node<'vec4'>;
+        out = vec4(clamp(g.rgb.div(1 + grainAmt * 0.6), 0, 1), 1);
+      }
+    } else out = tex.sample(bent.add(0.5));
+    pipeline.outputNode = out;
     this.pipeline = pipeline;
   }
 
+  /** Per-frame camera measurements for the lens: turn rate (rolling shutter) and how much it looks into the sun. */
+  private measureCamera() {
+    const now = performance.now() / 1000;
+    const dt = this.lastT ? Math.min(0.1, now - this.lastT) : 0;
+    this.lastT = now;
+    this.camera.getWorldQuaternion(_q);
+    if (dt > 0) {
+      // Angular velocity in camera space from the change of the orientation.
+      const d = this.lastQ.clone().invert().multiply(_q);
+      const s = d.w < 0 ? -1 : 1;
+      const ang = 2 * Math.acos(Math.min(1, Math.abs(d.w)));
+      const sn = Math.sqrt(Math.max(1e-9, 1 - d.w * d.w));
+      const wx = ((d.x * s) / sn) * (ang / dt);
+      const wy = ((d.y * s) / sn) * (ang / dt);
+      // A cut (respawn, camera switch) is not a turn.
+      const ok = ang < 0.5;
+      this.rate.set(ok ? wx : 0, ok ? wy : 0, 0);
+    }
+    this.lastQ.copy(_q);
+    // Read-out time of the sensor (about 20 ms for a whole frame), in screen fractions: a yaw of w rad/s shifts the
+    // bottom row by w * T / fov relative to the top row.
+    const T = this.lensKind === 'chase' ? 0.012 : 0.02;
+    const vf = (this.camera.fov * Math.PI) / 180;
+    const hf = 2 * Math.atan(Math.tan(vf / 2) * this.camera.aspect);
+    const lim = 0.03;
+    this.shutter.value.set(
+      Math.max(-lim, Math.min(lim, (this.rate.y * T) / hf)),
+      Math.max(-lim, Math.min(lim, (-this.rate.x * T) / vf)),
+      0,
+    );
+    _fwd.set(0, 0, -1).applyQuaternion(_q);
+    this.backlight.value = Math.max(0, Math.min(1, (_fwd.dot(this.sunDir) - 0.55) / 0.35));
+    return dt;
+  }
+
+  /** Timing (ms, smoothed): CPU time of the render call, and the GPU time of the frame when `?gputime=1` (WebGPU timestamps). */
+  readonly timing = { cpuMs: 0, gpuMs: 0, gpuFrames: 0 };
+  private gpuTimer: GPUTimer | null = null;
+  private gpuOn = new URLSearchParams(location.search).get('gputime') === '1';
+
   render() {
-    if (this.pipeline) this.pipeline.render();
-    else this.renderer.render(this.scene, this.camera);
+    const dt = this.measureCamera();
+    const t0 = performance.now();
+    let timer: GPUTimer | null = null;
+    if (this.gpuOn && this.backend === 'WebGPU') {
+      timer ??= this.gpuTimer ??= new GPUTimer(this.renderer);
+      timer.begin();
+    }
+    if (this.pipeline) {
+      this.exposure?.update(this.renderer, dt);
+      this.pipeline.render();
+    } else this.renderer.render(this.scene, this.camera);
+    const T = this.timing;
+    T.cpuMs += (performance.now() - t0 - T.cpuMs) * 0.05;
+    if (timer) {
+      const r = timer.end() as unknown as Promise<{ delta: number } | null> | { delta: number } | null;
+      Promise.resolve(r).then((v) => {
+        if (v && v.delta > 0) {
+          T.gpuMs += (v.delta - T.gpuMs) * (T.gpuFrames++ < 20 ? 0.5 : 0.03);
+        }
+      });
+    }
   }
 }

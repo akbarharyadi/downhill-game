@@ -15,6 +15,7 @@
         <div class="loading-text" id="loading-text">Loading…</div>
         <div class="load-bar"><div id="load-fill"></div></div>
         <div class="load-detail" id="load-detail"></div>
+        <div class="keys-line" id="load-keys"></div>
         <div class="load-failed hidden" id="load-failed">
           <div id="load-failed-list"></div>
           <div class="row">
@@ -28,12 +29,16 @@
       <div id="menu" class="screen">
         <div class="menu-card">
           <div class="brand">DOWNHILL</div>
-          <div class="tag">Arcade mountain-bike racing. Steep lines, big air, no brakes needed.</div>
+          <div class="tag">Downhill mountain-bike racing. One run, one clock, fractions of a second.</div>
+          <div class="modes" role="radiogroup" aria-label="Game mode">
+            <label><input type="radio" name="mode" value="race" id="in-mode-race" checked /><span><b>Race</b><small>Timed run from the start hut. Ghosts, splits, hot seat.</small></span></label>
+            <label><input type="radio" name="mode" value="h2h" id="in-mode-h2h" /><span><b>Head-to-head</b><small>Mass start with contact, shoves, boost and tricks.</small></span></label>
+          </div>
           <label class="field"><span>Rider name</span><input id="in-name" maxlength="16" autocomplete="off" /></label>
           <label class="field"><span>Track seed</span>
             <div class="row"><input id="in-seed" maxlength="20" autocomplete="off" /><button id="btn-dice" class="icon" title="Random seed">⟳</button></div>
           </label>
-          <button id="btn-solo" class="primary">Race solo vs 3 riders</button>
+          <button id="btn-solo" class="primary">Start run</button>
           <div class="split">
             <button id="btn-host">Host race</button>
             <div class="join"><input id="in-code" placeholder="ROOM CODE" maxlength="8" autocomplete="off" /><button id="btn-join">Join</button></div>
@@ -46,23 +51,32 @@
                 <option value="low">Low</option>
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
+                <option value="ultra">Ultra</option>
               </select></label>
               <label>Camera <select id="in-camera">
                 <option value="helmet">Helmet</option>
+                <option value="chest">Chest</option>
                 <option value="chase">Chase</option>
               </select></label>
               <label><input type="checkbox" id="in-sound" /> Sound</label>
             </div>
             <label class="field"><span>Music volume</span><input type="range" id="in-music" min="0" max="100" step="5" /></label>
-            <div class="controls-help">
-              <div><b>Steer</b> A/D or ←/→</div><div><b>Pedal / brake</b> W/S or ↑/↓</div>
-              <div><b>Jump</b> hold Space to pre-load, release at the lip</div><div><b>Boost</b> Shift</div>
-              <div><b>Tricks in the air</b> J flip (hold S for front flip), K spin, L grab</div><div><b>Reset</b> R</div><div><b>Camera</b> C (helmet or chase)</div>
-              <div><b>Gamepad</b> stick steer, RT pedal, LT brake, A jump, X flip, B spin, Y grab, RB boost, R3 camera</div>
+            <div class="row opts">
+              <label><input type="checkbox" id="in-tips" /> Riding tips (first run)</label>
+              <label><input type="checkbox" id="in-ghosts" /> Show ghosts (G)</label>
+            </div>
+            <div class="controls-box">
+              <div class="row ctl-head"><b>Controls</b>
+                <div class="devtabs" id="ctl-tabs"><button data-dev="keyboard" class="small">Keyboard</button><button data-dev="gamepad" class="small">Gamepad</button><button data-dev="touch" class="small">Touch</button></div>
+              </div>
+              <div class="ctl-note" id="ctl-note">Click a key to change it, then press the new key (Esc cancels).</div>
+              <div class="ctl-note ctl-notice hidden" id="ctl-notice" role="status"></div>
+              <table class="controls" id="controls-menu"></table>
+              <button id="btn-ctl-reset" class="small">Reset controls</button>
             </div>
           </details>
         </div>
-        <div class="credit">An original game. CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt. Trees, fern and bike are CC BY 4.0 (<button id="btn-credits" class="linklike">Credits</button>).</div>
+        <div class="credit">An original game. CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt. Trees, fern, bike and two trail scans are CC BY 4.0 (<button id="btn-credits" class="linklike">Credits</button>).</div>
         <dialog id="credits-dialog" class="credits">
           <h2>Credits</h2>
           <p>These 3D models are licensed under <a href="http://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. We converted them (meshopt, KTX2 textures, level of detail, recolouring) and made the changes noted in <code>assets/CREDITS.md</code>.</p>
@@ -72,8 +86,11 @@
             <li>"Pine Tree [Game-ready]" by <a href="https://sketchfab.com/K1TT3N" target="_blank" rel="noopener">Oskar "K1TT3N" Adamczyk</a> (<a href="https://sketchfab.com/3d-models/pine-tree-game-ready-dc3fbd9205cf4027a4455d1f415e0478" target="_blank" rel="noopener">Sketchfab</a>): converted, levels of detail, recoloured.</li>
             <li>"Birch tree" by <a href="https://sketchfab.com/evolveduk" target="_blank" rel="noopener">evolveduk</a> (<a href="https://sketchfab.com/3d-models/birch-tree-aa842dffd9654d33b8b91170ce83c172" target="_blank" rel="noopener">Sketchfab</a>): converted, levels of detail, recoloured.</li>
             <li>"Realistic HD Common polypody fern (43/55)" by <a href="https://sketchfab.com/PlantCatalog" target="_blank" rel="noopener">PlantCatalog</a> (<a href="https://sketchfab.com/3d-models/realistic-hd-common-polypody-fern-4355-891b474098c54e8db9d5fb07b372e2c9" target="_blank" rel="noopener">Sketchfab</a>): converted, resized, recoloured.</li>
+            <li>"Jurassic MTB Trail (Top Section)" by <a href="https://sketchfab.com/matthewhilton" target="_blank" rel="noopener">matthewhilton</a> (<a href="https://sketchfab.com/3d-models/jurassic-mtb-trail-top-section-d4f7dde2126944deb6b68f527e3b348c" target="_blank" rel="noopener">Sketchfab</a>): a piece of the trail tread projected to a seamless colour, normal and height texture.</li>
+            <li>"Hall Ranch Bitter Brush Trail - The Rock Garden" by <a href="https://sketchfab.com/Michael.Lohr" target="_blank" rel="noopener">Michael.Lohr</a> (<a href="https://sketchfab.com/3d-models/hall-ranch-bitter-brush-trail-the-rock-garden-faf077c665b84beaaa5ae237f04e3a11" target="_blank" rel="noopener">Sketchfab</a>): a piece of rock slab projected to a seamless colour, normal and height texture.</li>
           </ul>
-          <p>CC0 art and sound (no credit needed, listed anyway): Poly Haven, ambientCG, Quaternius, Freesound, OpenGameArt.</p>
+          <p>The rider is our own model, built in Blender on CC0 assets: the MakeHuman / MPFB base mesh, skin and rig weights, and the Quaternius Universal Base Characters skeleton. The jersey, shorts, helmet, goggles, neck brace, gloves, shoes, knee pads and all their textures are our own work.</p>
+          <p>CC0 art and sound (no credit needed, listed anyway): Poly Haven, ambientCG, Quaternius, MakeHuman, Freesound, OpenGameArt.</p>
           <form method="dialog"><button class="primary">Close</button></form>
         </dialog>
       </div>
@@ -87,8 +104,10 @@
           <div id="lobby-broker" class="waiting"></div>
           <ul id="lobby-players" class="players"></ul>
           <div class="host-only row opts">
+            <label>Mode <select id="in-lobby-mode"><option value="race">Race</option><option value="h2h">Head-to-head</option></select></label>
             <label><input type="checkbox" id="in-fillai" checked /> Fill empty slots with AI riders</label>
           </div>
+          <div class="client-only waiting" id="lobby-mode"></div>
           <div class="field host-only"><span>Track seed</span>
             <div class="row"><input id="in-lobby-seed" maxlength="20" autocomplete="off" /><button id="btn-lobby-dice" class="icon" title="Random seed">⟳</button></div>
           </div>
@@ -103,16 +122,24 @@
       <!-- HUD -->
       <div id="hud" class="hidden">
         <div class="hud-tl">
-          <div class="pos"><span id="hud-pos">1</span><small id="hud-of">/4</small></div>
+          <div class="pos h2h-only"><span id="hud-pos">1</span><small id="hud-of">/4</small></div>
           <div class="time" id="hud-time">0:00.00</div>
           <div class="cp" id="hud-cp">CP 0/0</div>
+          <div class="delta race-only" id="hud-delta"></div>
         </div>
         <div class="hud-tr">
           <div class="speed"><span id="hud-speed">0</span><small>km/h</small></div>
           <div class="score" id="hud-score">0 pts</div>
         </div>
         <div class="progress" id="hud-progress"></div>
-        <div class="boost"><div class="boost-label">BOOST</div><div class="boost-bar"><div id="hud-boost"></div></div></div>
+        <div class="boost h2h-only"><div class="boost-label">BOOST</div><div class="boost-bar"><div id="hud-boost"></div></div></div>
+        <div class="split-bubble" id="hud-split"></div>
+        <div class="trap" id="hud-trap"></div>
+        <div class="comm" id="hud-comm"></div>
+        <div class="keys-line hud-keys" id="hud-keys"></div>
+        <div class="prompt" id="hud-prompt"></div>
+        <div class="hot race-only" id="hud-hot"></div>
+        <div class="splits-panel" id="hud-splits"></div>
         <div class="trick" id="hud-trick"></div>
         <div class="toast" id="hud-toast"></div>
         <div class="warn" id="hud-warn"></div>
@@ -123,17 +150,22 @@
 
       <!-- Touch controls -->
       <div id="touch" class="hidden">
-        <div class="tleft">
-          <button data-touch="left">◀</button><button data-touch="right">▶</button>
-        </div>
+        <div class="tswipe" data-swipe></div>
+        <div class="tstick" data-stick><div class="knob"></div></div>
         <div class="tright">
-          <button data-touch="brake" class="small">BRAKE</button>
+          <button data-touch="brake">BRAKE</button>
           <button data-touch="pedal">PEDAL</button>
-          <button data-touch="boost" class="boostbtn">BOOST</button>
-          <button data-touch="flip" class="small">FLIP</button>
-          <button data-touch="spin" class="small">SPIN</button>
-          <button data-touch="grab" class="small">GRAB</button>
-          <button data-touch="jump" class="jumpbtn">JUMP</button>
+          <button data-touch="pump" class="jumpbtn">PUMP</button>
+          <button data-touch="shove" class="small h2h-only">SHOVE</button>
+          <button data-touch="boost" class="boostbtn h2h-only">BOOST</button>
+          <button data-touch="flip" class="small h2h-only">FLIP</button>
+          <button data-touch="spin" class="small h2h-only">SPIN</button>
+          <button data-touch="grab" class="small h2h-only">GRAB</button>
+        </div>
+        <div class="ticons">
+          <button data-touch="camera" class="ticon" aria-label="Camera">CAM</button>
+          <button data-touch="help" class="ticon" aria-label="Controls help">?</button>
+          <button data-touch="pause" class="ticon" aria-label="Pause">II</button>
         </div>
       </div>
 
@@ -141,7 +173,9 @@
       <div id="results" class="screen">
         <div class="menu-card wide">
           <div class="label" id="res-title">RESULTS</div>
-          <table class="res"><thead><tr><th>#</th><th>Rider</th><th>Time</th><th>Tricks</th></tr></thead><tbody id="res-body"></tbody></table>
+          <div class="res-hot" id="res-hot"></div>
+          <table class="res"><thead><tr><th>#</th><th>Rider</th><th>Time</th><th id="res-col4">Tricks</th></tr></thead><tbody id="res-body"></tbody></table>
+          <div class="waiting" id="res-pb"></div>
           <div class="waiting" id="res-wait"></div>
           <div class="row">
             <button id="btn-again" class="primary">Race again</button>
@@ -155,8 +189,21 @@
         <div class="menu-card">
           <div class="label">PAUSED</div>
           <button id="btn-resume" class="primary">Resume</button>
+          <button id="btn-course">Back to the course (+5 s in Race)</button>
           <button id="btn-restart">Restart race</button>
           <button id="btn-quit">Quit to menu</button>
+          <div class="ctl-note" id="pause-dev"></div>
+          <table class="controls" id="controls-pause"></table>
+        </div>
+      </div>
+
+      <!-- Controls help (H) -->
+      <div id="help" class="screen">
+        <div class="menu-card wide">
+          <div class="label">CONTROLS</div>
+          <div class="ctl-note" id="help-dev"></div>
+          <table class="controls" id="controls-help"></table>
+          <button id="btn-help-close" class="primary">Close (H)</button>
         </div>
       </div>
 

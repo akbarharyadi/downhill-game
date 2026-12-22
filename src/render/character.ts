@@ -3,9 +3,7 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
-  CapsuleGeometry,
   Color,
-  CylinderGeometry,
   Float32BufferAttribute,
   Group,
   LoopOnce,
@@ -18,6 +16,7 @@ import {
   Vector3,
   type AnimationAction,
   type Bone,
+  type Material,
   type Object3D,
   type SkinnedMesh,
 } from 'three/webgpu';
@@ -27,6 +26,8 @@ import type { RiderCharacter } from '../assets/library';
 import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
+import { bindToModel, clothMaterial, dhHelmet, firstPersonMask, fpValue, neckBrace, prepareKit } from './riderKit';
+import { riderMaterials, type RiderMaterials } from './riderModel';
 
 /**
  * Body regions for the kit colours, from the bone that moves each vertex most.
@@ -72,7 +73,7 @@ function addRegions(mesh: SkinnedMesh, toModel: Matrix4) {
     v.fromBufferAttribute(pos, i).applyMatrix4(toModel);
     const name = bones[bi]?.name ?? '';
     out[i] = regionFor(name, v.y);
-    fp[i] = /^(spine|neck|head|clavicle|upperarm|pelvis)/i.test(name) ? 1 : 0;
+    fp[i] = fpValue(name);
   }
   g.setAttribute('region', new BufferAttribute(out, 1));
   g.setAttribute('fpHide', new BufferAttribute(fp, 1));
@@ -95,58 +96,11 @@ function kitMaterial(primary: Color, secondary: Color, hideHead: ReturnType<type
     select(r.lessThan(1.5), jersey, select(r.lessThan(2.5), accent, select(r.lessThan(3.5), gloves, select(r.lessThan(4.5), pants, select(r.lessThan(5.5), pads, shoes))))),
   );
   m.roughnessNode = select(r.lessThan(0.5), uniform(0.55), select(r.lessThan(2.5), uniform(0.82), uniform(0.65)));
+  // The jersey and the pants are separate loose meshes: the body under them is not drawn (regions 1, 2, 4 and 5).
+  const covered = r.greaterThan(0.5).and(r.lessThan(2.5)).or(r.greaterThan(3.5).and(r.lessThan(5.5)));
   // First-person view: the head, neck, torso and upper arms are not drawn for the helmet camera (shadows keep them).
-  m.maskNode = hideHead.lessThan(0.5).or(attribute('fpHide', 'float').lessThan(0.5));
+  m.maskNode = covered.not().and(firstPersonMask(hideHead));
   return m;
-}
-
-/** Full-face downhill helmet with chin bar, peak, goggles and strap, in model space of a character facing +z (head centre at origin). */
-function helmet(primary: Color, secondary: Color): Group {
-  const g = new Group();
-  const shellMat = new MeshStandardMaterial({ color: secondary, roughness: 0.32, metalness: 0.12 });
-  const stripeMat = new MeshStandardMaterial({ color: primary, roughness: 0.4 });
-  const dark = new MeshStandardMaterial({ color: 0x15161a, roughness: 0.55 });
-  const strapMat = new MeshStandardMaterial({ color: 0x23262c, roughness: 0.85 });
-  const lens = new MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.06, metalness: 0.75, emissive: 0x2a0e00 });
-  const add = (m: Mesh) => {
-    m.castShadow = true;
-    g.add(m);
-    return m;
-  };
-  const shell = add(new Mesh(new SphereGeometry(0.155, 24, 16), shellMat));
-  shell.scale.set(1, 1.05, 1.18);
-  shell.position.set(0, 0.02, -0.01);
-  const stripe = add(new Mesh(new SphereGeometry(0.158, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.4), stripeMat));
-  stripe.scale.set(0.32, 1.05, 1.19);
-  stripe.position.copy(shell.position);
-  // Chin bar: a capsule across the front of the mouth, joined to the shell by two cheek pads.
-  const chin = add(new Mesh(new CapsuleGeometry(0.04, 0.13, 6, 12), shellMat));
-  chin.rotation.z = Math.PI / 2;
-  chin.position.set(0, -0.105, 0.155);
-  chin.scale.set(1, 1, 1.15);
-  for (const sx of [-1, 1]) {
-    const cheek = add(new Mesh(new SphereGeometry(0.062, 14, 10), shellMat));
-    cheek.scale.set(0.8, 1.1, 1.25);
-    cheek.position.set(0.098 * sx, -0.07, 0.07);
-  }
-  const vent = add(new Mesh(new BoxGeometry(0.07, 0.02, 0.02), dark));
-  vent.position.set(0, -0.1, 0.205);
-  // Eye port with goggles: dark frame, orange lens, strap round the shell.
-  const port = add(new Mesh(new BoxGeometry(0.2, 0.085, 0.07), dark));
-  port.position.set(0, 0.012, 0.145);
-  const glass = add(new Mesh(new CylinderGeometry(0.168, 0.168, 0.062, 20, 1, true, -0.95, 1.9), lens));
-  glass.scale.set(0.98, 1, 1.22);
-  glass.position.set(0, 0.012, -0.012);
-  glass.rotation.y = 0;
-  const strap = add(new Mesh(new CylinderGeometry(0.162, 0.162, 0.05, 24, 1, true), strapMat));
-  strap.scale.set(1, 1, 1.2);
-  strap.position.set(0, 0.012, -0.012);
-  // Peak.
-  const peak = add(new Mesh(new CylinderGeometry(0.17, 0.17, 0.012, 16, 1, false, -0.95, 1.9), stripeMat));
-  peak.scale.set(1, 1, 1.15);
-  peak.position.set(0, 0.098, 0.12);
-  peak.rotation.x = -0.32;
-  return g;
 }
 
 /**
@@ -288,6 +242,9 @@ const GRIP = new Vector3(0.31, 0.24, -0.36);
 const PEDAL = new Vector3(0.17, -0.44, 0.06);
 const SEAT = new Vector3(0, 0.1, 0.3);
 const ATTACK = new Vector3(0, 0.25, 0.36);
+/** Attack position: hip height over the bottom bracket and how far behind it (pivot space, metres). */
+const ATTACK_UP = 0.86;
+const ATTACK_BACK = 0.27;
 /** Layer of the local rider's helmet: the helmet camera does not draw it. */
 export const HELMET_LAYER = 2;
 
@@ -299,7 +256,7 @@ export const HELMET_LAYER = 2;
 export class CharacterRider {
   readonly holder = new Group();
   private model: Object3D;
-  private mixer: AnimationMixer;
+  private mixer!: AnimationMixer;
   private bones = {} as Record<BoneName, Bone>;
   private actions = new Map<string, AnimationAction>();
   private ik = 1;
@@ -314,16 +271,42 @@ export class CharacterRider {
   private hasSaved = false;
   private hideHead = uniform(0, 'float');
   private helmetObj: Group | null = null;
+  private brace: Group | null = null;
   /** Meshes made for this rider (helmet, shoes, pads) and the kit material: freed in dispose(). The skinned geometry is shared and stays. */
   private owned: Object3D[] = [];
   private kitMat: MeshStandardNodeMaterial | null = null;
+  /** The Blender rider model: its materials, the two LOD sets, the jersey morph and the finger pose. */
+  private mtb: {
+    mats: RiderMaterials;
+    lods: [Object3D[], Object3D[]];
+    far: boolean;
+    drape: SkinnedMesh[];
+    fingers: [Bone, Quaternion][];
+  } | null = null;
+  private clothMats: Material[] = [];
   /** Ankle to ball of the foot in pivot space (a flat foot, toe slightly up), and where the ankle sits above the pedal top. */
   private footVec = new Vector3(0, -0.07, -0.14);
   private ankleOff = new Vector3(0, 0.12, 0.14);
   private contactInit = false;
   private pedalLocal = [new Vector3(), new Vector3()];
   private seatLocal = SEAT.clone();
+  /** Bind-pose local rotations of the torso bones (the attack position is built from them). */
+  private rest = new Map<Bone, Quaternion>();
+  /** Forward lean of the back (rad), kept between frames. */
+  private lean = 0.8;
+  /** Shoulder to grip distance for bent elbows (m). */
+  private reach = 0.47;
   private attackLocal = ATTACK.clone();
+  /**
+   * Body dynamics on top of the attack position (all in the bike pivot frame, metres and radians):
+   * - a pelvis spring-damper (about 2 Hz, 10 cm travel) driven by the bike's vertical acceleration, so the legs soak
+   *   up the bumps and the body floats over them,
+   * - a fore-aft shift and torso lean against the bike's acceleration (hips back when braking),
+   * - the head turned into the corner ahead (from the turn rate, leading it a little),
+   * - elbows and knees that swing out with the compression and lag the bike's roll.
+   * Only bone names are used, so another rig with the same skeleton gets the same motion.
+   */
+  private dyn = { y: 0, vy: 0, lastY: NaN, lastVy: 0, z: 0, lastSpeed: NaN, acc: 0, yawRate: 0, lastYaw: NaN, roll: 0, rollRate: 0, lastRoll: NaN, look: 0 };
 
   constructor(
     ch: RiderCharacter,
@@ -334,21 +317,39 @@ export class CharacterRider {
   ) {
     // Regions are computed once on the shared template geometry (in metres, from the bind pose).
     ch.template.updateMatrixWorld(true);
-    ch.template.traverse((o) => {
-      const sm = o as SkinnedMesh;
-      if (sm.isSkinnedMesh) addRegions(sm, sm.matrixWorld);
-    });
+    if (!ch.model) {
+      ch.template.traverse((o) => {
+        const sm = o as SkinnedMesh;
+        if (sm.isSkinnedMesh && !sm.name.startsWith('Kit')) addRegions(sm, bindToModel(sm));
+      });
+      // Loose jersey and pants as skinned meshes on the same skeleton (made once, cloned with the body).
+      prepareKit(ch.template);
+    }
     this.model = cloneSkinned(ch.template);
     this.model.scale.setScalar(ch.scale);
     // The character faces +z; the bike faces -z.
     this.model.rotation.y = Math.PI;
     this.holder.add(this.model);
+    if (ch.model) this.setupModel(ch.model.grip, primary);
+    else this.setupProcedural(ch, primary, secondary);
+    for (const n of ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const) {
+      const b = this.bones[n];
+      if (b) this.rest.set(b, b.quaternion.clone());
+    }
+    this.startClips(ch);
+  }
+
+  /** The code-made rider (the old Quaternius body with a loose kit, helmet, brace and shoes). */
+  private setupProcedural(ch: RiderCharacter, primary: Color, secondary: Color) {
     const mat = kitMaterial(primary, secondary, this.hideHead);
     this.kitMat = mat;
+    const jersey = clothMaterial('jersey', primary, secondary, this.hideHead);
+    const pants = clothMaterial('pants', primary, secondary, this.hideHead);
+    this.clothMats = [jersey, pants];
     this.model.traverse((o) => {
       const sm = o as SkinnedMesh;
       if (sm.isSkinnedMesh) {
-        sm.material = mat;
+        sm.material = sm.name === 'KitJersey' ? jersey : sm.name === 'KitPants' ? pants : mat;
         sm.castShadow = true;
         sm.frustumCulled = false;
       }
@@ -360,7 +361,7 @@ export class CharacterRider {
     if (head) {
       this.model.updateMatrixWorld(true);
       const hp = head.getWorldPosition(new Vector3());
-      const h = helmet(primary, secondary);
+      const h = dhHelmet(primary, secondary);
       const world = new Matrix4().compose(
         hp.add(new Vector3(0, 0.085, 0.015).applyQuaternion(this.model.quaternion).multiplyScalar(ch.scale)),
         this.model.getWorldQuaternion(new Quaternion()),
@@ -372,7 +373,65 @@ export class CharacterRider {
       this.helmetObj = h;
       this.owned.push(h);
     }
+    // Neck brace on the upper spine, at the base of the neck (bind pose y 1.47 m), like the helmet on its own layer.
+    const sp3 = this.bones.spine_03;
+    if (sp3) {
+      this.model.updateMatrixWorld(true);
+      const nb = neckBrace(primary);
+      const q = this.model.getWorldQuaternion(new Quaternion());
+      const base = this.model.localToWorld(new Vector3(0, 1.47 / 1, -0.035));
+      const world = new Matrix4().compose(base, q, new Vector3(1, 1, 1).multiplyScalar(ch.scale));
+      new Matrix4().copy(sp3.matrixWorld).invert().multiply(world).decompose(nb.position, nb.quaternion, nb.scale);
+      sp3.add(nb);
+      this.brace = nb;
+      this.owned.push(nb);
+    }
     this.addShoesAndPads(ch, primary, secondary);
+  }
+
+  /**
+   * The Blender rider model: helmet, goggles, brace, gloves, shoes, pads, jersey and shorts are in the file, so no kit is
+   * built. Per rider: the materials with the team colour, the LOD sets and the finger bones.
+   */
+  private setupModel(grip: Map<string, Quaternion>, primary: Color) {
+    const mats = riderMaterials(this.model, primary, this.hideHead);
+    const lods: [Object3D[], Object3D[]] = [[], []];
+    const drape: SkinnedMesh[] = [];
+    this.model.traverse((o) => {
+      const b = o as Bone;
+      if (b.isBone && (BONES as readonly string[]).includes(b.name)) this.bones[b.name as BoneName] = b;
+      const sm = o as SkinnedMesh;
+      if (!sm.isSkinnedMesh) return;
+      const src = sm.material as Material;
+      sm.material = (/Gloves/.test(sm.name) ? mats.glove : null) ?? mats.map.get(src) ?? src;
+      sm.castShadow = true;
+      sm.frustumCulled = false;
+      if (sm.morphTargetDictionary && sm.morphTargetDictionary.AttackDrape !== undefined) drape.push(sm);
+    });
+    // Each LOD node (a mesh, or a group of meshes for a mesh with two materials) belongs to one set.
+    const top = (o: Object3D) => {
+      let n = o;
+      while (n.parent && /^LOD[01]_/.test(n.parent.name)) n = n.parent;
+      return n;
+    };
+    const seen = new Set<Object3D>();
+    this.model.traverse((o) => {
+      const m = /^LOD([01])_/.exec(o.name);
+      if (!m) return;
+      const t = top(o);
+      if (seen.has(t)) return;
+      seen.add(t);
+      lods[Number(m[1])].push(t);
+    });
+    const fingers: [Bone, Quaternion][] = [];
+    for (const [name, q] of grip) {
+      const b = this.model.getObjectByName(name) as Bone | undefined;
+      if (b?.isBone) fingers.push([b, q]);
+    }
+    this.mtb = { mats, lods, far: false, drape, fingers };
+  }
+
+  private startClips(ch: RiderCharacter) {
     this.mixer = new AnimationMixer(this.model);
     for (const clip of ch.clips) {
       const a = this.mixer.clipAction(clip);
@@ -433,7 +492,8 @@ export class CharacterRider {
         shoe.add(strap);
         place(foot, shoe, new Vector3(0, 0, 0));
       }
-      if (calf) {
+      // The knee pads are under the loose pants (the pants have a bulge there); no separate pad meshes.
+      if (calf && false) {
         const kp = new Group();
         const m = new Mesh(pad, padMat);
         m.castShadow = true;
@@ -450,9 +510,11 @@ export class CharacterRider {
   }
 
   /** First-person view: the local rider's head, neck and helmet are not drawn for the helmet camera. */
-  setFirstPerson(on: boolean) {
-    this.hideHead.value = on ? 1 : 0;
+  setFirstPerson(on: boolean, mount: 'helmet' | 'chest' = 'helmet') {
+    // 1: helmet camera (head, torso and upper arms hidden); 2: chest camera (the upper arms stay).
+    this.hideHead.value = on ? (mount === 'chest' ? 2 : 1) : 0;
     this.helmetObj?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
+    this.brace?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
   }
 
   /** Convert between world space and the bike pivot space. */
@@ -475,6 +537,14 @@ export class CharacterRider {
     if (!h) return false;
     h.getWorldPosition(pos);
     h.getWorldQuaternion(quat);
+    return true;
+  }
+
+  /** World position of the upper back (spine_03), for the chest-mounted camera. */
+  chestPose(pos: Vector3): boolean {
+    const b = this.bones.spine_03;
+    if (!b) return false;
+    b.getWorldPosition(pos);
     return true;
   }
 
@@ -503,7 +573,7 @@ export class CharacterRider {
     const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
     this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
     // Attack position on level cranks: hips low and back, about 0.63 m over the bottom bracket and 0.18 m behind it.
-    this.attackLocal.set(0, bb.y + 0.63, bb.z + 0.18);
+    this.attackLocal.set(0, bb.y + ATTACK_UP, bb.z + ATTACK_BACK);
     // Foot: ankle to ball (from the bind pose), toe up a little. The ball sits 0.045 m above the pedal top (sole and foot).
     const f = this.bones.foot_l;
     const b = this.bones.ball_l;
@@ -516,6 +586,15 @@ export class CharacterRider {
     this.ankleOff.set(0, 0.045, 0).sub(this.footVec);
   }
 
+  /** World position between the two grips. */
+  private gripMid(out: Vector3) {
+    if (this.contacts) {
+      this.contacts.gripL.getWorldPosition(out);
+      return out.add(this.contacts.gripR.getWorldPosition(_c)).multiplyScalar(0.5);
+    }
+    return this.pivotPoint(new Vector3(0, GRIP.y, GRIP.z), out);
+  }
+
   private pivotPoint(v: Vector3, out: Vector3) {
     return this.pivot.localToWorld(out.copy(v));
   }
@@ -524,8 +603,41 @@ export class CharacterRider {
     this.actions.get(name)?.setEffectiveWeight(w);
   }
 
-  update(p: RiderPose, dt: number) {
+  /** Distance to the camera (m) above which the far level of detail is drawn (it switches back 3 m closer). */
+  static readonly LOD_FAR = 25;
+
+  /** Show one LOD set of the rider model and hide the other (the nearest set when there is no camera). */
+  private updateLod(viewer: Vector3 | undefined) {
+    const M = this.mtb;
+    if (!M) return;
+    let far = M.far;
+    if (viewer) {
+      const d = this.pivot.getWorldPosition(_p).distanceTo(viewer);
+      far = d > CharacterRider.LOD_FAR - (M.far ? 3 : 0);
+    } else far = false;
+    if (far === M.far && M.lods[0][0]?.visible === !far) return;
+    M.far = far;
+    for (const o of M.lods[0]) o.visible = !far;
+    for (const o of M.lods[1]) o.visible = far;
+  }
+
+  /** Close the fingers on the grips: the Grip_Pose rotations replace the clip's finger rotations (after the mixer). */
+  private applyGrip() {
+    if (!this.mtb || this.ik < 0.5) return;
+    for (const [bone, q] of this.mtb.fingers) bone.quaternion.copy(q);
+  }
+
+  /** The jersey hem follows the lean of the back (0 upright, 1 attack position). */
+  private setDrape(w: number) {
+    for (const m of this.mtb?.drape ?? []) {
+      const i = m.morphTargetDictionary!.AttackDrape;
+      if (m.morphTargetInfluences) m.morphTargetInfluences[i] = w;
+    }
+  }
+
+  update(p: RiderPose, dt: number, viewer?: Vector3) {
     this.time += dt;
+    this.updateLod(viewer);
     const crashing = p.crash > 0;
     // ---- clip weights
     if (crashing && !this.crashWas) {
@@ -572,10 +684,13 @@ export class CharacterRider {
       this.bones.pelvis?.position.copy(this.savedPelvis);
     }
     this.mixer.update(dt);
+    // Fingers closed on the grips, before the IK moves the hands to them.
+    this.applyGrip();
     this.pivot.updateMatrixWorld(true);
     if (this.contacts && !this.contactInit) this.initContacts();
     if (this.ik < 0.01 || !this.bones.pelvis) {
       this.hasSaved = false;
+      this.setDrape(0);
       return;
     }
 
@@ -591,24 +706,106 @@ export class CharacterRider {
     this.hasSaved = true;
     const pelvisPos = this.savedPelvis;
 
+    // ---- body dynamics (see `dyn`)
+    const D = this.dyn;
+    const h = Math.max(dt, 1e-3);
+    if (Number.isNaN(D.lastY) || !p.grounded || dt <= 0) {
+      D.lastY = p.y;
+      D.lastVy = 0;
+    }
+    const vy = (p.y - D.lastY) / h;
+    // Vertical acceleration of the bike (limited: a respawn or a teleport is not a bump).
+    const ay = clamp((vy - D.lastVy) / h, -60, 60);
+    D.lastY = p.y;
+    D.lastVy = vy;
+    // Spring: the pelvis lags the bike; the travel is limited to about 10 cm down and 6 cm up.
+    const K = 160;
+    const C = 15;
+    if (dt > 0) {
+      D.vy += (-K * D.y - C * D.vy - (p.grounded ? ay : 0)) * dt;
+      D.y = clamp(D.y + D.vy * dt, -0.1, 0.06);
+      if (D.y <= -0.1 || D.y >= 0.06) D.vy *= 0.5;
+    }
+    // Fore-aft acceleration (smoothed): hips back and torso up when braking, forward when pedalling.
+    if (Number.isNaN(D.lastSpeed)) D.lastSpeed = p.speed;
+    D.acc += (clamp((p.speed - D.lastSpeed) / h, -12, 12) - D.acc) * damp(4, dt);
+    D.lastSpeed = p.speed;
+    D.z += (clamp(-D.acc * 0.008, -0.04, 0.07) - D.z) * damp(6, dt);
+    // Turn rate and roll rate for the head and the limbs.
+    if (Number.isNaN(D.lastYaw)) D.lastYaw = p.yaw;
+    let dyaw = p.yaw - D.lastYaw;
+    dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+    D.lastYaw = p.yaw;
+    D.yawRate += (clamp(dyaw / h, -2, 2) - D.yawRate) * damp(5, dt);
+    if (Number.isNaN(D.lastRoll)) D.lastRoll = p.roll;
+    D.rollRate += (clamp((p.roll - D.lastRoll) / h, -4, 4) - D.rollRate) * damp(8, dt);
+    D.lastRoll = p.roll;
+    // The head leads the turn: it looks toward where the bike will point in about 0.6 s.
+    D.look += (clamp(D.yawRate * 0.6, -0.55, 0.55) - D.look) * damp(4, dt);
+
     // ---- pelvis over the bike: seated when idle, standing attack position when riding
     const crouch = p.crouch;
     const pel = _t.copy(this.seatLocal).lerp(this.attackLocal, 1 - this.idle);
     pel.y -= crouch * 0.16;
     pel.z += crouch * 0.05;
+    const ride = 1 - this.idle;
+    pel.y += D.y * ride;
+    pel.z += D.z * ride;
     const g = p.grab;
     if (g > 0.01 && p.grabKind === 2) pel.y -= 0.12 * g;
     const pelW = this.pivotPoint(pel, new Vector3());
     B.pelvis.position.copy(B.pelvis.parent!.worldToLocal(pelW.clone()));
     B.pelvis.updateMatrixWorld(true);
 
-    // ---- torso: a straight, flat back that hinges at the hips (not a curled spine), chest open, head up
+    // ---- torso: attack position. The back hinges forward at the hips until the shoulders are close enough to the
+    // grips for bent elbows; the upper back rounds a little and the head comes back up to look down the trail.
     const side = new Vector3(1, 0, 0).transformDirection(this.pivot.matrixWorld);
-    const lean = (0.84 + crouch * 0.22) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
-    const share = [0.62, 0.26, 0.12];
-    (['spine_01', 'spine_02', 'spine_03'] as const).forEach((n, i) => B[n] && rotateBoneWorld(B[n], side, -lean * share[i]));
-    if (B.neck_01) rotateBoneWorld(B.neck_01, side, lean * 0.42);
-    if (B.Head) rotateBoneWorld(B.Head, side, lean * 0.34);
+    const w = 1 - this.idle;
+    if (w > 0.01 && this.rest.size) {
+      const torso = ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const;
+      const gm = this.gripMid(new Vector3());
+      const sm = new Vector3();
+      // Braking (negative acceleration) lifts the torso a little; the compression of the spring folds it forward.
+      const extra = crouch * 0.18 + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0) + clamp(D.acc * 0.012, -0.12, 0.08) - D.y * 0.8;
+      let L = this.lean;
+      const pose = (lean: number) => {
+        for (const n of torso) {
+          const b = B[n];
+          const r = b && this.rest.get(b);
+          if (r) b.quaternion.copy(r);
+        }
+        B.pelvis.updateMatrixWorld(true);
+        rotateBoneWorld(B.pelvis, side, -lean);
+        if (B.spine_02) rotateBoneWorld(B.spine_02, side, -0.1);
+        if (B.spine_03) rotateBoneWorld(B.spine_03, side, -0.12);
+      };
+      for (let it = 0; it < 3; it++) {
+        pose(L + extra);
+        const ul = B.upperarm_l;
+        const ur = B.upperarm_r;
+        if (!ul || !ur) break;
+        sm.copy(ul.getWorldPosition(_a)).add(ur.getWorldPosition(_b)).multiplyScalar(0.5);
+        L = clamp(L + (sm.distanceTo(gm) - this.reach) * 1.6, 0.3, 1.0);
+      }
+      this.lean = L;
+      pose(L + extra);
+      this.setDrape(clamp((L + extra) / 0.8, 0, 1) * w);
+      // Head up: the face turns back toward the trail ahead (about 20 degrees below the horizon).
+      const back = L + extra + 0.22 - 0.35;
+      if (B.neck_01) rotateBoneWorld(B.neck_01, side, back * 0.45);
+      if (B.Head) rotateBoneWorld(B.Head, side, back * 0.55);
+      // Look into the corner (about the bike's up axis; a left turn lowers the yaw).
+      const upAxis = _d.set(0, 1, 0).transformDirection(this.pivot.matrixWorld);
+      if (B.neck_01) rotateBoneWorld(B.neck_01, upAxis, -D.look * 0.35);
+      if (B.Head) rotateBoneWorld(B.Head, upAxis, -D.look * 0.65);
+      if (w < 0.999)
+        for (const n of torso) {
+          const b = B[n];
+          const q = b && this.saved.get(b);
+          if (q) b.quaternion.copy(_q.copy(q).slerp(b.quaternion, w));
+        }
+      B.pelvis.updateMatrixWorld(true);
+    }
 
     // ---- legs to the pedals (cranks level, left foot forward)
     for (const s of [-1, 1] as const) {
@@ -624,7 +821,9 @@ export class CharacterRider {
       if (g > 0.01 && p.grabKind === 2) ped.lerp(new Vector3(0.24 * s, 0.05, -0.25), g);
       const tgt = this.pivotPoint(ped, new Vector3());
       // Knees forward and a little out over the pedals.
-      const pole = this.pivotPoint(new Vector3(0.3 * s, 0.15, -1.0), new Vector3());
+      // Knees forward and out; they open more when the legs absorb a bump and swing against the roll for a moment.
+      const kOut = 0.3 + Math.max(0, -D.y) * 2.5 - D.rollRate * 0.05 * s;
+      const pole = this.pivotPoint(new Vector3(kOut * s, 0.15, -1.0), new Vector3());
       solveTwoBone(thigh, calf, foot, tgt, pole);
       // Flat foot on the pedal: the foot bone turns so that ankle to ball matches the bike's forward direction.
       const ball = B[`ball_${sfx}`];
@@ -652,7 +851,9 @@ export class CharacterRider {
       if (this.celebrate > 0.01 && s > 0) grip.lerp(new Vector3(0.28, 1.05 + 0.08 * Math.sin(this.time * 9), -0.05), this.celebrate);
       const tgt = this.pivotPoint(grip, new Vector3());
       // Elbows out and up (attack position), not tucked against the body.
-      const pole = this.pivotPoint(new Vector3(1.1 * s, 0.3, 0.2), new Vector3());
+      // Elbows out and up (attack position); they flare more in the compression and lag the roll.
+      const eOut = 1.1 + Math.max(0, -D.y) * 4 - D.rollRate * 0.08 * s;
+      const pole = this.pivotPoint(new Vector3(eOut * s, 0.3 + Math.max(0, -D.y) * 1.5, 0.2), new Vector3());
       solveTwoBone(up, low, hand, tgt, pole);
     }
 
@@ -667,6 +868,8 @@ export class CharacterRider {
     this.mixer.stopAllAction();
     this.holder.removeFromParent();
     this.kitMat?.dispose();
+    this.mtb?.mats.dispose();
+    for (const m of this.clothMats) m.dispose();
     for (const root of this.owned) {
       root.removeFromParent();
       root.traverse((o) => {

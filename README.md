@@ -1,12 +1,17 @@
 # Downhill
 
-Downhill is an arcade mountain-bike downhill racer that runs in the browser. You race down a seeded mountain course against three AI riders, or against up to three friends over a peer-to-peer connection. The game, its names, its art and its sound are original.
+Downhill is a mountain-bike downhill racer that runs in the browser. The game has two modes:
+
+- **Race** (the default) plays like real downhill: a solo timed run from a start hut, about 3.5 minutes at about 44 km/h on average, with split times, a speed trap, a ghost of your personal best, and a hot seat for the best finisher. Other riders (AI riders, or up to three friends) are ghosts on the same course.
+- **Head-to-head** is a mass start with rider contact, shoves, takedowns, boost and tricks.
+
+You race on a seeded mountain course, alone with AI riders or with friends over a peer-to-peer connection. The game, its names, its art and its sound are original. `docs/SPEC-race.md` is the specification for Race mode and the controls.
 
 ![Helmet camera on the forest singletrack](docs/screenshots/look-helmet-1.png)
 
 The course is a narrow singletrack cut into a forested hillside, seen through a helmet camera like a real downhill video. `docs/screenshots/look-*.png` show the current look: the trail (`look-helmet-1.png`), roots and a rock garden (`look-helmet-2.png`), a berm (`look-helmet-berm.png`), a jump (`look-helmet-jump.png`), the chase camera (`look-chase.png`) and the rider in attack position (`look-rider-side.png`). `compare-look-before-after.png` compares the wide gravel road of the previous version with the singletrack.
 
-`docs/screenshots/compare-before-after.png` compares the first real assets with the version with the CC BY trees, bike, rider kit and helmet camera. `fix-*.png` in the same folder are the new screenshots (`fix-helmet-cam.png` and `fix-helmet-jump.png` show the helmet view).
+`docs/screenshots/compare-before-after.png` compares the first real assets with the version with the CC BY trees, bike, rider kit and helmet camera. `rider/` has close views of the rider model: the helmet view before and after the review fixes (forearms, team-colour gloves closed on the grips), the chest view, the side view in the attack position, and a ghost.
 
 - Engine: Vite, TypeScript and Three.js `WebGPURenderer` (from `three/webgpu`). The renderer uses WebGL2 when WebGPU is not available.
 - The output is a static site in `dist/`. There is no game server.
@@ -88,43 +93,90 @@ Run `npm run build` and upload the contents of `dist/`.
 
 ## Controls
 
-| Action | Keyboard | Gamepad | Touch |
-| --- | --- | --- | --- |
-| Steer | A / D or Left / Right | Left stick or D-pad | Left and right buttons |
-| Pedal | W or Up | RT | PEDAL |
-| Brake | S or Down | LT | BRAKE |
-| Jump | Hold Space to pre-load, release at the lip | A | JUMP |
-| Boost | Shift | RB | BOOST |
-| Flip (in the air) | J (hold S for a front flip) | X | FLIP |
-| Spin (in the air) | K (steer sets the direction) | B | SPIN |
-| Grab (in the air) | L | Y | GRAB |
-| Reset to checkpoint | R | Back / Select | - |
-| Camera (helmet or chase) | C | R3 (right stick click) | - |
-| Pause | Esc | - | - |
+The same actions work on every input. "Hold" means that the action lasts while the key is down.
 
-Gamepads rumble on landings and crashes where the browser supports the vibration API. Touch buttons show on touch devices.
+| Action | Keyboard | Gamepad (standard layout) | Touch |
+|---|---|---|---|
+| Steer (ground) / lean and whip (air) | A / D or ← / → | Left stick left/right | Left virtual stick |
+| Pedal (hold) | W or ↑ | RT (analog) | PEDAL |
+| Brake (hold; longer = harder) | S or ↓ | LT (analog) | BRAKE |
+| Weight back (hold; steep chutes, drops, no over-the-bars) | Shift | Left stick down | Left stick down |
+| Weight forward (hold; front grip in flat turns) | F | Left stick up | Left stick up |
+| Pump / preload (hold), hop or pop (release) | Space | A | PUMP |
+| Scrub (at the lip) | Steer + Space held | Left stick side + A held | Stick side + PUMP held |
+| Tricks: flip, spin, grab (Head-to-head only) | J / K / L | X / B, or right stick flicks | - |
+| Shove left / right (Head-to-head only) | Q / E | LB / RB | SHOVE |
+| Boost (Head-to-head only) | B | Right stick click | BOOST |
+| Back to the course (5 s penalty in Race) | R | View/Back | Pause menu |
+| Camera | C | Y | CAM |
+| Splits and standings | Tab (hold) | D-pad up | Swipe down |
+| Ghost on/off | G | D-pad right | Settings |
+| Pause | Esc or P | Start/Menu | II |
+| Controls help | H | D-pad down | ? |
+
+- Menu > Settings and controls shows the full table for keyboard, gamepad or touch. Click a binding and press a new key or gamepad button to change it. The game saves the bindings in `localStorage` (`downhill.bindings`); "Reset controls" goes back to the defaults. Browser keys (Ctrl, Alt, Meta and F-keys) cannot be bound, and Esc always pauses.
+- The pause menu and the help (H) show the table for the input that you used last.
+- Space, the arrow keys and Tab do not scroll the page or move the focus during a race.
+- The keyboard brake gets harder the longer you hold it: a tap brakes lightly, about half a second brakes fully. The gamepad triggers are analog.
+- The loading screen and the start hut show a one-line key reminder.
+- The first run in Race shows short riding tips once each ("Hold S to brake before the corner", "Hold Space on the back of the roller to pump", "Hold Shift on steep drops", "Steer + Space at the lip to scrub"). Settings > "Riding tips" turns them off.
+- Gamepads rumble on landings, on hard braking over rough ground, on dabs and on crashes, where the browser supports the vibration API.
 
 ## How to play
 
-- Speed builds on steep parts. Pedal on flat parts.
-- Hold Jump before a ramp and release it at the lip for more height.
+### Race
+
+- Pick **Race** in the menu and click **Start run**. The run starts in the start hut: five short beeps, then a long one. The clock starts on the long beep.
+- The course has 4 or 5 split points and one speed trap, placed from the track seed. At each split a bubble shows your time against your personal best and against the leader: green when you are ahead, red when you are behind. Hold Tab for all splits and the standings.
+- Your best run on each seed is saved in `localStorage` as a compact ghost (10 samples a second, about 45 KB). The next run shows it as a pale blue rider. The leader is the hot-seat holder: the best finisher on this seed (you, an AI rider, or a rider in a room). Press G to hide the ghosts.
+- The best finisher takes the hot seat until someone beats the time. The hot-seat board in the finish arena and the results screen show it. Only your own runs and the AI riders of a solo run are written to `localStorage`. A finish of another rider in a room (it can be forged) stays in memory for that room and is never saved. A damaged or forged record (bad base64, a time of 0 or under 20 s) is removed when it is read.
+- There is no boost. Pedalling helps only below about 40 km/h (out of the start hut and on flat parts).
+- Cornering and braking share one grip budget (about 0.9 g on dry ground, more in a berm that you turn into). Slightly over the limit the bike slides and loses speed. Far over it in a turn the front washes out and you crash. Brake in a straight line before the corner, not in it. Braking on rough ground (braking bumps, roots, rock gardens) costs more grip.
+- A hard front brake on a steep slope with your weight forward throws you over the bars. Hold Shift (weight back) on steep drops.
+- Landings: landing short on the flat top of a table or on the deck behind a lip ("casing") costs 30 to 50% of your speed, or crashes when it is hard. Overshooting to flat ground costs speed. Landing nose-heavy or rear-heavy by more than about 30 degrees makes you stagger; much more is a crash. Weight forward and back also pitch the bike in the air.
+- Pump: hold Space on the back side of a roller or a landing to gain speed. Holding it on the face costs speed. A release after a pump is not a hop, except at a jump lip.
+- Scrub: steer and hold Space at the lip to stay low and fast (40 to 60% less height).
+- A near-crash puts a foot down (a "dab", about half a second lost).
+- Whips (steer in the air), table-tops (steer with Space held in the air) and scrubs are style only: the crowd and the commentator react, but there is no score.
+- After a crash the rider tumbles for 1 to 2.5 seconds and gets back on the bike at the crash spot. The clock keeps running. Only when you are far off the course (or press R) does the game put you back on the course, with 5 seconds added.
+- A text commentator reacts to splits, big moments, crashes and the hot seat. The crowd at splits and hard sections has cowbells, air horns and chainless chainsaws.
+
+### Head-to-head
+
+- Pick **Head-to-head** in the menu. Four riders start together from a grid. Speeds are higher (about 73 km/h on average) and the grip is arcade grip, but the grip budget, landing, pump and scrub rules are the same as in Race.
+- Hold Space before a ramp and release it at the lip for more height.
 - In the air, hold J, K or L for flips, spins and grabs. Release the grab and finish the rotation before you land.
-- A clean landing scores points and fills the boost meter. A bad landing (over-rotation, sideways, still grabbing, or a very hard impact) is a crash. After a crash, the rider starts again at the last checkpoint.
-- If you stay off the track for more than 4 seconds, the game puts you back at the last checkpoint.
-- The same seed always gives the same track on every machine. Enter a word or a number in "Track seed", or click the dice button.
+- A clean landing scores points and fills the boost meter. Press B to boost. A bad landing (over-rotation, sideways, still grabbing, or a very hard impact) is a crash. After a crash the rider gets back on at the crash spot. If you stay off the track for more than 4 seconds, the game puts you back at the last checkpoint.
+- Riders are solid. You can bump and lean on another rider, but you cannot ride through them. A bump trades some speed.
+- A hard hit knocks a rider down (a "takedown"): a slam into the side, or a hit from behind at a much higher speed. A head-on hit or a very hard hit knocks both riders down. A light rub is only a bump.
+- Press Q or E (LB or RB) to shove the rider beside you. The shove is a short lunge to that side. If it hits square on the side, the other rider goes down. The shove has a 1.6 s cooldown. A rider who shoves back at the same time does not go down.
+- A takedown gives 400 points and a quarter of the boost meter. The HUD shows "Takedown!", and the other rider sees "Taken down by" and your name.
+- The AI riders pass on the side with room, or follow when the trail is too narrow. Faster AI riders sometimes shove back after a hit.
+- After a crash or a reset, the rider is a ghost for 1.6 s and other riders go through it.
+
+In both modes the AI riders plan their speed from the grip budget, brake before corners, pump rollers and landings, and try each way to ride a jump (pop, roll, scrub, or brake a little) on a copy of their own simulation before they pick one. The same seed always gives the same track on every machine. Enter a word or a number in "Track seed", or click the dice button.
+
+`docs/screenshots/race/` shows the start hut, a split bubble, the personal-best ghost, the splits panel and the hot seat board in the finish arena. `docs/screenshots/contact/takedown.jpg` shows a takedown in Head-to-head.
 
 ## Multiplayer
 
 1. One player clicks **Host race**. The lobby shows a short room code, for example `K7QMD`.
 2. The other players type the code in the **Room code** field and click **Join**. A room has up to 4 players.
-3. The host can change the track seed and choose "Fill empty slots with AI riders".
-4. The host clicks **Start race**. All players get the same seed and the same countdown.
+3. The host can change the mode (Race or Head-to-head), the track seed and "Fill empty slots with AI riders". The joined players see the mode in the lobby.
+4. The host clicks **Start race**. All players get the same seed, the same mode and the same countdown (in Race: the start hut beeps).
 
 How it works:
 
 - The host is a browser like the others. The host owns the seed, the countdown and the results, simulates the AI riders, and relays rider states to the other players (star topology).
 - Each player is in control of their own rider and sends its state about 20 times a second. The other players interpolate it (about 110 ms behind).
 - If a player leaves, or sends nothing for 10 seconds, the race goes on for the others. If the host leaves, the clients finish the race with local results.
+- Contact: each client pushes only its own rider out of the others, as it sees them. The host does this for the AI riders.
+- Takedowns: the client that sees its rider hit another rider hard enough sends a `hit` message (its position, the closing speed and its race time). The host passes it on to the client of the victim, or handles it for an AI rider or the host's own rider.
+- The victim's client decides the crash. It ignores a hit when the attacker is not near where the victim sees it, when the victim was not near the hit point in the last 1.2 s, when the race time is more than 2.5 s off, or when the victim is already down or a ghost. A remote rider whose snapshots jump (more than 45 m/s between two snapshots, plus 6 m) or report more than 50 m/s cannot touch or hit anyone for 4 s (`MotionWatch`). It accepts one hit per attacker in 0.7 s and one takedown of the same victim by the same attacker in 8 s, and the host passes on about 2 hit messages a second from each client (3 at once at most). The victim also judges the side, the angle and the speed again from its own view, so a claimed hit can become only a bump.
+- The victim's view also counts: if the victim sees a hard hit itself, it goes down without a message. The attacker gets the points when the victim's state shows the crash.
+- Race: all players leave the start hut together. The other riders (and the AI riders) are ghosts: no contact, and the host drops `hit` messages. Each client sends a `split` message when its rider crosses a split. The host checks it like a finish: the split comes in order, the host has seen the rider near the split, the time is not ahead of the host's clock, and penalties come in 5 s steps and never go down. A time that is too low is raised to what the host can believe. The limits depend on the mode (`PROGRESS_LIMITS` in `src/net/validate.ts`): in Race a rider cannot make more than 26 m/s of progress (the physics cap is 25 m/s; honest runs take 199 to 210 s on 2526 m) and a time may not be under 0.95 of the host's clock; Head-to-head keeps 40 m/s and 0.7. In Race the host also runs the fastest AI profile of the seed in a worker (`src/race/reference.ts`) and takes 0.75 of its time (0.6, scaled by the course share, for a split) as the lowest believable time. The host then passes the checked split time to everyone, so each player sees live split deltas against the other riders. The host keeps the room's hot seat (the best finisher across the room's races) and sends it to the players.
+- A finish message carries the race clock and the penalty seconds separately; the host checks the clock and adds the penalty.
+- Protocol version 3 (modes, splits, hot seat, penalties). Older clients get "Different game version".
 - The default broker is the public PeerJS server `https://0.peerjs.com/`. It only connects the peers; game data goes directly between the browsers.
 
 ### Use your own PeerJS broker
@@ -141,9 +193,9 @@ Peers behind strict NATs can need a TURN server. PeerJS uses its default STUN an
 
 ## Assets
 
-The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt, and five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern). The menu has a Credits panel for the CC BY models. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 84 MB.
+The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, MakeHuman, Freesound and OpenGameArt, our own rider model (built in Blender on CC0 MakeHuman/MPFB assets and the CC0 Quaternius skeleton), five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern) and two CC BY 4.0 photogrammetry scans of real trails (baked into two surface textures). The menu has a Credits panel for the CC BY assets. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 100 MB (the rider model is 18 MB).
 
-- `public/assets/manifest.json` lists the files: the HDRI sky, nine surface texture sets, the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
+- `public/assets/manifest.json` lists the files: the HDRI sky, eleven surface texture sets (two of them baked from the trail scans), the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
 - Surface sets are two KTX2 files each: the colour map (ETC1S) and one packed map with normal XY, roughness and ambient occlusion (UASTC with Zstandard).
 - Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
 - On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
@@ -168,49 +220,88 @@ node tools/assets/build.mjs --hdri-4k                # also copy the 4K sky and 
 | models (CC BY) | `models-ccby.mjs` | Bakes the node transforms of the Sketchfab sources, scales them (trees in metres, the bike to a 1.25 m wheelbase), makes the LOD nodes, fills the colour under transparent texels and encodes foliage textures as KTX2 with alpha. Splits the bike into frame, cranks, wheels and a steering fork with anchor nodes for the grips, pedals and seat. |
 | hdri | `hdri.mjs` | Copies the 2K Radiance HDR sky (and the 4K one with `--hdri-4k`). |
 | audio | `audio.mjs` | Cuts the loops, normalises the loudness, crossfades the loop points, writes Ogg Opus and MP3. |
+| scans | `scan-bake.mjs` | Projects the colour texture and the surface height of the two CC BY trail scans straight down onto a grid, cuts one piece of each (`scan-tiles.json`: the trail tread and a rock slab), makes it seamless and writes a surface set (colour, normal, roughness, height). The scan meshes are read as data only and are not shipped. |
 | manifest | `build.mjs` | Writes `manifest.json` for the files that exist, then checks that no file is over 50 MB and the total is under 250 MB. |
 
-`tools/assets/catalog.mjs` holds the list of sources and settings. The files in `assets-raw/manual/` (the CC BY models, Quaternius characters and animations) are optional: without them the game keeps the procedural trees, bike and rider. The `inspect*.mjs` scripts print model, material, bone and animation data.
+`tools/assets/catalog.mjs` holds the list of sources and settings. The files in `assets-raw/manual/` (the CC BY models, Quaternius characters and animations) are optional: without them the game keeps the procedural trees, bike and rider. The rider model `rider_mtb.glb` is built from our own Blender file: `node tools/assets/models.mjs --only=rider_mtb --rider-mtb=<rider_mtb.glb>` (or `assets-raw/manual/rider-mtb/rider_mtb.glb`) re-encodes its textures as KTX2 (UASTC) and its meshes with meshopt, and keeps the morph target, the `Grip_Pose` clip and the extras. When the file does not load, the game uses `rider_body.glb` and the code-made kit. The `inspect*.mjs` scripts print model, material, bone and animation data.
 
 ### Cameras
 
-The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, torso and upper arms, so only the forearms and gloves show. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
+The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, helmet, torso and upper arms, so only the forearms and gloves of the rider model show. The chase camera follows the trail itself, like a camera rider behind, so it stays inside the trail corridor. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. The helmet camera has electronic stabilisation with horizon lock: yaw and pitch follow the rider through a low-pass filter, the roll stays level, and the fine judder of the ground stays in. The chest camera sits on a chest harness about 1.2 m above the ground and looks over the bars and the hands; it rolls with the rider. Press C (or Y on a gamepad) to go from the helmet to the chest to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
 
 ### Graphics quality
 
-Menu > Settings and controls > Quality has three levels.
+Menu > Settings and controls > Quality has four levels.
 
 | Level | Shadows | Post-processing | World | Air |
 | --- | --- | --- | --- | --- |
-| Low | Off | None | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest, half the undergrowth | Tyre dust (64 puffs) |
-| Medium | 2048 px | Bloom and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
-| High | 4096 px | GTAO, motion blur at speed, bloom and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
+| Low | Off | None (MSAA, ACES tone mapping) | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest, half the undergrowth | Tyre dust (64 puffs) |
+| Medium | 2048 px | MSAA, bloom, action-camera chain (see below) and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
+| High | 4096 px | TRAA, GTAO, motion blur at speed, god rays (24 steps), bloom, action-camera chain and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
+| Ultra | 4096 px | As High, with the most expensive steps at full strength: pixel ratio 2, god rays with 48 steps in a 3/4 size buffer, GTAO with 16 samples at 3/4 size | Grass to 95 m, longer LOD and prop distances | 700 falling leaves, tyre dust (400) |
 
-The sun is at most 40 degrees high and slightly warm, and the sky light is low, so the tree shadows make dappled light on the trail. A grey-green haze fills the space between the trees.
+The sun is at most 40 degrees high and slightly warm. The sun is strong and the sky light is low, so the tree shadows make crisp, dappled light on the trail and the shade under the canopy is dark. The sky is a little brighter than the forest exposure. A light haze fills the space between the trees. The distant mountains are a ring of ridged noise terrain (forest, meadow, rock and snow) with their own aerial perspective: they fade into the colour of the sky at the horizon. The output is dithered, so the sky gradient has no bands.
 
 Measured on the development PC (WebGPU, 1280x720, autopilot, seed 12345, frame rate cap off): Medium 345 fps on average (minimum 248), about 390 draw calls and 4.0 M triangles per frame; High 218 fps, 420 draw calls, 5.5 M triangles. The previous version (wide gravel road) had 397 fps, 320 draw calls and 1.9 M triangles on Medium.
 
-The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare with ACES Filmic.
+On Medium and High the picture goes through an action-camera chain (`src/render/renderer.ts`, `exposure.ts`): auto exposure (a GPU pass meters the last frame, weighted to the trail; the exposure follows in about 0.45 s when the picture gets darker and 1.1 s when it gets brighter, so the sky and sun patches blow out for a moment in a clearing), a filmic curve with a short shoulder (the sky and the sun patches clip like on a small sensor), rolling shutter (rows skew with the camera's turn rate), barrel distortion on the rider cameras, chromatic aberration toward the edges, lens dirt when the camera looks toward the sun, sharpening and film grain. On High, TRAA replaces MSAA and the cut-out foliage uses hashed alpha (TRAA resolves the noise into soft edges); the forest has camera-only motion vectors because its instances are re-sorted every frame. `?traa=0` turns TRAA off. God rays (High) are ray-marched in the sun's shadow map.
+
+The forest closes over the trail: canopy trees stand 4 to 16 m from the trail edge in stretches with gaps (`?canopy=0` leaves them out), and the canopy cuts the sky light on the ground under it, so the trail is mostly in shade with bright sun patches. Faint haze sheets stand between the trunks. Foliage sways in the wind and glows a little when backlit. The trail tread is the scanned tile mapped along the trail (ruts and braking bumps follow it), laid over a fine CC0 dirt texture, with patches of dry dust on the worn line and damp dark loam beside it; rock gardens use the scanned rock slab. Leaves, needle clumps and twigs lie within about 1 m outside the bench edge.
+
+The direct render on Low uses ACES Filmic tone mapping. The colour grade is film-like (more contrast around mid grey, a little more saturation, warm highlights and cool shadows). Add `?tonemap=agx` to the URL to compare with AgX (this turns the action-camera curve off). Add `?renderer=webgl` to force the WebGL2 backend.
+
+Review round (RTX 3080 Ti, 1600x900, device pixel ratio 1, WebGPU, seed PINE42, chase camera). `tools/perf.mjs` now has GPU timestamps (`?gputime=1`), `--static` (a frozen shot, the same picture every frame) and `--sweep` (one run per post step with only that step off: `?off=traa|godrays|ao|motionblur|bloom|exposure|grade|curve|ca|sharpen|grain|camera`, and `?gr=<n>` for the god-ray steps). The run-to-run noise on this PC is about 1 ms (the first run after a pause is slower), so single steps are below what it can resolve. Static frozen shot, High: all post steps on 5.2 to 5.9 ms (170 to 190 fps), all off 4.1 to 4.3 ms: the whole post chain costs about 1 to 1.6 ms. God rays with 24 steps (now High) and with 48 steps (now Ultra) differ by less than 0.3 ms; Ultra is 0.2 ms over High at pixel ratio 1. The autopilot ride, High, median fps in three alternating rounds: main 137, 128, 147; this branch before the review fixes 87, 93, 100; after them 87, 103, 112. The post chain is not the cause of the gap to main. A CPU profile of the ride shows the time in the render call: GPU buffer writes (13.6 %), bone texture writes (5 %, four skinned riders) and matrix updates (7 %), at about 540 draw calls. That is still open.
+
+Measured with the screenshot tool (WebGPU, 1600x900, 10 track positions, branch feat/realism-2): High 421 draw calls and 5.7 M triangles per frame on average (before: 430 and 5.6 M); Medium 395 draw calls and 4.2 M triangles (before: 402 and 4.3 M). The frame rate was at the display limit (160 fps) in both cases.
+
+Round 3 (canopy, scanned tread, litter, action-camera chain, TRAA, god rays), measured with `tools/shots.mjs` (WebGPU, 1600x900, 10 positions): High 430 draw calls and 6.05 M triangles in the chase view (before: 425 and 5.71 M), Medium 397 and 4.43 M (before: 398 and 4.24 M). Uncapped frame times with `tools/perf.mjs` (RTX 3080 Ti, 1600x900, autopilot, seed PINE42, before and after run one after the other): High chase 8.6 and 10.6 ms before, 10.5 and 10.3 ms after; Medium 7.0 ms before, 6.0 ms after; WebGL2 High 12.4 ms before, 17.3 ms after. The GPU was shared with other programs during these runs, so the numbers vary by about 20 % between runs.
 
 ## Project layout
 
 | Folder | Content |
 | --- | --- |
 | `src/track` | Seeded track: spline, height profile, singletrack bench with cut bank, spoil lip and berm walls, dirt and wooden kickers, tabletops, rollers, roots, stones and rock gardens, ruts and braking bumps, checkpoints, trees and rocks, surface queries |
-| `src/physics` | Arcade bike physics, tricks, crashes, checkpoints and tuning numbers |
+| `src/physics` | Bike physics, tricks, crashes and remounts, checkpoints, tuning numbers per mode (`tuning.ts`), the riding feel rules (`feel.ts`: grip budget, landings, pump, scrub, over-the-bars), rider contact and takedowns (`contact.ts`), start grid |
+| `src/race` | Race mode: split points and the speed trap (`course.ts`), ghost recording and playback (`ghost.ts`), personal bests and the hot seat in `localStorage` (`records.ts`), the commentator, and the run itself (`run.ts`: split deltas, tips, crowd) |
 | `src/ai` | AI rider controller |
 | `src/render` | Renderer and post-processing, splat terrain, trail corridor and track materials, roots, stones, course tape, forest LODs and impostors, undergrowth, grass, light shafts, tyre dust and falling leaves, character rider, helmet and chase cameras, speed lines |
 | `src/assets` | Asset manifest, loader with progress and retry, procedural textures, sky and models |
 | `src/net` | PeerJS session, message protocol, snapshot interpolation |
-| `src/input` | Keyboard, gamepad and touch |
+| `src/input` | Keyboard, gamepad and touch; actions and rebindable bindings (`bindings.ts`) |
 | `src/ui` | Menus, lobby, HUD, results, loading screen |
 | `src/audio` | Sound files (tyres, freehub, wind, crowd, landing, music) with a WebAudio synth fallback |
 | `tools` | Headless balance checks; `tools/assets` asset pipeline |
 
 ## Balance check
 
-`npx tsx tools/simcheck.ts 12345 777` races 4 AI riders headless on each seed. It prints finish times, average and top speed, crashes, air time and tricks. `npx tsx tools/simdebug.ts 12345` prints where long jumps and crashes happen.
+`npx tsx tools/simcheck.ts 12345 777 4242` races 4 AI riders headless on each seed, first in Race mode (a timed run each, no contact), then in Head-to-head (mass start with contact). It prints the finish times, the average and top speed, the crashes by type, dabs, cased and flat landings, resets and penalties, air time, scrubs, style moves or tricks, and the AI's jump plans; for Head-to-head also the contacts, bumps, takedowns, shoves and the deepest overlap. Add `--race` or `--h2h` for one mode, and `--nocontact` to race Head-to-head without contact. `npx tsx tools/simdebug.ts 12345` prints where long jumps and crashes happen.
+
+Results on seeds 12345, 777 and 4242 (12 AI runs per mode):
+
+| Mode | Finished | Average | Top | Crashes | Dabs | Cased landings |
+| --- | --- | --- | --- | --- | --- | --- |
+| Race | 12/12, 3:23 to 3:30 | 44 km/h (43-45) | 68 km/h (max 71) | 0 | 0 | 12 |
+| Head-to-head | 12/12, about 2:00 to 2:06 | 73 km/h (72-75) | 102 km/h (max 109) | 4 (3 takedowns, 1 rock) | 15 | 1 |
+
+Before this change all riders rode at Head-to-head speeds: 70 km/h on average and about 100 km/h at the top.
+
+`npx tsx src/physics/feel.test.ts` tests the grip budget, the landing rules, pump, scrub, over-the-bars and some Race scenarios on a real track (washout, slide, remount at the crash spot, the 5 s reset penalty, no boost). `npx tsx src/physics/contact.test.ts` and `npx tsx src/net/validate.test.ts` test the contact rules and the network checks (also the split, finish-penalty and hot-seat messages and the host's split check).
+
+Race mode has its own debug hooks: `__downhill.raceState()` (mode, course, split times, ghosts, hot seat, split check counts, the local rider), `speed(k)` (simulation speed-up for the browser checks), `crashLocal()`, `setMode('race' | 'h2h')`, `help(on)` and `pause(on)`.
+
+Rider contact has its own debug hooks: `__downhill.contactState()` (contact counts, hit message counts, the log and the riders), `sideBySide({ id, gap, speed, side })`, `placeBeside(id, gap)`, `place(s, d, speed)`, `placeRider(id, s, d, speed)`, `hold(on, id)`, `wideSpot(s, halfWidth)` and `remoteContact(on)`. `docs/screenshots/contact/` shows the start grid, a bump, a takedown, and a takedown in multiplayer on the screens of the attacker and the victim.
 
 ## Debug hooks
 
 `window.__downhill.state()` returns the game phase, renderer backend, FPS, riders and network state. `?autopilot=1` lets the AI ride the local bike. `__downhill.camera({ s, d, h, ls, ld, lh })` fixes the camera at a track position, `__downhill.sideCamera({ right, up, ahead })` follows the local rider from the side, and `__downhill.assetInfo()` lists the loaded model sizes. Call either camera function with `null` to go back to the chase camera. The automated browser checks use these hooks.
+
+### Screenshot tool
+
+`__downhill.shot(s, 'chase' | 'helmet' | 'chest', speed)` puts the local rider 16 m before track position `s` on the autopilot, lets it ride for 1 s, then stops the simulation and hides the HUD. `__downhill.shotPlan(10)` gives 10 seeded random positions, one in each tenth of the course. `tools/shots.mjs` drives the installed Chrome through these hooks and writes a screenshot per position and camera and a contact sheet per camera (`--cams=chase,helmet,chest`; `--params=traa=0` adds URL parameters). Shader and validation errors in the console are listed in `shots.json`. `tools/perf.mjs` runs a solo race on the autopilot with vsync and the frame rate limit off and prints the frame times, draw calls and triangles:
+
+```sh
+npm run build && npm run preview
+node tools/shots.mjs --out=shots/high --quality=high --size=1600x900   # add --webgl for the WebGL2 backend
+node tools/perf.mjs --quality=high --cam=helmet --seconds=20             # add --webgl for the WebGL2 backend
+```
+

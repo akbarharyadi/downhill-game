@@ -22,6 +22,26 @@ export class SnapshotBuffer {
     return this.snaps.length;
   }
 
+  /**
+   * Velocity (m/s, world x/z) at the render time, from snapshots at least 80 ms apart (arrival times jitter).
+   * Zero with fewer than two snapshots.
+   */
+  velocity(now: number, out: { x: number; z: number }) {
+    out.x = out.z = 0;
+    const s = this.snaps;
+    if (s.length < 2) return out;
+    const rt = now - SnapshotBuffer.DELAY;
+    let i = s.length - 1;
+    while (i > 1 && s[i - 1].t > rt) i--;
+    let j = i - 1;
+    while (j > 0 && s[i].t - s[j].t < 80) j--;
+    const dt = (s[i].t - s[j].t) / 1000;
+    if (dt <= 0.001) return out;
+    out.x = (s[i].p.x - s[j].p.x) / dt;
+    out.z = (s[i].p.z - s[j].p.z) / dt;
+    return out;
+  }
+
   sample(now: number, out: RiderPose = emptyPose()): RiderPose | null {
     const s = this.snaps;
     if (!s.length) return null;

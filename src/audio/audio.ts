@@ -1,6 +1,6 @@
 import { clamp } from '../util/math';
 
-type OneShot = 'land' | 'crash' | 'boost' | 'beep';
+type OneShot = 'land' | 'crash' | 'boost' | 'beep' | 'bump' | 'shove';
 
 /** Extra per-frame inputs for the riding sounds. */
 export interface RideSoundInput {
@@ -8,6 +8,8 @@ export interface RideSoundInput {
   pedal: boolean;
   /** 0..1: closeness to the start, a checkpoint or the finish (crowd). */
   crowd: number;
+  /** 0..1: how hard the tyres slide (grip budget over 100%). */
+  slide?: number;
 }
 
 interface LoopVoice {
@@ -64,6 +66,7 @@ export class GameAudio {
     this.makeLoop('tyres', 'lowpass', true);
     this.makeLoop('freehub', 'highpass', false);
     this.makeLoop('crowd', 'lowpass', false);
+    this.makeSkid();
     for (const name of ['land', 'crash', 'boost', 'beep']) this.loadSample(name);
     this.loadSample('music').then((buf) => {
       if (!buf || !this.ctx) return;
@@ -108,6 +111,24 @@ export class GameAudio {
       voice.src = s;
       voice.sample = true;
     });
+  }
+
+  /** A tyre skid: band-passed noise, louder with the slide. */
+  private makeSkid() {
+    const ctx = this.ctx!;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.value = 1600;
+    filter.Q.value = 0.9;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    filter.connect(gain).connect(this.master);
+    const src = ctx.createBufferSource();
+    src.buffer = this.noise;
+    src.loop = true;
+    src.connect(filter);
+    src.start();
+    this.loops.set('skid', { src, gain, filter, sample: false });
   }
 
   private async loadSample(name: string): Promise<AudioBuffer | null> {
@@ -167,6 +188,13 @@ export class GameAudio {
 
     const crowd = this.loops.get('crowd')!;
     crowd.gain.gain.setTargetAtTime(active ? ride.crowd * ride.crowd * 0.6 : 0, t, 0.3);
+
+    const skid = this.loops.get('skid');
+    if (skid) {
+      const sl = active && grounded ? clamp((ride.slide ?? 0) * 6, 0, 1) : 0;
+      skid.gain.gain.setTargetAtTime(sl * 0.32, t, 0.04);
+      skid.filter.frequency.setTargetAtTime(1300 + v * 30, t, 0.1);
+    }
 
     if (boosting && !this.boostWas) this.play('boost');
     this.boostWas = boosting;
@@ -249,13 +277,145 @@ export class GameAudio {
         if (this.sample('beep', amount > 1 ? 1 : 0.7)) return;
         this.tone(amount > 1 ? 988 : 659, amount > 1 ? 0.6 : 0.18, 0.25, 'square');
         break;
+      case 'bump': {
+        // Bodies and bars knock together: a dull thud and a short rattle.
+        const a = clamp(amount, 0.2, 1);
+        this.tone(160, 0.12, 0.35 * a, 'sine', 70);
+        this.noiseBurst(0.09, 1400, 0.22 * a, 'bandpass', 900);
+        this.tone(520, 0.05, 0.05 * a, 'square', 430, 0.02);
+        break;
+      }
+      case 'shove':
+        // A short grunt of effort and air.
+        this.noiseBurst(0.18, 700, 0.18, 'bandpass', 1600);
+        this.tone(190, 0.1, 0.12, 'sawtooth', 120);
+        break;
     }
+  }
+
+  /** A takedown: a low hit and a rising sting. */
+  takedown() {
+    if (!this.ctx) return;
+    this.tone(110, 0.2, 0.4, 'sine', 50);
+    [392, 523, 784].forEach((f, i) => this.tone(f, 0.14, 0.15, 'square', undefined, 0.05 + i * 0.06));
   }
 
   trick(score: number) {
     if (!this.ctx) return;
     const notes = score > 1500 ? [523, 659, 784, 1047] : [523, 659, 784];
     notes.forEach((f, i) => this.tone(f, 0.16, 0.16, 'triangle', undefined, i * 0.07));
+  }
+
+  /** Race start hut beeps: five short, then one long (the clock starts on it). */
+  startBeep(long: boolean) {
+    if (!this.ctx) return;
+    if (long) this.tone(1175, 0.9, 0.28, 'square');
+    else this.tone(880, 0.16, 0.22, 'square');
+  }
+
+  /** Cowbells: a handful of quick metallic clanks (two detuned square tones through a band-pass). */
+  cowbells(count = 6, gain = 0.12) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    for (let i = 0; i < count; i++) {
+      const t = ctx.currentTime + i * (0.09 + Math.random() * 0.07);
+      const f = 540 + Math.random() * 60;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 2600;
+      bp.Q.value = 2.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(gain, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      bp.connect(g).connect(this.master);
+      for (const fr of [f, f * 1.48]) {
+        const o = ctx.createOscillator();
+        o.type = 'square';
+        o.frequency.value = fr;
+        o.connect(bp);
+        o.start(t);
+        o.stop(t + 0.3);
+      }
+    }
+  }
+
+  /** An air horn: a loud, slightly out-of-tune sawtooth chord. */
+  airHorn(gain = 0.1) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + Math.random() * 0.2;
+    const dur = 0.7 + Math.random() * 0.5;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 2400;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.03);
+    g.gain.setValueAtTime(gain, t + dur - 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    lp.connect(g).connect(this.master);
+    for (const f of [349, 440, 523 * 1.01]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.setValueAtTime(f * 0.97, t);
+      o.frequency.linearRampToValueAtTime(f, t + 0.06);
+      o.connect(lp);
+      o.start(t);
+      o.stop(t + dur + 0.05);
+    }
+  }
+
+  /** A chainless chainsaw: an engine buzz that revs up and down (the crowd's favourite noisemaker). */
+  chainsaw(gain = 0.07) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime + Math.random() * 0.3;
+    const dur = 1.4 + Math.random() * 0.8;
+    const o = ctx.createOscillator();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(70, t);
+    // Revs: up, down, up.
+    o.frequency.linearRampToValueAtTime(150, t + dur * 0.3);
+    o.frequency.linearRampToValueAtTime(95, t + dur * 0.55);
+    o.frequency.linearRampToValueAtTime(165, t + dur * 0.8);
+    o.frequency.linearRampToValueAtTime(80, t + dur);
+    // A fast wobble from the two-stroke engine.
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 23;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.5;
+    const amp = ctx.createGain();
+    amp.gain.value = 0.5;
+    lfo.connect(lfoGain).connect(amp.gain);
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 1400;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(gain, t + 0.08);
+    g.gain.setValueAtTime(gain, t + dur - 0.15);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(amp).connect(lp).connect(g).connect(this.master);
+    o.start(t);
+    lfo.start(t);
+    o.stop(t + dur + 0.05);
+    lfo.stop(t + dur + 0.05);
+  }
+
+  /** The crowd goes off: a cheer with cowbells, and an air horn or a chainsaw. `amount` 0..1. */
+  crowdCheer(amount = 1) {
+    if (!this.ctx) return;
+    const a = clamp(amount, 0.2, 1);
+    this.noiseBurst(1.2, 1100, 0.12 * a, 'bandpass', 700);
+    this.cowbells(3 + Math.round(a * 6), 0.1 * a);
+    const r = Math.random();
+    if (r < 0.45) this.airHorn(0.08 * a);
+    else if (r < 0.8) this.chainsaw(0.06 * a);
+    else {
+      this.airHorn(0.06 * a);
+      this.chainsaw(0.05 * a);
+    }
   }
 
   checkpoint() {

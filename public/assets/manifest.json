@@ -46,6 +46,16 @@
       "albedo": "textures/bark_albedo.ktx2",
       "nra": "textures/bark_nra.ktx2",
       "scale": 1.4
+    },
+    "tread": {
+      "albedo": "textures/tread_albedo.ktx2",
+      "nra": "textures/tread_nra.ktx2",
+      "scale": 2.4
+    },
+    "slab": {
+      "albedo": "textures/slab_albedo.ktx2",
+      "nra": "textures/slab_nra.ktx2",
+      "scale": 3
     }
   },
   "models": {
@@ -99,7 +109,8 @@
     "rider": {
       "url": "models/rider_body.glb",
       "height": 1.78,
-      "anims": "models/rider_anims.glb"
+      "anims": "models/rider_anims.glb",
+      "mtb": "models/rider_mtb.glb"
     },
     "bike": {
       "url": "models/bike_enduro_dh.glb"
