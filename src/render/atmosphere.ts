@@ -169,8 +169,9 @@ export class Atmosphere {
     const rnd = hash(instanceIndex);
     const dist = length(cameraPosition.sub(base));
     const camFade = smoothstep(6, 18, dist).mul(smoothstep(160, 90, dist));
-    m.colorNode = vec3(color.r, color.g, color.b).mul(1.25);
-    m.opacityNode = float(0.16).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
+    // The air under the canopy is lit far less than the open sky: the haze has a fraction of the fog colour.
+    m.colorNode = vec3(color.r, color.g, color.b).mul(0.18);
+    m.opacityNode = float(0.22).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
     m.mrtNode = mrt({ velocity: cameraVelocity() });
     const mesh = new InstancedMesh(geo as BufferGeometry, m, n);
     mesh.frustumCulled = false;

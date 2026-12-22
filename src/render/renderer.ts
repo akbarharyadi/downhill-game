@@ -233,7 +233,8 @@ export class Renderer {
       // Light haze between the trees: the colour of the sky at the horizon, a little greyer.
       const fog = sky.horizon.clone().lerp(new Color(0.62, 0.66, 0.66), 0.4);
       const l = Math.max(fog.r, fog.g, fog.b);
-      if (l > 0.75) fog.multiplyScalar(0.75 / l);
+      // Under the auto exposure a bright fog turns the forest white: keep it near the brightness of lit foliage.
+      if (l > 0.42) fog.multiplyScalar(0.42 / l);
       (this.scene.fog as FogExp2).color.copy(fog);
       (this.scene.fog as FogExp2).density = 0.0032;
       this.haze.copy(fog);
@@ -359,7 +360,7 @@ export class Renderer {
       g.resolutionScale = 0.5;
       const shaft = g.getTextureNode().sample(screenUV).r;
       const sc = this.sun.color;
-      rgb = rgb.add(vec3(sc.r, sc.g, sc.b).mul(shaft).mul(this.sun.intensity * 0.05));
+      rgb = rgb.add(vec3(sc.r, sc.g, sc.b).mul(shaft).mul(this.sun.intensity * 0.01));
     }
     let bloomRgb: Node<'vec3'> | null = null;
     if (p.bloom) {
@@ -372,7 +373,7 @@ export class Renderer {
       const d1 = mx_noise_float(vec3(screenUV.mul(vec2(6.5, 3.8)), 1.7)).mul(0.5).add(0.5);
       const d2 = mx_noise_float(vec3(screenUV.mul(vec2(23, 13)), 4.2)).mul(0.5).add(0.5);
       const spots = smoothstep(0.62, 0.8, d2).mul(0.7).add(smoothstep(0.45, 0.75, d1).mul(0.5));
-      rgb = rgb.add(bloomRgb.mul(spots).mul(this.backlight).mul(2.5));
+      rgb = rgb.add(bloomRgb.mul(spots).mul(this.backlight).mul(1.2));
     }
     if (cam) {
       const ae = new AutoExposure(scenePass.getTexture('output'), { key: 0.15, strength: 0.8, min: 0.25, max: 5 });

@@ -288,6 +288,16 @@ export class CharacterRider {
   /** Shoulder to grip distance for bent elbows (m). */
   private reach = 0.47;
   private attackLocal = ATTACK.clone();
+  /**
+   * Body dynamics on top of the attack position (all in the bike pivot frame, metres and radians):
+   * - a pelvis spring-damper (about 2 Hz, 10 cm travel) driven by the bike's vertical acceleration, so the legs soak
+   *   up the bumps and the body floats over them,
+   * - a fore-aft shift and torso lean against the bike's acceleration (hips back when braking),
+   * - the head turned into the corner ahead (from the turn rate, leading it a little),
+   * - elbows and knees that swing out with the compression and lag the bike's roll.
+   * Only bone names are used, so another rig with the same skeleton gets the same motion.
+   */
+  private dyn = { y: 0, vy: 0, lastY: NaN, lastVy: 0, z: 0, lastSpeed: NaN, acc: 0, yawRate: 0, lastYaw: NaN, roll: 0, rollRate: 0, lastRoll: NaN, look: 0 };
 
   constructor(
     ch: RiderCharacter,
@@ -596,11 +606,51 @@ export class CharacterRider {
     this.hasSaved = true;
     const pelvisPos = this.savedPelvis;
 
+    // ---- body dynamics (see `dyn`)
+    const D = this.dyn;
+    const h = Math.max(dt, 1e-3);
+    if (Number.isNaN(D.lastY) || !p.grounded || dt <= 0) {
+      D.lastY = p.y;
+      D.lastVy = 0;
+    }
+    const vy = (p.y - D.lastY) / h;
+    // Vertical acceleration of the bike (limited: a respawn or a teleport is not a bump).
+    const ay = clamp((vy - D.lastVy) / h, -60, 60);
+    D.lastY = p.y;
+    D.lastVy = vy;
+    // Spring: the pelvis lags the bike; the travel is limited to about 10 cm down and 6 cm up.
+    const K = 160;
+    const C = 15;
+    if (dt > 0) {
+      D.vy += (-K * D.y - C * D.vy - (p.grounded ? ay : 0)) * dt;
+      D.y = clamp(D.y + D.vy * dt, -0.1, 0.06);
+      if (D.y <= -0.1 || D.y >= 0.06) D.vy *= 0.5;
+    }
+    // Fore-aft acceleration (smoothed): hips back and torso up when braking, forward when pedalling.
+    if (Number.isNaN(D.lastSpeed)) D.lastSpeed = p.speed;
+    D.acc += (clamp((p.speed - D.lastSpeed) / h, -12, 12) - D.acc) * damp(4, dt);
+    D.lastSpeed = p.speed;
+    D.z += (clamp(-D.acc * 0.008, -0.04, 0.07) - D.z) * damp(6, dt);
+    // Turn rate and roll rate for the head and the limbs.
+    if (Number.isNaN(D.lastYaw)) D.lastYaw = p.yaw;
+    let dyaw = p.yaw - D.lastYaw;
+    dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+    D.lastYaw = p.yaw;
+    D.yawRate += (clamp(dyaw / h, -2, 2) - D.yawRate) * damp(5, dt);
+    if (Number.isNaN(D.lastRoll)) D.lastRoll = p.roll;
+    D.rollRate += (clamp((p.roll - D.lastRoll) / h, -4, 4) - D.rollRate) * damp(8, dt);
+    D.lastRoll = p.roll;
+    // The head leads the turn: it looks toward where the bike will point in about 0.6 s.
+    D.look += (clamp(D.yawRate * 0.6, -0.55, 0.55) - D.look) * damp(4, dt);
+
     // ---- pelvis over the bike: seated when idle, standing attack position when riding
     const crouch = p.crouch;
     const pel = _t.copy(this.seatLocal).lerp(this.attackLocal, 1 - this.idle);
     pel.y -= crouch * 0.16;
     pel.z += crouch * 0.05;
+    const ride = 1 - this.idle;
+    pel.y += D.y * ride;
+    pel.z += D.z * ride;
     const g = p.grab;
     if (g > 0.01 && p.grabKind === 2) pel.y -= 0.12 * g;
     const pelW = this.pivotPoint(pel, new Vector3());
@@ -615,7 +665,8 @@ export class CharacterRider {
       const torso = ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const;
       const gm = this.gripMid(new Vector3());
       const sm = new Vector3();
-      const extra = crouch * 0.18 + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
+      // Braking (negative acceleration) lifts the torso a little; the compression of the spring folds it forward.
+      const extra = crouch * 0.18 + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0) + clamp(D.acc * 0.012, -0.12, 0.08) - D.y * 0.8;
       let L = this.lean;
       const pose = (lean: number) => {
         for (const n of torso) {
@@ -642,6 +693,10 @@ export class CharacterRider {
       const back = L + extra + 0.22 - 0.35;
       if (B.neck_01) rotateBoneWorld(B.neck_01, side, back * 0.45);
       if (B.Head) rotateBoneWorld(B.Head, side, back * 0.55);
+      // Look into the corner (about the bike's up axis; a left turn lowers the yaw).
+      const upAxis = _d.set(0, 1, 0).transformDirection(this.pivot.matrixWorld);
+      if (B.neck_01) rotateBoneWorld(B.neck_01, upAxis, -D.look * 0.35);
+      if (B.Head) rotateBoneWorld(B.Head, upAxis, -D.look * 0.65);
       if (w < 0.999)
         for (const n of torso) {
           const b = B[n];
@@ -665,7 +720,9 @@ export class CharacterRider {
       if (g > 0.01 && p.grabKind === 2) ped.lerp(new Vector3(0.24 * s, 0.05, -0.25), g);
       const tgt = this.pivotPoint(ped, new Vector3());
       // Knees forward and a little out over the pedals.
-      const pole = this.pivotPoint(new Vector3(0.3 * s, 0.15, -1.0), new Vector3());
+      // Knees forward and out; they open more when the legs absorb a bump and swing against the roll for a moment.
+      const kOut = 0.3 + Math.max(0, -D.y) * 2.5 - D.rollRate * 0.05 * s;
+      const pole = this.pivotPoint(new Vector3(kOut * s, 0.15, -1.0), new Vector3());
       solveTwoBone(thigh, calf, foot, tgt, pole);
       // Flat foot on the pedal: the foot bone turns so that ankle to ball matches the bike's forward direction.
       const ball = B[`ball_${sfx}`];
@@ -693,7 +750,9 @@ export class CharacterRider {
       if (this.celebrate > 0.01 && s > 0) grip.lerp(new Vector3(0.28, 1.05 + 0.08 * Math.sin(this.time * 9), -0.05), this.celebrate);
       const tgt = this.pivotPoint(grip, new Vector3());
       // Elbows out and up (attack position), not tucked against the body.
-      const pole = this.pivotPoint(new Vector3(1.1 * s, 0.3, 0.2), new Vector3());
+      // Elbows out and up (attack position); they flare more in the compression and lag the roll.
+      const eOut = 1.1 + Math.max(0, -D.y) * 4 - D.rollRate * 0.08 * s;
+      const pole = this.pivotPoint(new Vector3(eOut * s, 0.3 + Math.max(0, -D.y) * 1.5, 0.2), new Vector3());
       solveTwoBone(up, low, hand, tgt, pole);
     }
 

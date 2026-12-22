@@ -8,6 +8,7 @@ import {
   distance,
   dot,
   float,
+  materialColor,
   max,
   mix,
   mx_noise_float,
@@ -267,7 +268,8 @@ export const sunUniforms = { dir: uniform(new Vector3(0, 1, 0)), color: uniform(
 export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; ref: number; flutter: number; glow: number }) {
   const viewDir = positionWorld.sub(cameraPosition).normalize();
   const back = max(viewDir.dot(sunUniforms.dir), 0).pow(5);
-  const base = (m.colorNode ?? vec3(1, 1, 1)) as Node<'vec3'>;
+  // The leaf colour: the colour node when there is one, else the material's colour times its map.
+  const base = (m.colorNode ?? materialColor.rgb) as Node<'vec3'>;
   m.emissiveNode = base.mul(sunUniforms.color).mul(back.mul(opts.glow));
   // The height comes from the geometry (model metres); positionLocal already holds the instance transform here, so
   // its x and z give each tree its own phase.
