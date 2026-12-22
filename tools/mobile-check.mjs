@@ -235,6 +235,8 @@ await page.waitForFunction(() => window.__downhill.state().phase === 'race' || w
 await sleep(1500);
 const h2h = await page.evaluate(() => ['shove', 'boost', 'flip', 'spin', 'grab', 'pump', 'pedal', 'brake'].map((k) => { const r = document.querySelector(`[data-touch=${k}]`).getBoundingClientRect(); return { k, ok: r.width > 40 && r.right <= innerWidth && r.bottom <= innerHeight && r.left > innerWidth * 0.4 }; }));
 check('Head-to-head: all buttons are on the right side and on screen', h2h.every((b) => b.ok), h2h.filter((b) => !b.ok).map((b) => b.k).join(','));
+await page.evaluate(() => window.__mobile.renderer.setResolutionScale(1));
+await sleep(400);
 await shot('h2h-buttons');
 await page.tap('[data-touch=pause]');
 await sleep(300);
@@ -258,6 +260,27 @@ await sleep(300);
 
 check('no page errors or shader errors', errors.length === 0, errors.slice(0, 4).join(' | '));
 await ctx.close();
+
+// ------------------------------------------------------------------ permission denied (no sensor grant): message and touch stick
+{
+  const pctx = await browser.newContext({ ...phone, permissions: [] });
+  await pctx.addInitScript(() => localStorage.setItem('downhill.settings', JSON.stringify({ sound: false, music: 0 })));
+  const pp = await pctx.newPage();
+  const perr = [];
+  pp.on('pageerror', (e) => perr.push(String(e)));
+  const pc = await pctx.newCDPSession(pp);
+  await pc.send('DeviceOrientation.setDeviceOrientationOverride', { alpha: 0, beta: 0, gamma: -90 });
+  await pp.goto(`${url}?debug=1&assets=lite${webgl ? '&renderer=webgl' : ''}`);
+  await pp.waitForFunction(() => window.__downhill?.state().phase === 'menu', null, { timeout: 240000 });
+  const before = await pp.evaluate(() => ({ st: window.__mobile.gyro.state, allow: !document.getElementById('btn-enable-tilt').classList.contains('hidden') }));
+  check('without the sensor permission the option asks first (Allow tilt button)', before.st === 'needs-permission' && before.allow, JSON.stringify(before));
+  await pp.tap('#btn-solo');
+  await sleep(2500);
+  const after = await pp.evaluate(() => ({ st: window.__mobile.gyro.state, err: document.getElementById('error').textContent, stick: getComputedStyle(document.querySelector('.tstick')).display, on: document.body.classList.contains('gyro-on'), phase: window.__downhill.state().phase }));
+  check('the first tap on Start asks; a refusal shows a message and keeps the touch stick', after.st === 'denied' && /not allowed/.test(after.err) && after.stick !== 'none' && !after.on && after.phase === 'countdown', JSON.stringify({ ...after, err: after.err.slice(0, 40) }));
+  check('denied: no page errors', perr.length === 0, perr.join(' | '));
+  await pctx.close();
+}
 
 // ------------------------------------------------------------------ desktop: no tilt option, no gate
 const dctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });

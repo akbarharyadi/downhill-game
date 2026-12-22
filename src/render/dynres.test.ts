@@ -39,7 +39,7 @@ function run(d: DynamicResolution, fps: number, seconds: number): number[] {
 {
   const d = new DynamicResolution();
   // Stalls are ignored.
-  for (let i = 0; i < 10; i++) d.frame(1);
+  for (let i = 0; i < 10; i++) d.frame(2);
   check('stalls do not count', d.index === DYNRES_MOBILE.start);
 }
 {

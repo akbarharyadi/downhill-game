@@ -58,8 +58,8 @@ export class DynamicResolution {
 
   /** Add one frame (`dt` in seconds). Returns the new scale when it changed, else null. */
   frame(dt: number): number | null {
-    // A stall (tab in the background, shader compile, a menu change) is not a measure of the speed.
-    if (!(dt > 0) || dt > 0.25) {
+    // A stall of more than a second (tab in the background, a menu change) is not a measure of the speed.
+    if (!(dt > 0) || dt > 1) {
       this.reset();
       return null;
     }
