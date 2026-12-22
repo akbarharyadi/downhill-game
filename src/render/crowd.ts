@@ -28,7 +28,7 @@ import type { Quality } from './renderer';
 import { venueMaterial, venueTeam } from './venueMaterials';
 
 /**
- * The crowd. Spectators within about 35 m of the camera are skinned characters (at most `skinned` of them, the nearest ones),
+ * The crowd. Spectators within about 30 m of the camera are skinned characters (at most `skinned` of them, the nearest ones),
  * from crowd_spectators.glb: one clone with its own animation mixer per slot, a random phase and speed. All others are
  * impostor cards from the atlas (one InstancedMesh, one draw call): the card turns about Y toward the camera, and the
  * fragment shader picks the view direction and the animation frame from the atlas (USAGE.md of the venue assets).
@@ -50,12 +50,12 @@ const _pv = new Matrix4();
 const _frustum = new Frustum();
 const _sphere = new Sphere(new Vector3(), 1.6);
 
-/** Distance (m) within which a spectator is a skinned character. */
-const NEAR = 35;
+/** Distance (m) within which a spectator is a skinned character (up to the budget). */
+const NEAR = 30;
 /** A spectator that already has a character keeps it this much farther out. */
 const KEEP = 4;
 /** How many of the nearest characters cast shadows. */
-const SHADOW_NEAR = 12;
+const SHADOW_NEAR = 8;
 /** Seconds a cheer lasts when the rider passes. */
 const CHEER_TIME = 3.6;
 
@@ -71,11 +71,11 @@ export interface CrowdBudget {
 export function crowdBudget(q: { level: string }): CrowdBudget | null {
   switch (q.level) {
     case 'medium':
-      return { skinned: 16, share: 0.5, shadows: false };
+      return { skinned: 12, share: 0.5, shadows: false };
     case 'high':
-      return { skinned: 40, share: 1, shadows: true };
+      return { skinned: 30, share: 1, shadows: true };
     case 'ultra':
-      return { skinned: 48, share: 1, shadows: true };
+      return { skinned: 40, share: 1, shadows: true };
     // 'low' and every mobile-class level: no crowd.
     default:
       return null;
