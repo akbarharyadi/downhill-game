@@ -3,6 +3,10 @@ import { formatSize } from '../util/device';
 import { TEAM_CSS } from '../render/riderView';
 import type { PlayerInfo, ResultRow } from '../net/protocol';
 
+/** The small shield mark that shows an assisted rider in results and standings (static markup). */
+export const ASSIST_MARK =
+  '<span class="assist-mark" title="Assisted run" role="img" aria-label="assisted"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l6 2v4c0 4-3 7-6 8-3-1-6-4-6-8V3z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v6M5 8h6" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></span>';
+
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 export type ScreenName = 'loading' | 'menu' | 'lobby' | 'results' | 'pause' | 'help' | 'none';
@@ -507,7 +511,10 @@ export class UI {
       cells.forEach((c, k) => {
         const td = document.createElement('td');
         td.textContent = c;
-        if (k === 1) td.style.color = TEAM_CSS[r.slot % TEAM_CSS.length];
+        if (k === 1) {
+          td.style.color = TEAM_CSS[r.slot % TEAM_CSS.length];
+          if (r.as) td.insertAdjacentHTML('beforeend', ASSIST_MARK);
+        }
         tr.appendChild(td);
       });
       body.appendChild(tr);

@@ -425,7 +425,7 @@ export class BikeSim {
   }
 
   /** True when a jump lip is within a few metres of s (behind or ahead). */
-  private nearLip(s: number): boolean {
+  nearLip(s: number): boolean {
     const j = this.track.nextJump(s - 2.5);
     return !!j && j.lipS - s < 2.5;
   }

@@ -79,10 +79,21 @@ export function brakeAssist(sim: BikeSim, track: Track): number {
   return ask;
 }
 
-/** Auto-pump: hold pump on the back side of a roller or landing (the ground falls away faster than the trail). */
+/** Same as the sim: a pump counts, and a release hops, only when the ground differs from the trail by more than this (rad). */
+export const PUMP_SLOPE = 0.05;
+
+/** Sims for which the assist held pump on the last step (to know whether a release would be the assist's own). */
+const holding = new WeakSet<BikeSim>();
+
+/**
+ * Auto-pump: hold pump on the back side of a roller or landing (the ground falls away faster than the trail). The hold
+ * starts where the sim counts a pump (more than PUMP_SLOPE), and it is never released within 2.5 m of a jump lip: a
+ * release there is a pop, a take-off that the rider did not ask for. It goes on until the lip is behind.
+ */
 export function pumpAssist(sim: BikeSim): boolean {
   if (!sim.grounded || sim.crashed || sim.speed < 3) return false;
-  return sim.groundPitch - sim.basePitch(sim.s) < -0.045;
+  if (sim.groundPitch - sim.basePitch(sim.s) < -PUMP_SLOPE) return true;
+  return holding.has(sim) && sim.nearLip(sim.s);
 }
 
 /** Steering assist: a gentle steer (-1..1) toward the trail line, from the heading error and the offset. */
@@ -104,7 +115,12 @@ export function applyAssists(a: Assists, input: RiderInput, sim: BikeSim, track:
   if (!isAssisted(a)) return input;
   const out = { ...input };
   if (a.brake) out.brake = Math.max(out.brake, brakeAssist(sim, track));
-  if (a.pump && pumpAssist(sim)) out.jump = true;
+  if (a.pump) {
+    if (pumpAssist(sim)) {
+      out.jump = true;
+      holding.add(sim);
+    } else holding.delete(sim);
+  }
   if (a.steer) {
     const mine = Math.abs(out.steer);
     out.steer = clamp(out.steer + steerAssist(sim, track) * clamp(1 - mine * 1.5, 0, 1), -1, 1);

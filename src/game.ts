@@ -58,6 +58,8 @@ interface RiderEntry {
   pose: RiderPose;
   buffer?: SnapshotBuffer;
   finishTime: number | null;
+  /** The rider uses assists that change the controls (ours from the settings, a remote rider's from its messages). */
+  assisted: boolean;
   score: number;
   lastStateAt: number;
   /** Host: the most progress (track s) that this remote rider could really have made. */
@@ -773,24 +775,33 @@ export class Game {
       },
       state: (id, st) => this.onRemoteState(id, st),
       canFinish: (id, time, pen) => this.acceptFinish(id, time, pen),
-      finish: (id, time, score) => {
+      finish: (id, time, score, assisted) => {
         const e = this.riders.find((r) => r.id === id);
         if (e && e.finishTime === null) {
+          if (e.kind === 'remote' && !e.isAi) e.assisted = assisted;
           e.finishTime = time;
           e.score = score;
           if (e.kind === 'remote') this.race?.finished(e, time);
         }
       },
       canSplit: (id, i, time, pen) => this.acceptSplit(id, i, time, pen),
-      split: (id, i, time) => {
+      split: (id, i, time, assisted) => {
         const e = this.riders.find((r) => r.id === id);
-        if (e && e.kind === 'remote') this.race?.remoteSplit(id, e.name, i, time, this.local);
+        if (e && e.kind === 'remote') {
+          if (!e.isAi && assisted) e.assisted = true;
+          this.race?.remoteSplit(id, e.name, i, time, this.local);
+        }
       },
       hotseat: (hot) => {
         this.race?.setRoomHotSeat(hot);
       },
       results: (rows, final) => {
         this.hostRows = rows;
+        // The host knows who rides with assists: a client that missed a split still learns it here.
+        for (const row of rows) {
+          const e = this.riders.find((r) => r.id === row.id);
+          if (e && e.kind === 'remote' && !e.isAi && row.as) e.assisted = true;
+        }
         this.resultsFinal = final;
         if (this.phase === 'results') this.showResults();
       },
@@ -902,6 +913,7 @@ export class Game {
         view,
         pose: emptyPose(),
         finishTime: null,
+        assisted: p.id === this.selfId && race && isAssisted(this.runAssists),
         score: 0,
         lastStateAt: performance.now(),
         credS: tr.startS,
@@ -957,7 +969,7 @@ export class Game {
         assists: this.runAssists,
         daily: !net ? this.soloRun?.daily ?? null : null,
         challenge: !net ? this.soloRun?.challenge ?? null : null,
-        sendSplit: net ? (id, i, time, pen) => !this.hostLost && net.sendSplit(id, i, time, pen) : undefined,
+        sendSplit: net ? (id, i, time, pen, assisted) => !this.hostLost && net.sendSplit(id, i, time, pen, assisted) : undefined,
       });
       if (net?.isHost) this.startReference(tr.seed);
       for (const r of this.riders) {
@@ -1438,7 +1450,7 @@ export class Game {
         if (isLocal) {
           this.ui.toast(`FINISH!  ${formatSplit(r.finishTime)}`, 2.5);
           this.audio.play('beep', 2);
-          this.net?.sendFinish(this.raceTime, r.score, pen);
+          this.net?.sendFinish(this.raceTime, r.score, pen, r.assisted);
         }
         this.race?.finished(r, r.finishTime);
         continue;
@@ -1916,6 +1928,7 @@ export class Game {
       name: r.name,
       slot: r.slot,
       ai: r.isAi,
+      ...(r.assisted ? { as: true } : {}),
       time: r.finishTime,
       score: r.kind === 'remote' ? r.score : r.sim?.totalScore ?? r.score,
     }));
@@ -1956,7 +1969,8 @@ export class Game {
     if (this.net?.isHost && !this.hostLost && this.mode === 'race') {
       // The room's hot seat: the best finisher across the room's races.
       for (const r of this.riders) {
-        if (r.finishTime === null || (this.roomHot && this.roomHot.time <= r.finishTime)) continue;
+        // An assisted run never takes the hot seat.
+        if (r.finishTime === null || r.assisted || (this.roomHot && this.roomHot.time <= r.finishTime)) continue;
         this.roomHot = { name: r.name, time: r.finishTime };
         this.net.publishHotSeat(this.roomHot);
         this.race?.setRoomHotSeat(this.roomHot);

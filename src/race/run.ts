@@ -8,7 +8,7 @@ import type { GameAudio } from '../audio/audio';
 import type { InputManager } from '../input/input';
 import { bindingText, type Action } from '../input/bindings';
 import { RiderView } from '../render/riderView';
-import type { UI, SplitChip } from '../ui/ui';
+import { ASSIST_MARK, type UI, type SplitChip } from '../ui/ui';
 import { formatTime } from '../util/math';
 import { raceCourse, type RaceCourse } from './course';
 import { GhostPlayer, GhostRecorder, type GhostRun } from './ghost';
@@ -16,7 +16,7 @@ import { discardRecord, loadHotSeat, loadPb, markTipShown, offerHotSeat, savePbI
 import { Commentator, deltaText } from './commentator';
 import { assistCode, isAssisted, type Assists } from './assist';
 import { recordDailyRun, type DailyOutcome } from './daily';
-import type { Challenge } from './link';
+import { challengeResultLine, type Challenge } from './link';
 
 /** What the Race run needs to know about a rider (the game's rider entry has these). */
 export interface RaceRider {
@@ -29,6 +29,8 @@ export interface RaceRider {
   pose: RiderPose;
   view: RiderView;
   finishTime: number | null;
+  /** A remote rider that told us it uses assists (finish and split messages). */
+  assisted?: boolean;
 }
 
 interface RiderTrack {
@@ -69,7 +71,7 @@ export interface RaceDeps {
   /** A friend's challenge: their ghost and splits are the target. */
   challenge?: Challenge | null;
   /** Multiplayer: our split goes to the host; the host also sends its AI riders' splits. */
-  sendSplit?: (id: string, i: number, time: number, pen: number) => void;
+  sendSplit?: (id: string, i: number, time: number, pen: number, assisted: boolean) => void;
 }
 
 const _d = new Vector3();
@@ -243,7 +245,7 @@ export class RaceRun {
       // A rider put far past a split (a debug jump) does not get a time for it.
       if (t.lastS > this.course.splits[i] + 30) continue;
       t.splits[i] = time;
-      this.d.sendSplit?.(r.id, i, raceTime, sim.penalty);
+      this.d.sendSplit?.(r.id, i, raceTime, sim.penalty, r.kind === 'local' && this.assisted);
       if (r.kind === 'local') this.localSplit(r, i, time);
     }
     if (!t.trapDone && s >= this.course.trap) {
@@ -352,8 +354,11 @@ export class RaceRun {
     const entry: HotSeat = { name: r.name, time, splits, ai: r.isAi, ghost: run.n > 10 ? run : null };
     // Only our own run, and the AI riders of a solo run, are written to localStorage. Riders of a room (a stranger
     // can send any time) stay in memory for this room only.
-    // An assisted run never takes the hot seat: it is the board of unassisted times.
-    if ((local && !this.assisted) || (r.kind === 'ai' && this.d.solo)) {
+    // An assisted run (ours, or a remote rider's that says so) never takes the hot seat: it is the board of unassisted times.
+    const assistedRun = local ? this.assisted : !!r.assisted;
+    if (assistedRun) {
+      /* no hot seat */
+    } else if (local || (r.kind === 'ai' && this.d.solo)) {
       if (offerHotSeat(seed, entry)) this.hot = loadHotSeat(seed);
     } else if (time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
     if (local) {
@@ -370,8 +375,7 @@ export class RaceRun {
           : '';
       if (this.assisted) this.resultPb += `${this.resultPb ? ' ' : ''}Assisted runs have their own records.`;
       if (this.target) {
-        const d = time - this.target.time;
-        this.resultChallenge = d < 0 ? `You beat ${this.target.name} by ${Math.abs(d).toFixed(2)} s.` : d > 0 ? `${this.target.name} is ${d.toFixed(2)} s faster.` : `A tie with ${this.target.name}.`;
+        this.resultChallenge = challengeResultLine(time, this.target.time, this.target.name);
       }
       if (this.d.daily) this.daily = recordDailyRun(this.d.daily, time, this.assisted);
       if (isPb) this.d.ui.comment(this.comm.line('pb', { name: r.name }), 3);
@@ -525,7 +529,7 @@ export class RaceRun {
       });
     rows.forEach((x, i) => {
       const where = x.r.finishTime !== null ? formatTime(x.r.finishTime) : x.k >= 0 ? `split ${x.k + 1} ${formatTime(x.last)}` : 'on course';
-      html += `<tr><td>${i + 1}</td><td>${esc(x.r.name)}${x.r.isAi ? ' (AI)' : ''}</td><td>${where}</td></tr>`;
+      html += `<tr><td>${i + 1}</td><td>${esc(x.r.name)}${x.r.isAi ? ' (AI)' : ''}${(x.r.kind === 'local' ? this.assisted : !!x.r.assisted) ? ASSIST_MARK : ''}</td><td>${where}</td></tr>`;
     });
     html += '</table>';
     return html;

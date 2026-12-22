@@ -34,11 +34,11 @@ export interface SessionEvents {
   start(seed: number, players: PlayerInfo[], countdown: number, mode: GameMode): void;
   state(id: string, st: NetState): void;
   /** `time` is the result: the race clock plus the penalty. */
-  finish(id: string, time: number, score: number): void;
+  finish(id: string, time: number, score: number, assisted: boolean): void;
   /** Host: may this peer finish now? Returns the time to record (with the penalty), or null to reject. Called before `finish`. */
   canFinish(id: string, time: number, pen: number): number | null;
   /** Race: a split time (with the penalty in it) of another rider. */
-  split(id: string, i: number, time: number): void;
+  split(id: string, i: number, time: number, assisted: boolean): void;
   /** Host: is this split from a peer believable? Returns the split time to record (with the penalty), or null. */
   canSplit(id: string, i: number, time: number, pen: number): number | null;
   /** Race: the best finisher of the room. */
@@ -238,14 +238,14 @@ export class NetSession {
           const time = this.on.canFinish ? this.on.canFinish(c.peer, m.time, m.pen) : m.time + m.pen;
           if (time === null) return;
           this.finished.set(c.peer, time);
-          this.on.finish?.(c.peer, time, m.score);
+          this.on.finish?.(c.peer, time, m.score, !!m.as);
         } else if (m.t === 'split') {
           if (!this.inRace || this.mode !== 'race' || !splitLimiter.allow()) return;
           const time = this.on.canSplit ? this.on.canSplit(c.peer, m.i, m.time, m.pen) : null;
           if (time === null) return;
-          const fwd: Msg = { t: 'split', id: c.peer, i: m.i, time, pen: 0 };
+          const fwd: Msg = { t: 'split', id: c.peer, i: m.i, time, pen: 0, ...(m.as ? { as: true } : {}) };
           for (const [id, other] of this.conns) if (id !== c.peer && other.open) other.send(fwd);
-          this.on.split?.(c.peer, m.i, time);
+          this.on.split?.(c.peer, m.i, time, !!m.as);
         } else if (m.t === 'hit') {
           // Race riders are ghosts: no contact, no hits.
           if (!this.inRace || this.mode === 'race' || m.to === c.peer || !hitLimiter.allow()) return;
@@ -382,7 +382,7 @@ export class NetSession {
         this.on.results?.(m.rows, m.final);
         break;
       case 'split':
-        if (m.id !== this.selfId) this.on.split?.(m.id, m.i, m.time);
+        if (m.id !== this.selfId) this.on.split?.(m.id, m.i, m.time, !!m.as);
         break;
       case 'hotseat':
         this.on.hotseat?.(m.hot);
@@ -428,19 +428,19 @@ export class NetSession {
   }
 
   /** Our finish: the race clock and the penalty (the result is their sum). */
-  sendFinish(time: number, score: number, pen = 0) {
-    if (this.isHost) this.on.finish?.(this.selfId, time + pen, score);
-    else this.hostConn?.send({ t: 'finish', id: this.selfId, time, score, pen } satisfies Msg);
+  sendFinish(time: number, score: number, pen = 0, assisted = false) {
+    if (this.isHost) this.on.finish?.(this.selfId, time + pen, score, assisted);
+    else this.hostConn?.send({ t: 'finish', id: this.selfId, time, score, pen, ...(assisted ? { as: true } : {}) } satisfies Msg);
   }
 
   /**
    * Race split of one of our riders (`id`: ours, or an AI rider on the host). The host sends the result (clock plus
    * penalty) to everyone; a client sends its clock and penalty to the host, which checks them.
    */
-  sendSplit(id: string, i: number, time: number, pen: number) {
-    if (this.isHost) this.broadcast({ t: 'split', id, i, time: time + pen, pen: 0 });
+  sendSplit(id: string, i: number, time: number, pen: number, assisted = false) {
+    if (this.isHost) this.broadcast({ t: 'split', id, i, time: time + pen, pen: 0, ...(assisted ? { as: true } : {}) });
     else if (this.hostConn?.open && id === this.selfId) {
-      this.hostConn.send({ t: 'split', id: '', i, time, pen } satisfies Msg);
+      this.hostConn.send({ t: 'split', id: '', i, time, pen, ...(assisted ? { as: true } : {}) } satisfies Msg);
       this.stats.sent++;
     }
   }

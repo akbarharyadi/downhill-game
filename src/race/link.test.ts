@@ -124,10 +124,24 @@ await rejects('ghost shorter than the time', async () => L.decodeChallenge(await
 await rejects('position far outside the world', async () => L.decodeChallenge(await forged({ x: 1e9 })));
 await rejects('unknown mode', async () => L.decodeChallenge(await forged({ m: 'jam' })));
 await rejects('bad day', async () => L.decodeChallenge(await forged({ d: '2026-99-99' })));
+await rejects('day does not match the seed', async () => L.decodeChallenge(await forged({ d: '2026-12-23' })));
+check('day that matches the seed is accepted', (await L.decodeChallenge(await forged({ s: SEED, d: '2026-12-23' }))).day === '2026-12-23');
+await rejects('splits not increasing', async () => L.decodeChallenge(await forged({ sp: [100, 50] })));
+await rejects('splits equal', async () => L.decodeChallenge(await forged({ sp: [50, 50] })));
+await rejects('split beyond the time', async () => L.decodeChallenge(await forged({ sp: [50, 250] })));
+check('a missing split (-1) is allowed', (await L.decodeChallenge(await forged({ sp: [50, -1, 100] }))).run.splits.length === 3);
 await rejects('bad assisted value', async () => L.decodeChallenge(await forged({ a: 'yes' })));
 // A name with markup or control characters is cleaned.
 const nm = await L.decodeChallenge(await forged({ n: '<i>\u0007"Bob&' }));
 check('the name is cleaned and cut to 16 characters', !/[<>&"'\u0007]/.test(nm.run.name) && nm.run.name.length <= 16 && nm.run.name.includes('Bob'));
+const nm2 = await L.decodeChallenge(await forged({ n: 'Bo\u200bb\u00adby\u202e\u2060\ufeff\u0085' }));
+check('zero-width, soft hyphen, direction and control characters are stripped', nm2.run.name === 'Bobby');
+// Result line: a tie is a tie when the shown times are the same.
+check('win', L.challengeResultLine(199.5, 200, 'Ann') === 'You beat Ann by 0.50 s.');
+check('lose', L.challengeResultLine(201.25, 200, 'Ann') === 'Ann is 1.25 s faster.');
+check('same time is a tie', L.challengeResultLine(200, 200, 'Ann') === 'A tie with Ann.');
+check('a tie within the shown rounding (0.004 s) is a tie', L.challengeResultLine(199.996, 200, 'Ann') === 'A tie with Ann.' && L.challengeResultLine(200.004, 200, 'Ann') === 'A tie with Ann.');
+check('0.01 s is not a tie', L.challengeResultLine(199.99, 200, 'Ann') === 'You beat Ann by 0.01 s.');
 // Files.
 await rejects('file: not JSON', () => L.decodeChallengeFile('not json'));
 await rejects('file: wrong kind', () => L.decodeChallengeFile('{"app":"other"}'));

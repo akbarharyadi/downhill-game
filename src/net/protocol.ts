@@ -1,8 +1,11 @@
 import type { RiderPose } from '../physics/bike';
 import type { GameMode } from '../physics/tuning';
 
-/** 3: game modes (Race, Head-to-head), split and hot seat messages, time penalties, the foot-down pose value. */
-export const PROTOCOL_VERSION = 3;
+/**
+ * 3: game modes (Race, Head-to-head), split and hot seat messages, time penalties, the foot-down pose value.
+ * 4: the assist flag `as` in finish, split and result rows.
+ */
+export const PROTOCOL_VERSION = 4;
 export const MAX_PLAYERS = 4;
 export const ROOM_PREFIX = 'downhill-v1-';
 
@@ -18,6 +21,8 @@ export interface ResultRow {
   name: string;
   slot: number;
   ai?: boolean;
+  /** True when the rider used assists that change the controls (Race). */
+  as?: boolean;
   /** Finish time in seconds, or null if not finished (DNF). */
   time: number | null;
   score: number;
@@ -53,12 +58,12 @@ export type Msg =
   | { t: 'state'; id: string; st: NetState }
   | { t: 'states'; list: [string, NetState][] }
   /** `time`: the race clock (s); `pen`: penalty seconds (Race resets). The result is time + pen. */
-  | { t: 'finish'; id: string; time: number; score: number; pen: number }
+  | { t: 'finish'; id: string; time: number; score: number; pen: number; as?: boolean }
   /**
    * Race split. Client to host: `id` is empty (the host takes the sender from the connection), `time` is the race
-   * clock and `pen` the penalty so far. Host to clients: `time` is the checked split time with the penalty in it.
+   * clock and `pen` the penalty so far, `as` the assist flag. Host to clients: `time` is the checked split time with the penalty in it.
    */
-  | { t: 'split'; id: string; i: number; time: number; pen: number }
+  | { t: 'split'; id: string; i: number; time: number; pen: number; as?: boolean }
   | { t: 'hotseat'; hot: HotSeatInfo | null }
   /** Client to host: `from` is empty (the host sets it from the connection). Host to client: `from` is the attacker. */
   | ({ t: 'hit'; to: string; from: string } & HitData)

@@ -111,11 +111,30 @@ export function loadDays(): Days {
   return out;
 }
 
-function saveDays(days: Days) {
+/** The streak count is stored on its own: the days list keeps only the last 90 days, a streak can be longer. */
+export interface StoredStreak {
+  /** Days in a row, ending at `last`. */
+  count: number;
+  /** The day key of the latest ranked day that the count includes. */
+  last: string;
+}
+
+export function loadStreak(): StoredStreak | null {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY) || 'null') as { streak?: unknown } | null;
+    const s = raw?.streak as Record<string, unknown> | undefined;
+    if (s && typeof s === 'object' && validDayKey(s.last) && typeof s.count === 'number' && Number.isInteger(s.count) && s.count >= 1 && s.count <= 100000) return { count: s.count, last: s.last };
+  } catch {
+    /* unreadable: no stored streak */
+  }
+  return null;
+}
+
+function saveDays(days: Days, streakNow: StoredStreak | null) {
   const keys = Object.keys(days).sort();
   while (keys.length > KEEP_DAYS) delete days[keys.shift()!];
   try {
-    localStorage.setItem(KEY, JSON.stringify({ v: 1, days }));
+    localStorage.setItem(KEY, JSON.stringify({ v: 1, days, ...(streakNow ? { streak: streakNow } : {}) }));
   } catch {
     /* private mode or full */
   }
@@ -133,7 +152,11 @@ export interface DailyOutcome {
 export function recordDailyRun(key: string, time: number, assisted: boolean, at = Date.now()): DailyOutcome | null {
   if (!validDayKey(key) || !plausible(time)) return null;
   const days = loadDays();
+  const stored = loadStreak();
   const day = days[key] ?? { runs: 0 };
+  // The first ranked result of the day (on either ladder) adds a day to the streak.
+  const newDay = !day.ranked && !day.rankedAssisted;
+  const before = newDay ? streak(days, key, stored) : 0;
   day.runs++;
   const slot = assisted ? 'rankedAssisted' : 'ranked';
   const ranked = !day[slot];
@@ -142,12 +165,13 @@ export function recordDailyRun(key: string, time: number, assisted: boolean, at 
   const best = day[bestKey] === undefined || time < day[bestKey]!;
   if (best) day[bestKey] = time;
   days[key] = day;
-  saveDays(days);
+  const next: StoredStreak | null = newDay && ranked ? { count: before + 1, last: key } : stored;
+  saveDays(days, next);
   return { ranked, best, day };
 }
 
 /** Days in a row with a ranked result (on either ladder), counted back from today. Today may still be open. */
-export function streak(days: Days, today: string): number {
+export function streak(days: Days, today: string, stored: StoredStreak | null = null): number {
   const has = (k: string) => !!(days[k]?.ranked || days[k]?.rankedAssisted);
   const prev = (k: string) => dayKey(Date.parse(`${k}T00:00:00Z`) - 86400000);
   let k = has(today) ? today : prev(today);
@@ -156,6 +180,8 @@ export function streak(days: Days, today: string): number {
     n++;
     k = prev(k);
   }
+  // The days list is cut at 90 days: a longer streak is counted from the stored value, while it still reaches today or yesterday.
+  if (stored && (stored.last === today || stored.last === prev(today))) return Math.max(n, stored.count);
   return n;
 }
 
@@ -169,5 +195,5 @@ export interface DailyStatus {
 export function dailyStatus(now = Date.now()): DailyStatus {
   const key = dayKey(now);
   const days = loadDays();
-  return { key, seedText: dailySeedText(key), day: days[key] ?? null, streak: streak(days, key) };
+  return { key, seedText: dailySeedText(key), day: days[key] ?? null, streak: streak(days, key, loadStreak()) };
 }

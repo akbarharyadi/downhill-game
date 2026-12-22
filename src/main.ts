@@ -19,6 +19,9 @@ import { requestPersistence } from './assets/store';
 import { initStorageSettings } from './ui/storage';
 import { registerServiceWorker } from './sw-register';
 
+/** More than this many bytes still to download: the game starts first and the files arrive while the player rides. */
+const BACKGROUND_BYTES = 10e6;
+
 /** The quality the player saved (the game reads it later; the textures need it before). */
 function savedQuality(): QualityLevel | null {
   try {
@@ -90,8 +93,10 @@ async function boot() {
   // A first visit (nothing stored) does not wait for the download: the game starts on the procedural fallbacks and the
   // files arrive while the player rides. `?staged=0` waits as before, `?staged=1` forces the background mode.
   const stagedParam = new URLSearchParams(location.search).get('staged');
-  const firstVisit = !!need && need.files > 0 && need.missingFiles >= need.files * 0.9;
-  let background = stagedParam === '1' || (firstVisit && stagedParam !== '0');
+  // The choice is by the bytes still missing, not by a share of the files: a first visit that was cut short stored many
+  // small files and few large ones, and the next visit must not wait for the large ones.
+  const bigDownload = !!need && need.files > 0 && need.missingBytes > BACKGROUND_BYTES;
+  let background = stagedParam === '1' || (bigDownload && stagedParam !== '0');
   let failed: string[] = [];
   if (background) {
     background = await assets.startBackground(renderer.renderer, (p) => downloadChip(ui, p));

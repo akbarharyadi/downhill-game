@@ -58,6 +58,20 @@ D.recordDailyRun('2026-12-20', 200, false);
 D.recordDailyRun('2026-12-22', 200, true);
 check('a missed day breaks it; an assisted ranked run counts', D.streak(D.loadDays(), '2026-12-22') === 1);
 
+// A streak longer than the 90 kept days.
+store.clear();
+let day0 = Date.UTC(2026, 8, 1);
+for (let i = 0; i < 120; i++) D.recordDailyRun(D.dayKey(day0 + i * 86400000), 200, false);
+const lastKey = D.dayKey(day0 + 119 * 86400000);
+check('only 90 days are kept', Object.keys(D.loadDays()).length === 90);
+check('a streak of 120 days is not cut at 90', D.streak(D.loadDays(), lastKey, D.loadStreak()) === 120);
+check('the stored streak still counts the next morning', D.streak(D.loadDays(), D.dayKey(day0 + 120 * 86400000), D.loadStreak()) === 120);
+check('a gap of two days ends the long streak', D.streak(D.loadDays(), D.dayKey(day0 + 122 * 86400000), D.loadStreak()) === 0);
+D.recordDailyRun(D.dayKey(day0 + 120 * 86400000), 200, true);
+check('the next day adds one', D.streak(D.loadDays(), D.dayKey(day0 + 120 * 86400000), D.loadStreak()) === 121);
+D.recordDailyRun(D.dayKey(day0 + 120 * 86400000), 190, false);
+check('a second ranked ladder on the same day adds nothing', D.loadStreak()!.count === 121);
+
 // Damaged storage is ignored.
 store.set('downhill.daily', '{"days":{"2026-12-23":{"ranked":{"time":"x","at":1},"best":-4,"runs":1e99},"bad":{}}}');
 const d = D.loadDays();

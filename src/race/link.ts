@@ -1,6 +1,6 @@
 import { BYTES, fromBase64, isGhostRun, toBase64, type GhostRun } from './ghost';
 import { MAX_RECORD_TIME, MIN_RECORD_TIME } from './records';
-import { validDayKey } from './daily';
+import { dailySeed, validDayKey } from './daily';
 
 /**
  * Challenge links. A link holds the seed, the mode, your result and a thinned copy of your ghost in the URL fragment
@@ -216,6 +216,14 @@ export async function encodeChallengeFile(c: Challenge): Promise<string> {
   return JSON.stringify({ app: 'downhill', kind: 'challenge', v: 1, c: frag });
 }
 
+/** The result line against a friend's time. Times are compared as they are shown (2 decimals): the same shown time is a tie. */
+export function challengeResultLine(time: number, targetTime: number, name: string): string {
+  const dc = Math.round(time * 100) - Math.round(targetTime * 100);
+  if (dc < 0) return `You beat ${name} by ${(-dc / 100).toFixed(2)} s.`;
+  if (dc > 0) return `${name} is ${(dc / 100).toFixed(2)} s faster.`;
+  return `A tie with ${name}.`;
+}
+
 export function challengeUrl(base: string, fragment: string): string {
   return `${base.split('#')[0]}#c=${fragment}`;
 }
@@ -231,7 +239,8 @@ const num = (v: unknown, lo: number, hi: number): number => {
 export function cleanName(v: unknown): string {
   if (typeof v !== 'string') return bad(FRIENDLY);
   // eslint-disable-next-line no-control-regex
-  const s = v.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069<>&"']/g, '').trim().slice(0, 16);
+  // Control characters, the soft hyphen, zero-width and direction marks, line separators and the BOM are removed.
+  const s = v.replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb<>&"']/g, '').trim().slice(0, 16);
   return s || 'Rider';
 }
 
@@ -255,6 +264,13 @@ async function unpack(bytes: Uint8Array): Promise<Challenge> {
   const time = num(meta.t, MIN_RECORD_TIME, MAX_RECORD_TIME);
   if (!Array.isArray(meta.sp) || meta.sp.length > MAX_SPLITS) bad(FRIENDLY);
   const splits = (meta.sp as unknown[]).map((v) => num(v, -1, MAX_RECORD_TIME));
+  // A split is -1 (not crossed) or a time that is later than the one before and not later than the finish.
+  let prevSplit = 0;
+  for (const sp of splits) {
+    if (sp < 0) continue;
+    if (sp <= prevSplit || sp > time) bad(FRIENDLY);
+    prevSplit = sp;
+  }
   const trap = num(meta.tr, 0, 60);
   const rate = num(meta.r, 0.5, 20);
   const n = num(meta.c, 2, MAX_SAMPLES);
@@ -267,6 +283,8 @@ async function unpack(bytes: Uint8Array): Promise<Challenge> {
   if (meta.d !== undefined) {
     if (!validDayKey(meta.d)) bad(FRIENDLY);
     day = meta.d as string;
+    // The day must be the one whose daily seed this is.
+    if (dailySeed(day) !== seed) bad(FRIENDLY);
   }
   // The samples: exactly n of them, and every position inside the limit.
   const body = raw.subarray(MAGIC.length + 2 + metaLen);

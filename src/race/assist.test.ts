@@ -75,6 +75,33 @@ const sim = new BikeSim(tr, 'race');
 sim.placeAt(tr.startS, 0, 5);
 check('no assist leaves the input untouched', A.applyAssists(A.PRESETS.pro, inp, sim, tr) === inp);
 
+// Auto-pump holds from the same slope the sim counts as a pump, and a release never causes a take-off.
+check('the auto-pump slope is the sim slope', A.PUMP_SLOPE === 0.05);
+for (const seed of [12345, 777, 4242]) {
+  const t2 = new Track(seed);
+  const sim2 = new BikeSim(t2, 'race');
+  const probe = new BikeSim(t2, 'race');
+  sim2.placeAt(t2.startS, 0, 0);
+  const pumpOnly = { brake: false, warn: false, pump: true, steer: false };
+  let prev = false;
+  let caused = 0;
+  for (let i = 0; i < 200 * 120 && !sim2.finished; i++) {
+    const inp2 = emptyInput();
+    inp2.pedal = 1;
+    const out = A.applyAssists(pumpOnly, inp2, sim2, t2);
+    const releasing = prev && !out.jump && sim2.grounded;
+    if (releasing) {
+      probe.copyFrom(sim2);
+      probe.step({ ...out, jump: true }, 1 / 120, false);
+    }
+    sim2.step(out, 1 / 120, false);
+    if (releasing && !sim2.grounded && probe.grounded) caused++;
+    sim2.events.length = 0;
+    prev = out.jump;
+  }
+  check(`seed ${seed}: no take-off is caused by an auto-pump release`, caused === 0);
+}
+
 if (fails) {
   console.log(`\n${fails} FAILED`);
   process.exit(1);
