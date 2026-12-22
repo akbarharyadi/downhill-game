@@ -57,6 +57,8 @@ export interface AssetManifest {
   };
   /** Sound files by name. A list gives alternative formats; the first one the browser can play is used. */
   sounds?: Record<string, string | string[] | null>;
+  /** Content hash and size of every file under assets/ (written by tools/assets/hash.mjs). The download store keys files by it. */
+  files?: Record<string, { hash: string; bytes: number }>;
 }
 
 export const EMPTY_MANIFEST: AssetManifest = {

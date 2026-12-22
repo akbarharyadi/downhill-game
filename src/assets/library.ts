@@ -4,6 +4,7 @@ import {
   BufferAttribute,
   MeshStandardNodeMaterial,
   Color,
+  DataTexture,
   DataUtils,
   DoubleSide,
   Group,
@@ -13,6 +14,7 @@ import {
   NoColorSpace,
   Object3D,
   RepeatWrapping,
+  RGBAFormat,
   SRGBColorSpace,
   TextureLoader,
   Vector3,
@@ -31,6 +33,8 @@ import { addFirstPersonValues, gripPose, isRiderModel } from '../render/riderMod
 import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
+import { AssetStore, assetHref } from './store';
+import { verifyAsset } from './verify';
 import { cameraVelocity, leafShading, registerCutout, surfaceMaterial } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
@@ -46,7 +50,12 @@ export interface LoadProgress {
   /** 0..1, item count blended with the bytes of files in flight. */
   fraction: number;
   current: string;
+  /** Bytes downloaded from the network so far (files read from the store do not count). */
   bytes: number;
+  /** Bytes the network has to deliver for this load (0 when every file is stored). */
+  downloadTotal: number;
+  /** Files that came from the store. */
+  stored: number;
   failed: string[];
 }
 
@@ -97,6 +106,33 @@ interface Task {
   path: string;
   kind: FileKind;
   label: string;
+  /** Content hash from the manifest: the store key is path + hash. */
+  hash?: string;
+  /** Size from the manifest: the check before the file is stored. */
+  bytes?: number;
+}
+
+/** Drop the largest mip levels of a compressed texture (smaller in memory and cheaper to sample). */
+export function dropMips(tex: Texture, n: number) {
+  const t = tex as unknown as { mipmaps?: { data: unknown; width: number; height: number }[]; isCompressedTexture?: boolean; image: { width: number; height: number } };
+  if (n <= 0 || !t.isCompressedTexture || !t.mipmaps || t.mipmaps.length <= n + 1) return;
+  const keep = t.mipmaps.slice(n);
+  if (keep[0].width < 32 || keep[0].height < 32) return;
+  t.mipmaps = keep;
+  t.image.width = keep[0].width;
+  t.image.height = keep[0].height;
+}
+
+let flat: Texture | null = null;
+/** A 1x1 packed map for surfaces without a detail map: flat normal, roughness 0.85, no occlusion. */
+function flatNra(): Texture {
+  if (!flat) {
+    flat = new DataTexture(new Uint8Array([128, 128, 217, 255]), 1, 1, RGBAFormat);
+    flat.colorSpace = NoColorSpace;
+    flat.wrapS = flat.wrapT = RepeatWrapping;
+    flat.needsUpdate = true;
+  }
+  return flat;
 }
 
 /** Procedural texture to use when a surface has no files. */
@@ -123,6 +159,10 @@ const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
  */
 export class AssetLibrary {
   manifest: AssetManifest = EMPTY_MANIFEST;
+  /** The manifest file in assets/ (manifest-lite.json is the smaller Lite set). */
+  manifestUrl = 'manifest.json';
+  /** KTX2 mip levels to drop after loading (phones: smaller textures in memory). */
+  mipSkip = 0;
   private files = new Map<string, unknown>();
   private failed: Task[] = [];
   private manifestFailed = false;
@@ -138,7 +178,12 @@ export class AssetLibrary {
   private renderer: WebGPURenderer | null = null;
   private gltfLoader: Promise<GLTFLoader> | null = null;
   private ktx2Loader: Promise<KTX2Loader> | null = null;
-  private progress: LoadProgress = { done: 0, total: 0, fraction: 0, current: '', bytes: 0, failed: [] };
+  private progress: LoadProgress = { done: 0, total: 0, fraction: 0, current: '', bytes: 0, downloadTotal: 0, stored: 0, failed: [] };
+  private store: AssetStore | null = null;
+  /** Set when the asset store refuses a file (quota, eviction): later downloads use the HTTP cache again. */
+  private storeFailed = false;
+  private storeOpened = false;
+  private manifestReady = false;
   private inFlight = new Map<string, number>();
   private onProgress: (p: LoadProgress) => void = () => {};
   readonly log: string[] = [];
@@ -150,7 +195,7 @@ export class AssetLibrary {
   async load(renderer: WebGPURenderer, onProgress: (p: LoadProgress) => void): Promise<string[]> {
     this.renderer = renderer;
     this.onProgress = onProgress;
-    this.progress = { done: 0, total: 1, fraction: 0, current: 'manifest.json', bytes: 0, failed: [] };
+    this.progress = { done: 0, total: 1, fraction: 0, current: this.manifestUrl, bytes: 0, downloadTotal: 0, stored: 0, failed: [] };
     this.emit();
     if (!(await this.loadManifest())) {
       // The player can retry or continue with procedural assets.
@@ -163,21 +208,86 @@ export class AssetLibrary {
     const tasks = this.planTasks();
     this.progress.done = 1;
     this.progress.total = 1 + tasks.length;
+    this.progress.downloadTotal = (await this.missing(tasks)).bytes;
     this.emit();
     await this.runTasks(tasks);
+    await this.pruneStore();
     return this.progress.failed;
   }
 
-  /** Fetch and parse manifest.json, with the same attempts as other files. */
+  /**
+   * What a load of this manifest needs from the network: the bytes and files not in the store yet.
+   * Loads the manifest (the stored copy when the network is slow). Null when the manifest cannot be read.
+   */
+  async inspect(): Promise<{ files: number; missingFiles: number; totalBytes: number; missingBytes: number } | null> {
+    if (!(await this.loadManifest())) return null;
+    const tasks = this.planTasks();
+    const miss = await this.missing(tasks);
+    const totalBytes = tasks.reduce((a, t) => a + (this.manifest.files?.[t.path]?.bytes ?? 0), 0);
+    return { files: tasks.length, missingFiles: miss.files, totalBytes, missingBytes: miss.bytes };
+  }
+
+  private async openStore(): Promise<AssetStore | null> {
+    if (!this.storeOpened) {
+      this.storeOpened = true;
+      this.store = await AssetStore.open();
+    }
+    return this.store;
+  }
+
+  private async missing(tasks: Task[]): Promise<{ files: number; bytes: number }> {
+    const store = await this.openStore();
+    let files = 0;
+    let bytes = 0;
+    for (const t of tasks) {
+      if (store && t.hash && (await store.has(assetHref(t.path, t.hash)))) continue;
+      files++;
+      bytes += this.manifest.files?.[t.path]?.bytes ?? 0;
+    }
+    return { files, bytes };
+  }
+
+  /** After a full load: drop stored files whose hash is not in the manifest any more. */
+  private async pruneStore() {
+    if (!this.store || this.progress.failed.length || !this.manifest.files) return;
+    const keep = new Set<string>();
+    for (const [path, f] of Object.entries(this.manifest.files)) keep.add(assetHref(path, f.hash));
+    for (const m of ['manifest.json', 'manifest-lite.json']) keep.add(assetHref(m));
+    const n = await this.store.prune(keep);
+    if (n) this.log.push(`store: removed ${n} old files`);
+  }
+
+  /**
+   * Fetch and parse the manifest, with the same attempts as other files. The manifest is always checked on the
+   * network (it holds the hashes). With a stored copy the wait is short, so a player with no network still starts.
+   */
   private async loadManifest(): Promise<boolean> {
-    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    if (this.manifestReady) return true;
+    const store = await this.openStore();
+    const key = assetHref(this.manifestUrl);
+    const stored = store ? await store.get(key) : null;
+    const attempts = stored ? 1 : ATTEMPTS;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
-        const buf = await this.download('manifest.json', { cache: 'no-cache' }, false);
-        this.manifest = { ...EMPTY_MANIFEST, ...JSON.parse(new TextDecoder().decode(buf)) };
+        const buf = await this.download(this.manifestUrl, { cache: 'no-cache' }, false, stored ? 4000 : IDLE_MS);
+        const parsed = JSON.parse(new TextDecoder().decode(buf));
+        this.manifest = { ...EMPTY_MANIFEST, ...parsed };
+        this.manifestReady = true;
+        if (store) void store.put(key, buf, 'application/json');
         return true;
       } catch (err) {
         this.log.push(`manifest.json: attempt ${attempt} failed (${(err as Error).message})`);
-        if (attempt < ATTEMPTS) await new Promise((r) => setTimeout(r, 400 * attempt * attempt));
+        if (attempt < attempts) await new Promise((r) => setTimeout(r, 400 * attempt * attempt));
+      }
+    }
+    if (stored) {
+      try {
+        this.manifest = { ...EMPTY_MANIFEST, ...JSON.parse(new TextDecoder().decode(stored)) };
+        this.manifestReady = true;
+        this.log.push('manifest: using the stored copy (no network)');
+        return true;
+      } catch {
+        /* fall through */
       }
     }
     return false;
@@ -197,8 +307,10 @@ export class AssetLibrary {
       const tasks = this.planTasks();
       this.progress.total = 1 + tasks.length;
       this.progress.done = 1;
+      this.progress.downloadTotal = (await this.missing(tasks)).bytes;
       this.emit();
       await this.runTasks(tasks);
+      await this.pruneStore();
       return this.progress.failed;
     }
     const tasks = this.failed;
@@ -206,6 +318,7 @@ export class AssetLibrary {
     this.progress.done -= tasks.length;
     this.emit();
     await this.runTasks(tasks);
+    await this.pruneStore();
     return this.progress.failed;
   }
 
@@ -247,7 +360,7 @@ export class AssetLibrary {
     const add = (path: string | null | undefined, kind: FileKind, label: string) => {
       if (!path || seen.has(path)) return;
       seen.add(path);
-      tasks.push({ path, kind, label });
+      tasks.push({ path, kind, label, hash: m.files?.[path]?.hash, bytes: m.files?.[path]?.bytes });
     };
     add(m.hdri, 'hdri', 'Sky (HDRI)');
     for (const s of SURFACES) {
@@ -306,13 +419,13 @@ export class AssetLibrary {
   }
 
   /** Fetch with byte progress. The default fetch cache mode uses the browser HTTP cache. */
-  private async download(path: string, init: RequestInit = {}, track = true): Promise<ArrayBuffer> {
+  private async download(path: string, init: RequestInit = {}, track = true, idleMs = IDLE_MS): Promise<ArrayBuffer> {
     // Abort when no byte arrives for IDLE_MS (a stalled connection).
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => ctl.abort(), IDLE_MS);
+      timer = setTimeout(() => ctl.abort(), idleMs);
     };
     try {
       arm();
@@ -343,15 +456,62 @@ export class AssetLibrary {
       }
       return out.buffer;
     } catch (err) {
-      if (ctl.signal.aborted) throw new Error(`no data for ${IDLE_MS / 1000} s`);
+      if (ctl.signal.aborted) throw new Error(`no data for ${idleMs / 1000} s`);
       throw err;
     } finally {
       clearTimeout(timer);
     }
   }
 
+  /**
+   * The bytes of a file: from the store when its hash is stored, else from the network (and then stored).
+   * `fromStore` tells loadFile that the bytes are a stored copy, which it deletes when the decoder refuses it.
+   */
+  private async fetchTask(t: Task): Promise<{ buf: ArrayBuffer; key?: string; fromStore: boolean }> {
+    const store = this.store;
+    // The ?v=<hash> URL is always used when the hash is known: a changed file has a new URL, so a long HTTP cache lifetime cannot give an old file.
+    const url = t.hash ? `${t.path}?v=${t.hash}` : t.path;
+    if (store && t.hash) {
+      const key = assetHref(t.path, t.hash);
+      const hit = await store.get(key);
+      if (hit) {
+        if (t.bytes === undefined || hit.byteLength === t.bytes) {
+          this.progress.stored++;
+          return { buf: hit, key, fromStore: true };
+        }
+        this.log.push(`${t.path}: stored copy has the wrong size, deleted`);
+        await store.delete(key);
+      }
+      // The store is the cache: no second copy in the HTTP cache (cache: no-store).
+      // After a failed put (quota, eviction) the HTTP cache is used again, so a file is not downloaded on every visit.
+      const buf = await this.download(url, this.storeFailed ? {} : { cache: 'no-store' });
+      const bad = await verifyAsset(buf, t);
+      if (bad) throw new Error(`the file does not match the manifest (${bad})`);
+      // Store before the decoder takes the buffer (a transcoder worker can detach it).
+      if (!(await store.put(key, buf, mimeFor(t.path)))) {
+        this.storeFailed = true;
+        this.log.push(`${t.path}: could not be stored`);
+      }
+      return { buf, key, fromStore: false };
+    }
+    const buf = await this.download(url);
+    const bad = t.hash ? await verifyAsset(buf, t) : null;
+    if (bad) throw new Error(`the file does not match the manifest (${bad})`);
+    return { buf, fromStore: false };
+  }
+
   private async loadFile(t: Task): Promise<unknown> {
-    const buf = await this.download(t.path);
+    const got = await this.fetchTask(t);
+    try {
+      return await this.decodeFile(t, got.buf);
+    } catch (err) {
+      // A stored copy that does not decode is deleted, so the next attempt (or Retry) downloads the file again.
+      if (got.fromStore && got.key) await this.store?.delete(got.key);
+      throw err;
+    }
+  }
+
+  private async decodeFile(t: Task, buf: ArrayBuffer): Promise<unknown> {
     if (t.kind === 'sound') return buf;
     if (t.kind === 'gltf') {
       // External buffers and images resolve relative to the file's folder.
@@ -363,6 +523,7 @@ export class AssetLibrary {
       const ktx2 = await this.getKtx2Loader();
       const tex = await new Promise<Texture>((resolve, reject) => ktx2.parse(buf, resolve as (t: unknown) => void, reject));
       tex.wrapS = tex.wrapT = RepeatWrapping;
+      dropMips(tex, this.mipSkip);
       // The colour space comes from the file (sRGB transfer function for albedo maps).
       if (t.kind === 'texture-linear') tex.colorSpace = NoColorSpace;
       tex.anisotropy = 8;
@@ -431,6 +592,8 @@ export class AssetLibrary {
     const albedo = entry?.albedo ? (this.files.get(entry.albedo) as Texture | undefined) : undefined;
     const nra = entry?.nra ? (this.files.get(entry.nra) as Texture | undefined) : undefined;
     if (albedo && nra) return { albedo, nra, scale: entry?.scale ?? FALLBACK[s].scale, real: true };
+    // The Lite set has the colour map only: flat normal, mid roughness and no occlusion.
+    if (albedo) return { albedo, nra: flatNra(), scale: entry?.scale ?? FALLBACK[s].scale, real: true };
     const p = this.procedural(FALLBACK[s].kind);
     return { albedo: p.albedo!, nra: p.nra, scale: FALLBACK[s].scale, real: false };
   }

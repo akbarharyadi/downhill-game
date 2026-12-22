@@ -1,0 +1,91 @@
+/* Phone support: safe areas, touch layout with tilt steering, settings, loading gate, rotate hint, debug overlay. */
+html, body { overscroll-behavior: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; touch-action: none; }
+/* Menus scroll with one finger even though the page itself never pans or zooms. */
+.menu-card, dialog.credits { touch-action: pan-y; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.menu-card input[type='range'] { touch-action: pan-x; }
+button, select, summary, label { touch-action: manipulation; }
+
+/* Safe areas (notch, rounded corners, home bar) */
+.hud-tl { left: calc(22px + env(safe-area-inset-left)); top: calc(16px + env(safe-area-inset-top)); }
+.hud-tr { right: calc(22px + env(safe-area-inset-right)); top: calc(16px + env(safe-area-inset-top)); }
+.net { left: calc(22px + env(safe-area-inset-left)); bottom: calc(16px + env(safe-area-inset-bottom)); }
+.progress { top: calc(18px + env(safe-area-inset-top)); }
+#touch .tstick { left: calc(22px + env(safe-area-inset-left)); bottom: calc(26px + env(safe-area-inset-bottom)); }
+#touch .tright { right: calc(14px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom)); }
+#touch .ticons { top: calc(12px + env(safe-area-inset-top)); right: calc(12px + env(safe-area-inset-right)); }
+.screen { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.menu-card { max-height: calc(100dvh - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+.error { bottom: calc(30px + env(safe-area-inset-bottom)); }
+
+/* Touch layout: the right thumb has Pedal and Brake (large), Pump/Jump and the mode buttons. */
+#touch .tright { gap: 12px; }
+#touch .tright [data-touch='brake'], #touch .tright [data-touch='pedal'] { width: 104px; height: 104px; font-size: 16px; font-weight: 800; letter-spacing: 0.04em; }
+#touch .tright [data-touch='pedal'] { background: rgba(60, 200, 120, 0.22); }
+#touch .tright [data-touch='brake'] { background: rgba(255, 70, 80, 0.22); }
+#touch .tright .jumpbtn { width: 100px !important; height: 100px !important; font-size: 15px; font-weight: 800; }
+#touch .tright button.small { width: 62px; height: 62px; }
+#touch .tright .boostbtn { width: 62px; height: 62px; font-size: 11px; }
+#touch button { user-select: none; -webkit-user-select: none; }
+
+/* Tilt steering on: the left side is free. The stick comes back when the tilt is off or not allowed. */
+body.gyro-on #touch .tstick { display: none; }
+#touch .trecenter { position: absolute; left: calc(18px + env(safe-area-inset-left)); bottom: calc(22px + env(safe-area-inset-bottom)); width: auto !important; height: 40px !important; padding: 0 14px !important; border-radius: 20px !important; font-size: 11px !important; font-weight: 800; letter-spacing: 0.1em; pointer-events: auto; opacity: 0.8; }
+.tilt-meter { position: absolute; left: calc(18px + env(safe-area-inset-left)); bottom: calc(76px + env(safe-area-inset-bottom)); width: 150px; height: 8px; border-radius: 4px; background: rgba(255, 255, 255, 0.18); pointer-events: none; }
+.tilt-meter::before { content: ''; position: absolute; left: 50%; top: -3px; width: 2px; height: 14px; margin-left: -1px; background: rgba(255, 255, 255, 0.5); }
+.tilt-meter .mark { position: absolute; top: -4px; left: 50%; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%; background: var(--accent2); transform: translateX(0); box-shadow: 0 0 8px rgba(0, 0, 0, 0.5); }
+body:not(.gyro-on) #btn-recenter, body:not(.gyro-on) #tilt-meter { display: none !important; }
+
+/* Phone settings */
+.phone-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.04); }
+.phone-box select { font: inherit; color: var(--ink); background: rgba(255, 255, 255, 0.07); border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
+.phone-box .gyro-only { display: flex; flex-direction: column; gap: 8px; }
+.phone-box.no-gyro .gyro-only { display: none; }
+.phone-box output { color: var(--accent2); font-weight: 700; margin-left: 6px; }
+.phone-box input[type='range'] { width: 100%; padding: 0; accent-color: var(--accent); }
+.phone-box .hidden { display: none !important; }
+#btn-fullscreen { font-size: 14px; }
+
+/* Loading screen: download size and the Lite choice */
+.load-gate { margin-top: 18px; width: min(460px, 92vw); display: flex; flex-direction: column; gap: 10px; align-items: center; text-align: center; font-size: 14px; color: var(--ink); }
+.load-gate .row { flex-wrap: wrap; justify-content: center; }
+.gate-note { font-size: 12px; color: var(--dim); }
+.gate-note.warn { color: var(--accent2); }
+.load-size { margin-top: 8px; font-size: 12px; color: var(--dim); text-align: center; }
+
+/* Portrait hint */
+#rotate-hint { position: absolute; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(8, 12, 18, 0.9); padding: 24px; }
+#rotate-hint.hidden { display: none !important; }
+.rotate-card { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; max-width: 320px; }
+.rotate-icon { width: 54px; height: 96px; border: 4px solid var(--ink); border-radius: 10px; animation: rotate-phone 2.4s ease-in-out infinite; }
+@keyframes rotate-phone { 0%, 25% { transform: rotate(0deg); } 65%, 100% { transform: rotate(-90deg); } }
+.rotate-title { font-size: 22px; font-weight: 900; font-style: italic; }
+.rotate-text { font-size: 14px; color: var(--dim); }
+
+/* Debug overlay (?debug=1) */
+#dbg-overlay { position: fixed; left: 50%; bottom: calc(4px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; padding: 3px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.6); color: #7dffb0; font: 11px/1.3 ui-monospace, Menlo, Consolas, monospace; pointer-events: none; white-space: pre; text-align: center; }
+
+/* Small phone screens in landscape */
+@media (max-height: 460px) {
+  .pos, .speed { font-size: 40px; }
+  .time { font-size: 20px; }
+  .hud-tl .delta { font-size: 22px; }
+  .speed small { font-size: 14px; }
+  .score { font-size: 14px; }
+  .split-bubble { top: 22%; }
+  .split-bubble .chip { font-size: 20px; min-width: 100px; }
+  .countdown { font-size: 90px; top: 38%; }
+  .hud-keys, .comm { display: none; }
+  .trap { top: 78px; }
+  .prompt { top: 50%; font-size: 15px; }
+  .boost { bottom: auto; top: 60px; width: 40vw; }
+  .menu-card { padding: 16px 18px; gap: 8px; }
+  .menu-card .brand { font-size: 36px; }
+  .tag { margin: 2px 0 8px; }
+}
+
+/* The speed and the score sit left of the camera, help and pause icons on a touch screen. */
+body.is-mobile .hud-tr { right: calc(196px + env(safe-area-inset-right)); }
+@media (max-height: 460px) {
+  /* The start button stays in reach while the menu card scrolls. */
+  #menu #btn-solo { position: sticky; bottom: -1px; z-index: 2; box-shadow: 0 -12px 14px -4px rgba(12, 16, 22, 0.95); }
+}

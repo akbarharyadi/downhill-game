@@ -1,6 +1,7 @@
 import { emptyInput, type RiderInput } from './types';
 import { clamp } from '../util/math';
 import { ACTIONS, loadBindings, type Action, type Bindings, type PadBinding } from './bindings';
+import type { Gyro } from './gyro';
 
 export type Device = 'keyboard' | 'gamepad' | 'touch';
 
@@ -38,6 +39,10 @@ export class InputManager {
   capture: ((code: string) => void) | null = null;
   /** Called when the last device changes. */
   onDevice: ((d: Device) => void) | null = null;
+  /** Tilt steering of a phone (set by the phone support); null elsewhere. */
+  gyro: Gyro | null = null;
+  /** Phone vibration on landings and crashes (set by the phone support). */
+  vibrate = false;
 
   constructor() {
     window.addEventListener('keydown', (e) => {
@@ -105,6 +110,11 @@ export class InputManager {
     return v;
   }
 
+  /** The input of the last poll. */
+  get current(): RiderInput {
+    return this.out;
+  }
+
   /** True for this frame when the action was just pressed. */
   pressed(a: Action): boolean {
     return this.edges.has(a);
@@ -158,6 +168,14 @@ export class InputManager {
       if (this.touch.has('pedal')) pedal = 1;
       if (this.touch.has('brake')) brake = 1;
       jump ||= this.touch.has('pump');
+    }
+
+    // Tilt (phone): steering and weight from the tilt of the phone, on top of the stick.
+    const gyro = this.gyro;
+    if (gyro?.active) {
+      gyro.update(dt);
+      if (Math.abs(gyro.steer) > Math.abs(steer)) steer = gyro.steer;
+      if (Math.abs(gyro.weight) > Math.abs(weight)) weight = gyro.weight;
     }
 
     // Digital actions.
@@ -224,8 +242,17 @@ export class InputManager {
     return found;
   }
 
-  /** Rumble the active gamepad where supported. */
+  /** Start of a run: the tilt neutral position is the way the phone is held now. */
+  runStart() {
+    this.gyro?.calibrate();
+  }
+
+  /** Rumble the active gamepad where supported (and vibrate the phone). */
   rumble(strong: number, weak: number, ms: number) {
+    if (this.vibrate && this.lastDevice !== 'gamepad' && typeof navigator.vibrate === 'function' && strong >= 0.35) {
+      // Hard hits (a crash) get a double pulse; small ones one short pulse.
+      navigator.vibrate(strong >= 0.9 && ms >= 300 ? [Math.round(ms * 0.45), 50, Math.round(ms * 0.45)] : clamp(Math.round(ms * (0.5 + strong * 0.5)), 20, 400));
+    }
     const p = this.pad();
     const act = p?.vibrationActuator as GamepadHapticActuator | undefined;
     if (!act || typeof act.playEffect !== 'function') return;

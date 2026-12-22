@@ -4,9 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#0f141b" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="format-detection" content="telephone=no" />
     <meta name="description" content="Downhill: an arcade mountain-bike downhill racer in the browser." />
     <title>Downhill</title>
-    <link rel="icon" href="data:," />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   </head>
   <body>
     <div id="app">
@@ -16,6 +22,15 @@
         <div class="load-bar"><div id="load-fill"></div></div>
         <div class="load-detail" id="load-detail"></div>
         <div class="keys-line" id="load-keys"></div>
+        <div class="load-gate hidden" id="load-gate">
+          <div id="load-gate-text"></div>
+          <div class="row">
+            <button id="btn-load-full" class="primary">Download full</button>
+            <button id="btn-load-lite">Download Lite</button>
+          </div>
+          <div class="gate-note" id="load-gate-note"></div>
+        </div>
+        <div class="load-size hidden" id="load-size"></div>
         <div class="load-failed hidden" id="load-failed">
           <div id="load-failed-list"></div>
           <div class="row">
@@ -39,6 +54,7 @@
             <div class="row"><input id="in-seed" maxlength="20" autocomplete="off" /><button id="btn-dice" class="icon" title="Random seed">⟳</button></div>
           </label>
           <button id="btn-solo" class="primary">Start run</button>
+          <button id="btn-fullscreen" class="hidden">Play fullscreen</button>
           <div class="split">
             <button id="btn-host">Host race</button>
             <div class="join"><input id="in-code" placeholder="ROOM CODE" maxlength="8" autocomplete="off" /><button id="btn-join">Join</button></div>
@@ -52,6 +68,7 @@
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
                 <option value="ultra">Ultra</option>
+                <option value="mobile">Mobile</option>
               </select></label>
               <label>Camera <select id="in-camera">
                 <option value="helmet">Helmet</option>
@@ -60,10 +77,42 @@
               </select></label>
               <label><input type="checkbox" id="in-sound" /> Sound</label>
             </div>
+            <div class="ctl-note hidden" id="quality-note">The texture detail of this quality applies the next time the page loads.</div>
             <label class="field"><span>Music volume</span><input type="range" id="in-music" min="0" max="100" step="5" /></label>
             <div class="row opts">
               <label><input type="checkbox" id="in-tips" /> Riding tips (first run)</label>
               <label><input type="checkbox" id="in-ghosts" /> Show ghosts (G)</label>
+            </div>
+            <div class="phone-box hidden" id="phone-settings">
+              <div class="row ctl-head"><b>Phone</b><span class="ctl-note" id="gyro-status"></span></div>
+              <div class="gyro-only">
+                <label class="field"><span>Steering</span>
+                  <select id="in-steer-mode"><option value="tilt">Tilt the phone (gyro)</option><option value="stick">Touch stick</option></select>
+                </label>
+                <label class="field"><span>Tilt sensitivity <output id="out-sens"></output></span><input type="range" id="in-sens" min="50" max="200" step="5" /></label>
+                <label class="field"><span>Dead zone <output id="out-dead"></output></span><input type="range" id="in-dead" min="0" max="12" step="0.5" /></label>
+                <div class="row opts">
+                  <label><input type="checkbox" id="in-invert" /> Invert steering</label>
+                  <label><input type="checkbox" id="in-tilt-weight" /> Tilt forward/back shifts weight</label>
+                  <label><input type="checkbox" id="in-invert-weight" /> Invert weight</label>
+                </div>
+                <div class="row">
+                  <button id="btn-recenter-menu" class="small">Recenter</button>
+                  <button id="btn-enable-tilt" class="small hidden">Allow tilt</button>
+                </div>
+              </div>
+              <div class="row opts">
+                <label id="row-vibrate"><input type="checkbox" id="in-vibrate" /> Vibration</label>
+                <label>Download set <select id="in-assets"><option value="full">Full</option><option value="lite">Lite</option></select></label>
+              </div>
+              <div class="ctl-note">The download set applies the next time the page loads.</div>
+            </div>
+            <div class="phone-box hidden" id="storage-settings">
+              <div class="row ctl-head"><b>Downloaded assets</b><span class="ctl-note" id="storage-status"></span></div>
+              <div class="row">
+                <button id="btn-clear-assets" class="small">Clear downloaded assets</button>
+              </div>
+              <div class="ctl-note" id="storage-note">The browser keeps the game files, so the next visit does not download them again.</div>
             </div>
             <div class="controls-box">
               <div class="row ctl-head"><b>Controls</b>
@@ -152,6 +201,8 @@
       <div id="touch" class="hidden">
         <div class="tswipe" data-swipe></div>
         <div class="tstick" data-stick><div class="knob"></div></div>
+        <button id="btn-recenter" class="trecenter" aria-label="Recenter the tilt">RECENTER</button>
+        <div class="tilt-meter" id="tilt-meter" aria-hidden="true"><div class="mark"></div></div>
         <div class="tright">
           <button data-touch="brake">BRAKE</button>
           <button data-touch="pedal">PEDAL</button>
@@ -204,6 +255,15 @@
           <div class="ctl-note" id="help-dev"></div>
           <table class="controls" id="controls-help"></table>
           <button id="btn-help-close" class="primary">Close (H)</button>
+        </div>
+      </div>
+
+      <div id="rotate-hint" class="hidden">
+        <div class="rotate-card">
+          <div class="rotate-icon" aria-hidden="true"></div>
+          <div class="rotate-title">Rotate your phone</div>
+          <div class="rotate-text">Play in landscape. Hold the phone like a steering wheel.</div>
+          <button id="btn-rotate-skip" class="small">Continue in portrait</button>
         </div>
       </div>
 

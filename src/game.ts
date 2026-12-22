@@ -13,6 +13,8 @@ import { RaceProps } from './render/raceProps';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
 import { AiController, makeAiProfiles } from './ai/ai';
 import { InputManager, isTouchDevice } from './input/input';
+import { isMobileDevice } from './util/device';
+import { tiltKeysLine, tiltLabel } from './input/gyro';
 import { emptyInput, type RiderInput } from './input/types';
 import { ContactSystem, CONTACT, bodyOf, bounce, coreNormal, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
 import { startSlot } from './physics/grid';
@@ -220,7 +222,7 @@ export class Game {
       name: saved.name || `${RIDER_NAMES[Math.floor(Math.random() * RIDER_NAMES.length)]}${Math.floor(Math.random() * 90 + 10)}`,
       seed: saved.seed || 'PINE42',
       broker: saved.broker || DEFAULT_BROKER,
-      quality: saved.quality ?? ((saved as { hq?: boolean }).hq === false || this.touch ? 'low' : 'high'),
+      quality: saved.quality ?? ((saved as { hq?: boolean }).hq === false ? 'low' : isMobileDevice() ? 'mobile' : this.touch ? 'low' : 'high'),
       camera: parseCamera(saved.camera),
       sound: saved.sound ?? true,
       music: saved.music ?? 0.5,
@@ -294,6 +296,8 @@ export class Game {
     e.quality.addEventListener('change', () => {
       s.quality = (e.quality.value as QualityLevel) || 'medium';
       this.r.setQuality(qualityPreset(s.quality));
+      // The textures are decoded already: a different texture detail (mip skip) applies on the next load.
+      document.getElementById('quality-note')?.classList.toggle('hidden', (this.r.quality.textureMipSkip ?? 0) === this.assets.mipSkip);
       this.saveSettings();
       // The world density depends on the quality: rebuild it.
       this.buildTrack(this.track.seed, true);
@@ -394,6 +398,7 @@ export class Game {
       this.toMenu();
     });
     this.input.bindTouch(this.ui.touchRoot);
+    this.input.gyro?.subscribe(() => this.renderControls());
     if (this.debug) this.installDebugApi();
     if (this.debug) this.installContactDebug();
     if (this.debug) this.installRaceDebug();
@@ -444,7 +449,7 @@ export class Game {
           return { label: a.label, mode: modeNote(a), cells: [{ text: waiting ? 'Press a button…' : text, wait: waiting, onClick: () => this.startRebind(a.id, 0, 'gamepad') }] };
         }
         const label = dev !== 'keyboard' && a.id === 'steerLeft' ? 'Steer (ground) / lean and whip (air)' : a.label;
-        const text = dev !== 'keyboard' && a.id === 'steerLeft' ? (dev === 'touch' ? 'Left virtual stick' : 'Left stick left/right') : bindingText(b, a.id, dev);
+        const text = (dev === 'touch' ? tiltLabel(this.input.gyro, a.id) : null) ?? (dev !== 'keyboard' && a.id === 'steerLeft' ? (dev === 'touch' ? 'Left virtual stick' : 'Left stick left/right') : bindingText(b, a.id, dev));
         return { label, mode: modeNote(a), cells: [{ text }] };
       });
     this.ui.el.ctlTabs.querySelectorAll<HTMLButtonElement>('button[data-dev]').forEach((x) => x.classList.toggle('on', x.dataset.dev === this.ctlDevice));
@@ -520,7 +525,7 @@ export class Game {
   private keysLine(): string {
     const dev = this.input.lastDevice === 'touch' ? 'touch' : this.input.lastDevice;
     const k = (a: Action) => `<b>${bindingText(this.input.bindings, a, dev).split(' / ')[0]}</b>`;
-    if (dev === 'touch') return 'Stick: steer, weight · <b>PEDAL</b> · <b>BRAKE</b> · <b>PUMP</b> hold to pump, release to hop · <b>?</b> help';
+    if (dev === 'touch') return tiltKeysLine(this.input.gyro) ?? 'Stick: steer, weight · <b>PEDAL</b> · <b>BRAKE</b> · <b>PUMP</b> hold to pump, release to hop · <b>?</b> help';
     return `${k('pedal')} pedal · ${k('brake')} brake · ${k('steerLeft')}/${k('steerRight')} steer · ${k('weightBack')} weight back · ${k('weightForward')} forward · ${k('pump')} pump/hop · ${k('reset')} back to course · ${k('help')} help`;
   }
 
@@ -847,6 +852,7 @@ export class Game {
     this.ui.showHud(true, this.touch);
     this.ui.resetHud();
     this.audio.unlock();
+    this.input.runStart();
   }
 
   /**
@@ -1067,6 +1073,7 @@ export class Game {
       }
       if (this.countdown <= 0) {
         this.phase = 'race';
+        this.input.runStart();
         for (const r of this.riders) r.lastStateAt = now;
         if (racing) this.audio.startBeep(true);
         else this.audio.play('beep', 2);

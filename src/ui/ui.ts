@@ -1,4 +1,5 @@
 import { formatTime } from '../util/math';
+import { formatSize } from '../util/device';
 import { TEAM_CSS } from '../render/riderView';
 import type { PlayerInfo, ResultRow } from '../net/protocol';
 
@@ -208,12 +209,15 @@ export class UI {
     $('loading-text').textContent = text;
   }
 
-  /** Download progress: bar, "3 / 12 files · 45% · 12.4 MB", current item. */
-  loadProgress(p: { done: number; total: number; fraction: number; current: string; bytes: number }) {
+  /**
+   * Load progress: bar, "3 / 12 files · 45%", current item. When files come over the network it shows
+   * "12.4 / 38.0 MB downloaded" (the update size); when everything is stored it shows only the file count.
+   */
+  loadProgress(p: { done: number; total: number; fraction: number; current: string; bytes: number; downloadTotal?: number }) {
     $('load-fill').style.width = `${Math.round(p.fraction * 100)}%`;
-    const mb = p.bytes > 0 ? ` · ${(p.bytes / 1048576).toFixed(1)} MB` : '';
+    const net = p.downloadTotal ? ` · ${formatSize(Math.min(p.bytes, p.downloadTotal))} / ${formatSize(p.downloadTotal)} downloaded` : p.bytes > 0 ? ` · ${formatSize(p.bytes)}` : '';
     const cur = p.current ? ` · ${p.current}` : '';
-    $('load-detail').textContent = `${p.done} / ${p.total} files · ${Math.round(p.fraction * 100)}%${mb}${cur}`;
+    $('load-detail').textContent = `${p.done} / ${p.total} files · ${Math.round(p.fraction * 100)}%${net}${cur}`;
   }
 
   /** Show failed files with Retry and Continue. Resolves true for retry. */

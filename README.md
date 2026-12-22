@@ -83,9 +83,13 @@ jobs:
 
 ### Cloudflare Pages
 
-- Framework preset: None (or Vite)
-- Build command: `npm run build`
-- Build output directory: `dist`
+The game also runs on Cloudflare Pages, at the site root: https://downhill.akbarharyadi.com/ (Pages project `downhill-game`). GitHub Pages stays at `/downhill-game/`. The build is the same for both, because the Vite `base` is relative. The service worker scope follows the folder of `sw.js`, so it is `/` on Cloudflare and `/downhill-game/` on GitHub Pages.
+
+- The workflow `.github/workflows/cloudflare.yml` runs on each push to `main` and on `workflow_dispatch`. It runs `npm ci` and `npm run build`, then `wrangler pages deploy dist --project-name=downhill-game` (with `cloudflare/wrangler-action`).
+- Set two repository secrets: `CLOUDFLARE_API_TOKEN` (a token with the permission Account > Cloudflare Pages > Edit) and `CLOUDFLARE_ACCOUNT_ID`. If one of them is empty, the workflow builds and skips the deploy step. It does not fail.
+- Create the Pages project `downhill-game` once (Direct Upload), then add the custom domain `downhill.akbarharyadi.com` in the project settings.
+- `public/_headers` sets the cache rules: `index.html`, `sw.js`, the web app manifest and the asset manifests (`manifest.json`, `manifest-lite.json`, `sizes.json`) use `no-cache`. The hashed JS and CSS use `public, max-age=31536000, immutable`. The game files in `/assets/` (requested with `?v=<hash>`) use a one-year `max-age`. The headers also set the types of `.ktx2` (`image/ktx2`) and `.glb` (`model/gltf-binary`) files.
+- To use the Cloudflare Git integration instead of the workflow: build command `npm run build`, output directory `dist`, framework preset None. Then do not set the secrets.
 
 ### Any other static host
 
@@ -95,29 +99,52 @@ Run `npm run build` and upload the contents of `dist/`.
 
 The same actions work on every input. "Hold" means that the action lasts while the key is down.
 
-| Action | Keyboard | Gamepad (standard layout) | Touch |
-|---|---|---|---|
-| Steer (ground) / lean and whip (air) | A / D or ← / → | Left stick left/right | Left virtual stick |
-| Pedal (hold) | W or ↑ | RT (analog) | PEDAL |
-| Brake (hold; longer = harder) | S or ↓ | LT (analog) | BRAKE |
-| Weight back (hold; steep chutes, drops, no over-the-bars) | Shift | Left stick down | Left stick down |
-| Weight forward (hold; front grip in flat turns) | F | Left stick up | Left stick up |
-| Pump / preload (hold), hop or pop (release) | Space | A | PUMP |
-| Scrub (at the lip) | Steer + Space held | Left stick side + A held | Stick side + PUMP held |
-| Tricks: flip, spin, grab (Head-to-head only) | J / K / L | X / B, or right stick flicks | - |
-| Shove left / right (Head-to-head only) | Q / E | LB / RB | SHOVE |
-| Boost (Head-to-head only) | B | Right stick click | BOOST |
-| Back to the course (5 s penalty in Race) | R | View/Back | Pause menu |
-| Camera | C | Y | CAM |
-| Splits and standings | Tab (hold) | D-pad up | Swipe down |
-| Ghost on/off | G | D-pad right | Settings |
-| Pause | Esc or P | Start/Menu | II |
-| Controls help | H | D-pad down | ? |
+| Action | Keyboard | Gamepad (standard layout) | Touch (stick) | Touch + tilt (gyro) |
+|---|---|---|---|---|
+| Steer (ground) / lean and whip (air) | A / D or ← / → | Left stick left/right | Left virtual stick | Tilt the phone left/right like a wheel |
+| Pedal (hold) | W or ↑ | RT (analog) | PEDAL | Pedal button (right side, large) |
+| Brake (hold; longer = harder) | S or ↓ | LT (analog) | BRAKE | Brake button (right side, large) |
+| Weight back (hold; steep chutes, drops, no over-the-bars) | Shift | Left stick down | Left stick down | Tilt the top toward you |
+| Weight forward (hold; front grip in flat turns) | F | Left stick up | Left stick up | Tilt the top away from you |
+| Pump / preload (hold), hop or pop (release) | Space | A | PUMP | Pump/Jump button |
+| Scrub (at the lip) | Steer + Space held | Left stick side + A held | Stick side + PUMP held | Tilt + Pump held |
+| Recenter the tilt (also at the start of each run) | - | - | - | Recenter button |
+| Tricks: flip, spin, grab (Head-to-head only) | J / K / L | X / B, or right stick flicks | - | Trick buttons (Head-to-head) |
+| Shove left / right (Head-to-head only) | Q / E | LB / RB | SHOVE | Shove button |
+| Boost (Head-to-head only) | B | Right stick click | BOOST | Boost button |
+| Back to the course (5 s penalty in Race) | R | View/Back | Pause menu | Pause menu |
+| Camera | C | Y | CAM | Camera icon |
+| Splits and standings | Tab (hold) | D-pad up | Swipe down | Swipe down |
+| Ghost on/off | G | D-pad right | Settings | Settings |
+| Pause | Esc or P | Start/Menu | II | Pause icon |
+| Controls help | H | D-pad down | ? | Help icon |
 
 - Menu > Settings and controls shows the full table for keyboard, gamepad or touch. Click a binding and press a new key or gamepad button to change it. The game saves the bindings in `localStorage` (`downhill.bindings`); "Reset controls" goes back to the defaults. Browser keys (Ctrl, Alt, Meta and F-keys) cannot be bound, and Esc always pauses.
 - The pause menu and the help (H) show the table for the input that you used last.
 - Space, the arrow keys and Tab do not scroll the page or move the focus during a race.
 - The keyboard brake gets harder the longer you hold it: a tap brakes lightly, about half a second brakes fully. The gamepad triggers are analog.
+- A phone can steer with tilt (the "Touch + tilt" column) or with the left virtual stick (the "Touch (stick)" column). See "Play on a phone".
+
+## Play on a phone
+
+Open the game in the browser of the phone. The game picks the Mobile quality preset on its own.
+
+1. The loading screen shows the download size (about 99 MB). Choose the full set, or the Lite set (about 38 MB: colour maps only and the simple rider). The game saves the choice. "Download set" in Settings changes it for the next load.
+2. Tap "Play fullscreen" in the menu. On Android the game then locks the screen to landscape. iOS Safari does not allow this: turn the phone to landscape by hand. In portrait the game shows a "Rotate your phone" hint (tap "Continue in portrait" to hide it).
+3. Hold the phone like a steering wheel. Turn it to the left or right to steer. Tilt the top away from you for weight forward, and toward you for weight back. The right thumb has Pedal, Brake and Pump. In Head-to-head the right side also has Shove, Boost, Flip, Spin and Grab.
+4. The neutral position is the way you hold the phone at GO. Tap "Recenter" (bottom left) at any time to set it again.
+5. Menu > Settings and controls > Phone has the steering mode (tilt or touch stick), the sensitivity, the dead zone, invert steering, tilt for weight, invert weight, vibration and the download set.
+
+Gyro permission and HTTPS:
+
+- The orientation sensor works only on HTTPS (such as GitHub Pages) or on `localhost`. On plain HTTP the browser gives no sensor data, and the game uses the touch stick. The Phone section then says "Tilt needs HTTPS (or localhost)".
+- iOS Safari asks for permission to use "Motion & Orientation". The game asks on the first tap of Start, Host or Join. When you refuse, the game shows a message and uses the touch stick. To try again, allow motion access for the site in the browser settings and reload the page, or tap "Allow tilt" in Settings.
+- A desktop browser has no sensor: the tilt option, the fullscreen button and the download choice do not show.
+- Android phones vibrate on landings, dabs and crashes (Settings > Phone > Vibration). iOS does not allow web pages to vibrate.
+
+Phone checks (no real phone is needed): `npx tsx src/input/gyro.test.ts` and `npx tsx src/render/dynres.test.ts` test the tilt maths and the dynamic resolution. `node tools/mobile-check.mjs` drives Chrome with a phone profile (touch, landscape) and simulated tilts through the DevTools protocol (serve `dist/` first with `npm run preview`). Options: `--webgl` (WebGL2 backend), `--full` (full asset set), `--shots=<dir>`. `tools/assets/lite.mjs` writes `public/assets/manifest-lite.json` and `public/assets/sizes.json` after an asset build. Open the game with `?debug=1` for the fps overlay. `?mobile=1` or `?mobile=0` forces the phone detection, and `?assets=lite` or `?assets=full` picks the asset set.
+
+![Race on a phone in landscape with tilt steering](docs/screenshots/mobile/race-tilt.jpg)
 - The loading screen and the start hut show a one-line key reminder.
 - The first run in Race shows short riding tips once each ("Hold S to brake before the corner", "Hold Space on the back of the roller to pump", "Hold Shift on steep drops", "Steer + Space at the lip to scrub"). Settings > "Riding tips" turns them off.
 - Gamepads rumble on landings, on hard braking over rough ground, on dabs and on crashes, where the browser supports the vibration API.
@@ -200,7 +227,26 @@ The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, MakeHuma
 - Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
 - On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
 - Every entry has a procedural fallback: canvas textures, low-poly trees and rocks, the procedural rider, a procedural sky and the WebAudio synth. A missing file never stops the game.
-- Files load through `fetch` with the default cache mode, so the browser HTTP cache keeps them for the next visit. For large assets, configure long cache headers for `assets/` on your host.
+- Files load through `fetch`. A file that is not stored yet is downloaded once and kept in the browser (see "Download once: caching and updates"). Without Cache Storage the browser HTTP cache is the only cache.
+
+### Download once: caching and updates
+
+The game is about 100 MB (Lite: about 38 MB). GitHub Pages sends cache lifetimes of about 10 minutes, so the HTTP cache alone does not keep the files. The game keeps them in Cache Storage and downloads each file once.
+
+- **Hashes.** `tools/assets/hash.mjs` writes a `files` map into `manifest.json` and `manifest-lite.json`: `"textures/rock_albedo.ktx2": { "hash": "<12 hex characters>", "bytes": 123 }`. The hash is the SHA-256 of the file content. A file that does not change keeps its hash. `npm run build` runs the script before Vite (`npm run assets:hash` runs it alone). `build.mjs` runs it after the manifest step. Run it again after you change a file in `public/assets/`.
+- **Store.** The page requests `assets/<file>?v=<hash>`. `src/assets/store.ts` keeps the response in the cache `downhill-assets-v1`. On the next visit the loader finds the URL with the same hash in the cache and does not use the network. When a file changes, its URL changes, and only that file downloads. After a complete load the loader deletes the entries whose hash is no longer in the manifest.
+- **Manifest.** The game asks the server for the manifest on every visit (about 5 KB, `cache: no-cache`). This is how it finds the changed files. The last manifest is stored too. With no network the game starts from the stored copy.
+- **Service worker.** The build writes `sw.js` (from `tools/sw.template.js`) with the scope of the site sub-path, for example `/downhill-game/`. The worker keeps the app files (HTML, JS, CSS, icons) per build and reads the stored game files. It never writes or deletes game files. The page is network-first (with a revalidation), so a new deploy shows at once. Offline, the page comes from the store. A new worker waits until the old tabs close, so a running game keeps its code chunks.
+- **Loading screen.** All files stored: no download, only "Preparing…" while the textures and models decode. Some files changed: "Downloading the update (size)…", and the progress line shows "downloaded / update size". First visit: "Loading assets…". On a phone the size gate (`src/ui/loadGate.ts`) shows only for a first download or for an update of 20 MB or more.
+- **Check.** Before the loader stores a file, it compares the size and the SHA-256 prefix with the manifest. A file that does not match (for example an HTML page of a network filter) is never stored, and the download is tried again. A stored file that cannot be decoded is deleted, so "Retry" downloads it again. The game files are requested with `cache: no-store`, because the store is the cache; the HTTP cache does not keep a second copy.
+- **Persistent storage.** After the first download with no failed file, the game calls `navigator.storage.persist()` on the next tap or key press (the browser may ask for permission only after a user action). The browser may refuse. Then it can free the files when the device is short of space.
+- **iOS Safari.** Safari may delete Cache Storage of a site that the player did not open for 7 days, unless the game is added to the Home Screen. After that, the game downloads the files again.
+- **Settings.** Settings and controls, "Downloaded assets": the stored size, the number of files, whether the storage is persistent, and the button "Clear downloaded assets". After a clear, the next page load downloads the game files again from the network. The web app files (about 2 MB) stay.
+- **Web app.** `public/manifest.webmanifest` and `public/icons/` make the game installable (name Downhill, fullscreen, landscape). The icons come from `public/icons/icon.svg` (`npm run icons`).
+- **No service worker, no Cache Storage.** In private mode, on an old browser, or on plain `http` (not `localhost`), the game works as before: the loader downloads the files with the HTTP cache. `?nocache=1` turns the store off for a test. The store and the worker are also off in `npm run dev`.
+- **How to clear by hand.** Use "Clear downloaded assets", or the browser site settings ("Clear data" for the site), or DevTools, Application, Storage, "Clear site data". To remove the web app files too, unregister the worker in DevTools, Application, Service Workers.
+
+Test: build, copy `dist/` into a folder `downhill-game/`, serve the parent folder with any static server (the site sub-path is `/downhill-game/`), and open the page twice. The second load makes no request for a file in `assets/textures`, `models`, `hdri` or `sounds`.
 
 ### Asset pipeline
 
