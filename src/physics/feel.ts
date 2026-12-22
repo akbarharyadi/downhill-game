@@ -57,6 +57,19 @@ export const FEEL = {
   otbSlopeNeutral: 0.5,
   otbBrake: 0.85,
   otbSpeed: 5,
+  /** Off-camber: a turn against the tilt of the ground loses up to this share of the grip (at the largest tilt). */
+  offCamber: 0.3,
+  /** Realism: a flat tyre (grip and rolling) and arm pump (brake power). */
+  flatGrip: 0.74,
+  flatRolling: 1.6,
+  flatSoftCap: 3.5,
+  /** Arm pump: build-up per second on rough ground (more when braking), recovery per second on smooth ground. */
+  pumpBuild: 0.02,
+  pumpBuildBrake: 0.035,
+  pumpRecover: 0.05,
+  /** Arm pump above `pumpFrom` takes away up to `pumpBrakeLoss` of the brake power. */
+  pumpFrom: 0.45,
+  pumpBrakeLoss: 0.5,
 };
 
 // ------------------------------------------------------------------ grip budget
@@ -97,11 +110,16 @@ export function gripBudget(g: GripInput): GripResult {
   return { usage, latShare, scale: 1 / usage, slideLoss, state };
 }
 
-/** Available grip (m/s²) from the dry grip, the berm, the ground and the rider's weight. */
-export function availableGrip(o: { grip: number; bank: number; steer: number; rough: boolean; grass: boolean; weight: number }): number {
-  let mu = o.grip;
-  // A berm only helps when the turn goes into it (the berm leans toward the inside of the turn).
+/**
+ * Available grip (m/s²) from the dry grip, the berm, the ground and the rider's weight. `surface` is the grip factor of
+ * the condition and the ground under the tyres (see track/conditions.ts), 1 when left out.
+ */
+export function availableGrip(o: { grip: number; bank: number; steer: number; rough: boolean; grass: boolean; weight: number; surface?: number }): number {
+  let mu = o.grip * (o.surface ?? 1);
+  // A berm only helps when the turn goes into it (the berm leans toward the inside of the turn). A turn against the
+  // tilt of the ground (off-camber) loses grip.
   if (Math.abs(o.bank) > 0.05 && Math.sign(o.bank) === Math.sign(o.steer)) mu *= 1 + FEEL.bermExtra * Math.min(1, Math.abs(o.bank) / 0.46);
+  else if (Math.abs(o.bank) > 0.05 && Math.abs(o.steer) > 0.05) mu *= 1 - FEEL.offCamber * Math.min(1, Math.abs(o.bank) / 0.46);
   if (o.rough) mu *= FEEL.roughGrip;
   if (o.grass) mu *= FEEL.grassGrip;
   const flat = Math.abs(o.bank) < 0.12;
@@ -198,6 +216,18 @@ export function pumpAccel(featureSlope: number, held: boolean): number {
 /** Scrub: steer and Space held at the lip keep the bike low. Returns the factor for the vertical take-off speed. */
 export function scrubFactor(steer: number, held: boolean, atLip: boolean): number {
   return held && atLip && Math.abs(steer) > 0.5 ? FEEL.scrubKeep : 1;
+}
+
+/** Arm pump after one step: it builds on rough ground (more when braking) and recovers on smooth ground. */
+export function armPumpStep(pump: number, o: { rough: boolean; brake: number; speed: number; dt: number }): number {
+  if (o.rough && o.speed > 6) return Math.min(1, pump + (FEEL.pumpBuild + FEEL.pumpBuildBrake * clamp(o.brake, 0, 1)) * o.dt);
+  return Math.max(0, pump - FEEL.pumpRecover * o.dt);
+}
+
+/** Share of the brake power left with arm pump (1 = full power). */
+export function armPumpBrake(pump: number): number {
+  const t = clamp((pump - FEEL.pumpFrom) / (1 - FEEL.pumpFrom), 0, 1);
+  return 1 - FEEL.pumpBrakeLoss * t * t * (3 - 2 * t);
 }
 
 /** Over the bars: hard front brake on a steep slope with the weight forward (or neutral on a very steep one). */

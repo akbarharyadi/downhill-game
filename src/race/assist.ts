@@ -91,7 +91,8 @@ const holding = new WeakSet<BikeSim>();
  * release there is a pop, a take-off that the rider did not ask for. It goes on until the lip is behind.
  */
 export function pumpAssist(sim: BikeSim): boolean {
-  if (!sim.grounded || sim.crashed || sim.speed < 3) return false;
+  // Below about 16 km/h a pump gives nothing, and a rider stuck against a berm wall would hold and release at once.
+  if (!sim.grounded || sim.crashed || sim.speed < 4.5) return false;
   if (sim.groundPitch - sim.basePitch(sim.s) < -PUMP_SLOPE) return true;
   return holding.has(sim) && sim.nearLip(sim.s);
 }

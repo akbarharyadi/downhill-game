@@ -18,7 +18,7 @@ check('dry grip is 0.9 g', near(dry, 0.9 * 9.81, 1e-9), dry.toFixed(2));
 const berm = availableGrip({ grip: 0.9, bank: 0.46, steer: 1, rough: false, grass: false, weight: 0 });
 check('a berm into the turn gives more grip', berm > dry * 1.4, (berm / 9.81).toFixed(2) + ' g');
 const bermWrong = availableGrip({ grip: 0.9, bank: -0.46, steer: 1, rough: false, grass: false, weight: 0 });
-check('a berm against the turn gives no extra grip', near(bermWrong, dry));
+check('a turn against the tilt (off-camber) gives less grip', bermWrong < dry * 0.8 && bermWrong > dry * 0.6);
 check('rough ground and grass give less grip', availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: true, grass: false, weight: 0 }) < dry && availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: false, grass: true, weight: 0 }) < dry);
 check('weight forward helps in a flat turn', availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: false, grass: false, weight: 1 }) > dry);
 check('weight back costs front grip', availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: false, grass: false, weight: -1 }) < dry);
@@ -56,7 +56,7 @@ check('pitch error 0.45 rad is still clean', judgeLanding({ impact: 3, pitchErro
 check('pitch error 0.9 rad crashes', judgeLanding({ impact: 3, pitchError: -0.9, short: null, style: 0 }).verdict === 'crash');
 check('a whip left on at the landing staggers', judgeLanding({ impact: 3, pitchError: 0, short: null, style: 0.6 }).verdict === 'stagger');
 
-const tr = new Track(12345);
+const tr = new Track(12345, 'dry');
 const tt = tr.tabletops[0];
 const lip = tt.s0 + tt.up;
 check('casing: landing on the table top after its take-off', caseShortness(tr, lip, lip + 1) !== null && caseShortness(tr, lip, lip + 1)! > 0.8);
