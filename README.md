@@ -2,7 +2,9 @@
 
 Downhill is an arcade mountain-bike downhill racer that runs in the browser. You race down a seeded mountain course against three AI riders, or against up to three friends over a peer-to-peer connection. The game, its names, its art and its sound are original.
 
-![Racing down the trail](docs/screenshots/real-race-trail.png)
+![Helmet camera on the forest singletrack](docs/screenshots/look-helmet-1.png)
+
+The course is a narrow singletrack cut into a forested hillside, seen through a helmet camera like a real downhill video. `docs/screenshots/look-*.png` show the current look: the trail (`look-helmet-1.png`), roots and a rock garden (`look-helmet-2.png`), a berm (`look-helmet-berm.png`), a jump (`look-helmet-jump.png`), the chase camera (`look-chase.png`) and the rider in attack position (`look-rider-side.png`). `compare-look-before-after.png` compares the wide gravel road of the previous version with the singletrack.
 
 `docs/screenshots/compare-before-after.png` compares the first real assets with the version with the CC BY trees, bike, rider kit and helmet camera. `fix-*.png` in the same folder are the new screenshots (`fix-helmet-cam.png` and `fix-helmet-jump.png` show the helmet view).
 
@@ -139,9 +141,9 @@ Peers behind strict NATs can need a TURN server. PeerJS uses its default STUN an
 
 ## Assets
 
-The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt, and five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern). The menu has a Credits panel for the CC BY models. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 78 MB.
+The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt, and five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern). The menu has a Credits panel for the CC BY models. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 84 MB.
 
-- `public/assets/manifest.json` lists the files: the HDRI sky, eight surface texture sets, the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
+- `public/assets/manifest.json` lists the files: the HDRI sky, nine surface texture sets, the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
 - Surface sets are two KTX2 files each: the colour map (ETC1S) and one packed map with normal XY, roughness and ambient occlusion (UASTC with Zstandard).
 - Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
 - On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
@@ -172,17 +174,21 @@ node tools/assets/build.mjs --hdri-4k                # also copy the 4K sky and 
 
 ### Cameras
 
-The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and ground roughness, a kick on landings and a small roll into corners. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
+The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, torso and upper arms, so only the forearms and gloves show. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
 
 ### Graphics quality
 
 Menu > Settings and controls > Quality has three levels.
 
-| Level | Shadows | Post-processing | World |
-| --- | --- | --- | --- |
-| Low | Off | None | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest |
-| Medium | 2048 px | Bloom and colour grade | Grass to 55 m, anti-tiling terrain |
-| High | 4096 px | GTAO, motion blur at speed, bloom and colour grade | Dense grass to 75 m, longest LOD distances |
+| Level | Shadows | Post-processing | World | Air |
+| --- | --- | --- | --- | --- |
+| Low | Off | None | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest, half the undergrowth | Tyre dust (64 puffs) |
+| Medium | 2048 px | Bloom and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
+| High | 4096 px | GTAO, motion blur at speed, bloom and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
+
+The sun is at most 40 degrees high and slightly warm, and the sky light is low, so the tree shadows make dappled light on the trail. A grey-green haze fills the space between the trees.
+
+Measured on the development PC (WebGPU, 1280x720, autopilot, seed 12345, frame rate cap off): Medium 345 fps on average (minimum 248), about 390 draw calls and 4.0 M triangles per frame; High 218 fps, 420 draw calls, 5.5 M triangles. The previous version (wide gravel road) had 397 fps, 320 draw calls and 1.9 M triangles on Medium.
 
 The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare with ACES Filmic.
 
@@ -190,10 +196,10 @@ The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare wi
 
 | Folder | Content |
 | --- | --- |
-| `src/track` | Seeded track: spline, height profile, kickers, tabletops, rollers, berms, checkpoints, trees and rocks, surface queries |
+| `src/track` | Seeded track: spline, height profile, singletrack bench with cut bank, spoil lip and berm walls, dirt and wooden kickers, tabletops, rollers, roots, stones and rock gardens, ruts and braking bumps, checkpoints, trees and rocks, surface queries |
 | `src/physics` | Arcade bike physics, tricks, crashes, checkpoints and tuning numbers |
 | `src/ai` | AI rider controller |
-| `src/render` | Renderer and post-processing, splat terrain and track materials, forest LODs and impostors, grass, character rider, helmet and chase cameras, speed lines |
+| `src/render` | Renderer and post-processing, splat terrain, trail corridor and track materials, roots, stones, course tape, forest LODs and impostors, undergrowth, grass, light shafts, tyre dust and falling leaves, character rider, helmet and chase cameras, speed lines |
 | `src/assets` | Asset manifest, loader with progress and retry, procedural textures, sky and models |
 | `src/net` | PeerJS session, message protocol, snapshot interpolation |
 | `src/input` | Keyboard, gamepad and touch |

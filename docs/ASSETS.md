@@ -2,9 +2,9 @@
 
 ## Status (2026-12-22, branch feat/real-assets)
 
-Used, all CC0: Poly Haven `rocky_trail`, `forest_ground_04`, `rocks_ground_01`, `forest_leaves_04`, `rock_face_03`, `brown_mud_02`; ambientCG `Ground037`; Poly Haven models `rock_07`, `rock_09`, `rock_moss_set_01`, `tree_stump_01`, `tree_stump_02`, `dead_tree_trunk` (also the bark texture), `pine_roots`, `dry_branches_medium_01`, `fern_02`; HDRI `kloofendal_48d_partly_cloudy_puresky` (2K); the CC BY models `bike_enduro_dh`, `conifer_sereib`, `pine_wenedi`, `birch_evolveduk` and `fern_polypody` (see public/assets/CREDITS.md); Quaternius Universal Base Characters and Universal Animation Library; Freesound 321851, 156996, 267899, 504626, 678544; OpenGameArt "Super Wreck Roadway".
+Used, all CC0: Poly Haven `rocky_trail`, `forest_ground_04`, `rocks_ground_01`, `forest_leaves_04`, `rock_face_03`, `brown_mud_02`, `brown_mud_leaves_01` (leaf litter at the trail edges); ambientCG `Ground037`; Poly Haven models `rock_07`, `rock_09`, `rock_moss_set_01`, `tree_stump_01`, `tree_stump_02`, `dead_tree_trunk` (also the bark texture), `pine_roots`, `dry_branches_medium_01`, `fern_02`; HDRI `kloofendal_48d_partly_cloudy_puresky` (2K); the CC BY models `bike_enduro_dh`, `conifer_sereib`, `pine_wenedi`, `birch_evolveduk` and `fern_polypody` (see public/assets/CREDITS.md); Quaternius Universal Base Characters and Universal Animation Library; Freesound 321851, 156996, 267899, 504626, 678544; OpenGameArt "Super Wreck Roadway".
 
-Downloaded but not used: `aerial_grass_rock`, `brown_mud_leaves_01`, `dirt_floor`, `gravel_floor_02`, `leaves_forest_ground`, `lichen_rock`, ambientCG `Grass004`, HDRIs `alps_field` and `kloofendal_misty_morning`. No CC-BY asset is used.
+Downloaded but not used: `aerial_grass_rock`, `dirt_floor`, `gravel_floor_02`, `leaves_forest_ground`, `lichen_rock`, ambientCG `Grass004`, HDRIs `alps_field` and `kloofendal_misty_morning`. No CC-BY asset is used.
 
 Not done from this plan: Blender LODs and impostors (the pipeline makes LODs with meshoptimizer and the game bakes the impostor at runtime), wooden ramp models (kickers are built in code with the bark texture), the bike model (the bike is procedural). The total is about 75 MB instead of 35 to 47 MB, because the surface sets are 2K KTX2.
 
