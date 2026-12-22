@@ -1,0 +1,47 @@
+/* Replay and photo mode. While a replay plays, the results and the race HUD are hidden. */
+body.replay-on #results,
+body.replay-on #hud,
+body.replay-on #touch,
+body.replay-on .toast { display: none !important; }
+body.replay-clean #app > :not(#game-canvas):not(#replay-ui) { display: none !important; }
+body.replay-clean #replay-ui > :not(.rp-hint) { display: none !important; }
+
+#replay-ui { position: absolute; inset: 0; pointer-events: none; z-index: 30; font-size: 14px; }
+#replay-ui button, #replay-ui input, #replay-ui label { pointer-events: auto; }
+#replay-ui .rp-top { position: absolute; top: max(12px, env(safe-area-inset-top)); left: max(14px, env(safe-area-inset-left)); display: flex; gap: 10px; align-items: baseline;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7); }
+#replay-ui .rp-tag { background: var(--accent); color: #fff; font-weight: 800; font-style: italic; padding: 2px 8px; border-radius: 4px; letter-spacing: 0.08em; }
+#replay-ui .rp-name { font-weight: 800; font-size: 18px; }
+#replay-ui .rp-seed { opacity: 0.75; }
+#replay-ui .rp-bar { position: absolute; left: 50%; transform: translateX(-50%); bottom: max(12px, env(safe-area-inset-bottom)); width: min(1100px, calc(100% - 24px));
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 12px; border-radius: 14px; background: rgba(12, 14, 18, 0.72); backdrop-filter: blur(6px); pointer-events: auto; }
+#replay-ui .rp-bar button { padding: 8px 11px; font-size: 13px; min-height: 36px; }
+#replay-ui .rp-play { width: 44px; }
+#replay-ui .rp-time, #replay-ui .rp-dur { font-variant-numeric: tabular-nums; min-width: 52px; text-align: center; }
+#replay-ui .rp-scrub { flex: 1 1 220px; accent-color: var(--accent); min-width: 160px; height: 28px; }
+#replay-ui .rp-group { display: flex; gap: 3px; }
+#replay-ui .rp-group button { border-radius: 8px; }
+#replay-ui button.on { background: var(--accent); border-color: transparent; }
+#replay-ui.photo .rp-bar { display: none; }
+#replay-ui .rp-panel { position: absolute; right: max(14px, env(safe-area-inset-right)); top: 50%; transform: translateY(-50%); width: 280px; padding: 14px; border-radius: 14px;
+  background: rgba(12, 14, 18, 0.8); backdrop-filter: blur(6px); display: flex; flex-direction: column; gap: 9px; pointer-events: auto; }
+#replay-ui .rp-panel label { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; font-size: 13px; }
+#replay-ui .rp-panel label input[type='range'] { grid-column: 1 / 3; accent-color: var(--accent); }
+#replay-ui .rp-panel label span { grid-row: 1; grid-column: 2; opacity: 0.8; font-variant-numeric: tabular-nums; }
+#replay-ui .rp-panel label:has(input[type='checkbox']) { display: flex; gap: 8px; }
+#replay-ui .rp-ph { font-weight: 800; letter-spacing: 0.1em; font-size: 12px; opacity: 0.8; }
+#replay-ui .rp-row { display: flex; gap: 8px; }
+#replay-ui .rp-row button { flex: 1; }
+#replay-ui .rp-note { font-size: 12px; opacity: 0.7; line-height: 1.35; }
+#replay-ui .rp-hint { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.35);
+  font-size: 12px; opacity: 0.7; pointer-events: auto; cursor: pointer; }
+#replay-ui .hidden { display: none !important; }
+#res-replay .hidden { display: none; }
+
+/* Phones in landscape: a smaller bar, the photo panel scrolls. */
+@media (max-height: 500px) {
+  #replay-ui .rp-bar { gap: 5px; padding: 6px 8px; }
+  #replay-ui .rp-bar button { padding: 6px 8px; min-height: 32px; font-size: 12px; }
+  #replay-ui .rp-panel { width: 240px; max-height: calc(100% - 24px); overflow-y: auto; gap: 6px; }
+  #replay-ui .rp-top { font-size: 12px; }
+}

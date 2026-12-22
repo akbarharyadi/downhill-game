@@ -19,7 +19,17 @@ export const TEXTURES = [
   { id: 'leaves', src: { ph: 'brown_mud_leaves_01' }, scale: 2.6 },
   // Bark for the trees and the kickers, taken from the Poly Haven dead tree trunk scan.
   { id: 'bark', src: { phModel: 'dead_tree_trunk' }, scale: 1.4, size: 1024 },
+  // Bark relief of the roots across the trail: baked in Blender (tools/blender/trail_detail.py) on CC0 inputs.
+  // u runs along the root (1.2 m a repeat), v once around it.
+  { id: 'rootbark', src: { manual: 'trail-detail/root_bark' }, scale: 1.2, size: 512 },
 ];
+
+/**
+ * Stones set into the trail and the rock gardens: four sculpted stones baked onto low-poly meshes (about 420 triangles
+ * each) with a 1024 px albedo, normal and roughness atlas, from the Poly Haven rock_face_03 maps (CC0), by
+ * tools/blender/trail_detail.py. Group `trailrock` (each mesh is a variant).
+ */
+export const TRAIL_ROCKS = { id: 'trail_rocks', src: 'manual/trail-detail/trail_rocks.glb', size: 1024 };
 
 /**
  * Models. `target` is the triangle budget per mesh after simplification.

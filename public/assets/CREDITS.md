@@ -19,6 +19,7 @@ Each set is two KTX2 files: `<id>_albedo.ktx2` (colour) and `<id>_nra.ktx2` (nor
 | `leaves_*` | Brown Mud Leaves 01 | Poly Haven | https://polyhaven.com/a/brown_mud_leaves_01 | CC0 | 2K, KTX2, maps packed |
 | `grass_*` | Ground 037 | ambientCG | https://ambientcg.com/view?id=Ground037 | CC0 | 2K, KTX2, maps packed |
 | `bark_*` | Dead Tree Trunk (its bark texture) | Poly Haven | https://polyhaven.com/a/dead_tree_trunk | CC0 | 1K, KTX2, maps packed |
+| `rootbark_*` | Root bark relief (own work) | Our own bake in Blender (`tools/blender/trail_detail.py`), bark colours from Poly Haven Dead Tree Trunk | https://polyhaven.com/a/dead_tree_trunk | CC0 | A sculpted ridged cylinder baked onto a plain one: 512 px albedo, normal and roughness, KTX2, maps packed; source `assets-raw/manual/trail-detail/` |
 
 ## Models (`models/`)
 
@@ -27,6 +28,7 @@ All models: meshopt compression, KTX2 textures (1K). Triangle counts are after s
 | File | Asset | Author | Source | Licence | Changes |
 | ---- | ----- | ------ | ------ | ------- | ------- |
 | `rock_07.glb` | Rock 07 | Poly Haven | https://polyhaven.com/a/rock_07 | CC0 | 14.8k to 3k triangles |
+| `trail_rocks.glb` | Trail stones (own work) | Our own sculpts and bakes in Blender (`tools/blender/trail_detail.py`) with the Poly Haven Rock Face 03 maps | https://polyhaven.com/a/rock_face_03 | CC0 | Four stones (worn flat tops), 420 triangles each, one 1024 px albedo, normal and roughness atlas, KTX2, meshopt; source `assets-raw/manual/trail-detail/` |
 | `rock_09.glb` | Rock 09 | Poly Haven | https://polyhaven.com/a/rock_09 | CC0 | 12.4k to 2.5k triangles |
 | `rock_moss_set_01.glb` | Rock Moss Set 01 | Poly Haven | https://polyhaven.com/a/rock_moss_set_01 | CC0 | 63k to 15k triangles (6 rocks) |
 | `tree_stump_01.glb` | Tree Stump 01 | Poly Haven | https://polyhaven.com/a/tree_stump_01 | CC0 | 41k to 3.5k triangles |

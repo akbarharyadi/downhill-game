@@ -6,7 +6,7 @@
 // The raw folder defaults to ../assets-raw next to the repo, or the ASSETS_RAW environment variable.
 import fs from 'node:fs';
 import path from 'node:path';
-import { CCBY_BIKE, CCBY_FERN, CCBY_TREES, HDRI, MODELS, RIDER, RIDER_ANIMS, RIDER_MTB, SOUNDS, TEXTURES } from './catalog.mjs';
+import { CCBY_BIKE, CCBY_FERN, CCBY_TREES, HDRI, MODELS, RIDER, RIDER_ANIMS, RIDER_MTB, SOUNDS, TEXTURES, TRAIL_ROCKS } from './catalog.mjs';
 import { OUT, kb, parseArgs } from './config.mjs';
 import { SCANS, scanScale } from './scan-bake.mjs';
 
@@ -14,7 +14,7 @@ const MAX_FILE = 50 * 1024 * 1024;
 const MAX_TOTAL = 250 * 1024 * 1024;
 
 /** In-game size of each model group: the longest horizontal side in metres (trees: height). */
-const GROUP_SIZE = { rock: 2.2, stump: 1.4, trunk: 5.5, root: 2.4, branch: 1.5, fern: 1.1 };
+const GROUP_SIZE = { rock: 2.2, stump: 1.4, trunk: 5.5, root: 2.4, branch: 1.5, fern: 1.1, trailrock: 1 };
 
 function exists(rel) {
   return fs.existsSync(path.join(OUT, rel));
@@ -46,6 +46,8 @@ export function writeManifest(args = parseArgs()) {
   for (const t of CCBY_TREES) if (exists(`models/${t.id}.glb`)) models.tree.push({ url: `models/${t.id}.glb`, height: t.height, lods: true, species: t.id, weight: { near: TREE_WEIGHT[t.id][0], far: TREE_WEIGHT[t.id][1] } });
   if (exists(`models/${CCBY_FERN.id}.glb`)) (models.fern ??= []).unshift({ url: `models/${CCBY_FERN.id}.glb`, scale: 1, native: true });
   models.bike = exists(`models/${CCBY_BIKE.id}.glb`) ? { url: `models/${CCBY_BIKE.id}.glb` } : null;
+  // Baked trail stones (each mesh a variant).
+  if (exists(`models/${TRAIL_ROCKS.id}.glb`)) models.trailrock = [{ url: `models/${TRAIL_ROCKS.id}.glb`, size: GROUP_SIZE.trailrock, split: true }];
   if (exists(`models/${RIDER.id}.glb`)) {
     models.rider = { url: `models/${RIDER.id}.glb`, height: 1.78, ...(exists(`models/${RIDER_ANIMS.id}.glb`) ? { anims: `models/${RIDER_ANIMS.id}.glb` } : {}) };
   }

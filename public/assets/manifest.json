@@ -56,6 +56,11 @@
       "albedo": "textures/slab_albedo.ktx2",
       "nra": "textures/slab_nra.ktx2",
       "scale": 3
+    },
+    "rootbark": {
+      "albedo": "textures/rootbark_albedo.ktx2",
+      "nra": "textures/rootbark_nra.ktx2",
+      "scale": 1.2
     }
   },
   "models": {
@@ -115,6 +120,13 @@
     "bike": {
       "url": "models/bike_enduro_dh.glb"
     },
+    "trailrock": [
+      {
+        "url": "models/trail_rocks.glb",
+        "size": 1,
+        "split": true
+      }
+    ],
     "stump": [
       {
         "url": "models/tree_stump_01.glb",
@@ -281,6 +293,10 @@
       "hash": "7cce045c4be4",
       "bytes": 1310708
     },
+    "models/trail_rocks.glb": {
+      "hash": "1f7769054042",
+      "bytes": 1366032
+    },
     "models/tree_stump_01.glb": {
       "hash": "736dd9bce586",
       "bytes": 1833392
@@ -416,6 +432,14 @@
     "textures/rock_nra.ktx2": {
       "hash": "4cb698b4c717",
       "bytes": 5332989
+    },
+    "textures/rootbark_albedo.ktx2": {
+      "hash": "ebde9855e7c0",
+      "bytes": 69129
+    },
+    "textures/rootbark_nra.ktx2": {
+      "hash": "404e30870591",
+      "bytes": 134718
     },
     "textures/slab_albedo.ktx2": {
       "hash": "d12e0e4aa520",

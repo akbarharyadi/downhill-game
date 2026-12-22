@@ -120,6 +120,97 @@ if (only.has('suspension')) {
   await page.evaluate(() => window.__downhill.sideCamera(null));
 }
 
+if (only.has('detail')) {
+  // Close-up trail detail: the baked stones of a rock garden, the roots and the needle mats at the edge (low camera).
+  const gardens = await page.evaluate(() => window.__downhill.rockGardens());
+  const g = gardens[1] ?? gardens[0] ?? [700, 740];
+  await page.evaluate(([s]) => window.__downhill.shot(s, 'chase', 0.1), [g[0] + 30]);
+  for (const [i, cam] of [
+    [0, { s: g[0] + 2, d: 1.2, h: 0.55, ls: g[0] + 6, ld: -0.3, lh: 0 }],
+    [1, { s: g[0] - 12, d: -1.4, h: 0.7, ls: g[0] - 8, ld: 0.6, lh: 0 }],
+  ]) {
+    await page.evaluate((c) => window.__downhill.camera(c), cam);
+    await wait(900);
+    await shot(`detail-${i}`);
+  }
+  await page.evaluate(() => window.__downhill.camera(null));
+  const w = await page.evaluate(() => window.__downhill.state().world);
+  report.steps.push({ step: 'detail', world: w });
+  console.log(`detail: stones ${w?.stones} roots ${w?.roots} decals ${w?.decals} props ${w?.props}`);
+  await page.evaluate(() => window.__downhill.shotEnd());
+}
+
+if (only.has('replay') || only.has('photo')) {
+  // A short run to the finish with a crash in it, then the replay with the broadcast cameras and the photo mode.
+  const st0 = await page.evaluate(() => window.__downhill.state());
+  const finishS = st0.jumps.finishS;
+  await ride(finishS - 380, 14);
+  await page.evaluate(() => window.__downhill.speed(2));
+  await wait(2500);
+  await page.evaluate(() => window.__downhill.crashAs('washout'));
+  const crashAt = await page.evaluate(() => window.__downhill.raceState().raceTime);
+  await page.waitForFunction(() => window.__downhill.state().phase === 'results', null, { timeout: 180000 });
+  await page.evaluate(() => window.__downhill.speed(1));
+  await wait(800);
+  const rec = await page.evaluate(() => window.__downhill.replay());
+  console.log(`replay recorded: ${JSON.stringify(rec)}`);
+  const opened = await page.evaluate(() => window.__downhill.replayOpen(false));
+  const steps = [];
+  const look = async (name, cmd, ms = 900) => {
+    const d = await page.evaluate((c) => window.__downhill.replayDo(c), cmd);
+    await wait(ms);
+    const d2 = await page.evaluate(() => window.__downhill.replay().player);
+    steps.push({ name, ...d2 });
+    await shot(`replay-${name}`);
+    console.log(`  replay ${name}: t ${d2?.t?.toFixed(2)} camera ${d2?.camera} view ${d2?.view} cuts ${d2?.cuts} fov ${d2?.fov} distance ${d2?.distance}`);
+    return d;
+  };
+  if (opened) {
+    const dur = (await page.evaluate(() => window.__downhill.replay().player)).duration;
+    // The recording starts at GO (race time ~0); the crash is at the same race time in the replay.
+    await look('tv-crash', { camera: 'tv', seek: Math.max(0, crashAt - 0.2), speed: 1, pause: false }, 700);
+    await look('tv-crash-slowmo', { speed: 0.25 }, 1200);
+    await look('tv-later', { seek: Math.min(dur - 2, crashAt + 6), speed: 1 }, 1500);
+    await look('tv-cut', {}, 2500);
+    await look('chase', { camera: 'chase' }, 900);
+    await look('helmet', { camera: 'helmet' }, 900);
+    await look('free', { camera: 'free', pause: true }, 600);
+    if (only.has('photo')) {
+      await page.evaluate(() => window.__downhill.replayDo({ camera: 'chase', seek: Math.max(0, window.__downhill.replay().player.t - 1), pause: false }));
+      await wait(600);
+      await page.evaluate(() => window.__downhill.replayDo({ photo: true }));
+      await page.check('#replay-ui [data-k="dof"]');
+      await page.fill('#replay-ui [data-k="ap"]', '40');
+      await page.dispatchEvent('#replay-ui [data-k="ap"]', 'input');
+      await page.fill('#replay-ui [data-k="ev"]', '5');
+      await page.dispatchEvent('#replay-ui [data-k="ev"]', 'input');
+      await wait(700);
+      await shot('photo-panel');
+      const dl = page.waitForEvent('download', { timeout: 15000 });
+      await page.click('#replay-ui .rp-save');
+      const file = join(out, 'photo-saved.png');
+      let saved = 0;
+      try {
+        const d = await dl;
+        await d.saveAs(file);
+        const { readFileSync } = await import('node:fs');
+        const b = readFileSync(file);
+        saved = b.length > 1000 && b[0] === 0x89 && b[1] === 0x50 ? b.length : -b.length;
+      } catch (e) {
+        console.log('  photo save failed: ' + e);
+      }
+      console.log(`  photo saved: ${saved} bytes`);
+      steps.push({ name: 'photo-save', bytes: saved });
+      await page.evaluate(() => window.__downhill.replayDo({ photo: false }));
+    }
+    await page.evaluate(() => window.__downhill.replayDo({ exit: true }));
+    await wait(400);
+  }
+  const back = await page.evaluate(() => ({ phase: window.__downhill.state().phase, replay: window.__downhill.replay() }));
+  report.steps.push({ step: 'replay', crashAt, recorded: rec, opened, steps, back });
+  console.log(`replay: opened ${opened}, back to ${back.phase}`);
+}
+
 writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 2));
 console.log(`errors: ${errors.length}`);
 for (const e of errors.slice(0, 10)) console.log('  ' + e);

@@ -142,6 +142,23 @@ The full rules are in `docs/SPEC-race.md`, section "Daily, links, assists".
 
 Checks for this part: `npx tsx src/race/daily.test.ts`, `npx tsx src/race/link.test.ts` and `npx tsx src/race/assist.test.ts`.
 
+## Crashes, bike, replays and photo mode
+
+The full rules are in `docs/SPEC-race.md`, section "Looks and moves real".
+
+![A wash-out crash: the ragdoll rider and the tumbling bike](docs/screenshots/motion/crash-washout.jpg)
+
+- **Crashes.** A crash shows a small ragdoll on the rider's skeleton and a tumbling bike. Over the bars, a wash-out, a casing and a tree clip each start in their own way. The rider then gets up (our own Blender clips) and remounts. There is no physics library: the ragdoll is about 800 lines of TypeScript and runs only during a crash.
+- **Bike.** The fork and the rear suspension move (sag, braking dive, landings, bumps), the tyres squash, the cranks turn when you pedal and stay level when you coast (the freehub clicks then), and the chain moves. This works for ghosts and other riders too.
+- **Rider.** The jersey flutters at speed, the goggle strap bounces, the legs soak up the suspension, the upper body turns back in a whip, and a dab puts a foot on the ground.
+- **Trail.** Stones in the trail and at its edges are baked models with normal maps. The roots have a deeper bark relief. Needle mats and pine cones line the edges.
+- **Replays.** After a solo run, "Watch replay" plays the run with TV cameras at the trackside, the chase, helmet and chest cameras, a free camera, slow motion and a scrub bar. A run against a challenge link can also replay the friend's ghost. Keys: Space, Left/Right, 1 to 5, P, Esc.
+- **Photo mode.** P (or the Photo button) pauses the replay. Set the field of view, the depth of field, the exposure, hide the interface (H) and save a PNG.
+
+![Photo mode with depth of field](docs/screenshots/motion/photo-mode.jpg)
+
+Checks for this part: `npx tsx src/motion/ragdoll.test.ts`, `npx tsx src/replay/buffer.test.ts`, and in a browser `node tools/motion-check.mjs --url=<preview url>` (crashes of each kind, a rock garden, a replay and a photo). The Blender scripts are in `tools/blender/` (get-up clips and the trail detail bakes).
+
 ## Play on a phone
 
 Open the game in the browser of the phone. The game picks the Mobile quality preset on its own.
@@ -182,7 +199,7 @@ Phone checks (no real phone is needed): `npx tsx src/input/gyro.test.ts` and `np
 - Scrub: steer and hold Space at the lip to stay low and fast (40 to 60% less height).
 - A near-crash puts a foot down (a "dab", about half a second lost).
 - Whips (steer in the air), table-tops (steer with Space held in the air) and scrubs are style only: the crowd and the commentator react, but there is no score.
-- After a crash the rider tumbles for 1 to 2.5 seconds and gets back on the bike at the crash spot. The clock keeps running. Only when you are far off the course (or press R) does the game put you back on the course, with 5 seconds added.
+- After a crash the rider tumbles for 1 to 2.5 seconds (a ragdoll), gets up and gets back on the bike at the crash spot. The clock keeps running. Only when you are far off the course (or press R) does the game put you back on the course, with 5 seconds added.
 - A text commentator reacts to splits, big moments, crashes and the hot seat. The crowd at splits and hard sections has cowbells, air horns and chainless chainsaws.
 
 ### Head-to-head

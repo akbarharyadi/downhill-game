@@ -44,6 +44,7 @@ import { traa } from 'three/addons/tsl/display/TRAANode.js';
 import { godrays } from 'three/addons/tsl/display/GodraysNode.js';
 import { sharpen } from 'three/addons/tsl/display/SharpenNode.js';
 import { film } from 'three/addons/tsl/display/FilmNode.js';
+import { dof } from 'three/addons/tsl/display/DepthOfFieldNode.js';
 import type { AssetLibrary } from '../assets/library';
 import type { WorldQuality } from './world';
 import type { AtmosphereQuality } from './atmosphere';
@@ -164,6 +165,15 @@ export class Renderer {
   private exposure: AutoExposure | null = null;
   /** 0..1 motion blur strength, set from the rider's speed each frame. */
   readonly blurAmount = uniform(0);
+  /**
+   * Photo mode: an exposure factor (1 = as metered), and depth of field when it is on (focus distance and the depth of
+   * the sharp zone in metres, bokeh size). The depth of field is a pipeline step, so turning it on builds the pipeline again.
+   */
+  readonly photoExposure = uniform(1);
+  readonly dofFocus = uniform(8);
+  readonly dofRange = uniform(6);
+  readonly dofBokeh = uniform(1.5);
+  private photoDof = false;
   /** 0..1 action-camera lens on the rider (helmet or chest): barrel distortion and a stronger vignette. */
   readonly lens = uniform(0);
   /** Rolling shutter: screen shift per picture height from the camera's turn rate (x: yaw, y: pitch). */
@@ -395,7 +405,7 @@ export class Renderer {
     const agx = new URLSearchParams(location.search).get('tonemap') === 'agx';
     const cam = p.camera && !agx && !off.has('camera');
     this.renderer.toneMapping = cam ? NoToneMapping : agx ? AgXToneMapping : ACESFilmicToneMapping;
-    if (!p.ao && !p.bloom && !p.motionBlur && !p.grade && !cam) return;
+    if (!p.ao && !p.bloom && !p.motionBlur && !p.grade && !cam && !this.photoDof) return;
     const pipeline = new RenderPipeline(this.renderer);
     const scenePass = pass(this.scene, this.camera, useTraa ? { samples: 0 } : {});
     const useMb = p.motionBlur && !off.has('motionblur');
@@ -430,6 +440,11 @@ export class Renderer {
       const aoValue = aoPass.getTextureNode().sample(screenUV).r;
       rgb = rgb.mul(mix(float(1), aoValue, 0.85));
     }
+    if (this.photoDof) {
+      // Photo mode only: depth of field (a gather blur by the circle of confusion from the depth).
+      const d = dof(vec4(rgb, 1), scenePass.getViewZNode(), this.dofFocus, this.dofRange, this.dofBokeh) as unknown as Node<'vec4'>;
+      rgb = d.rgb;
+    }
     if (p.godrays && this.quality.shadows && !off.has('godrays')) {
       // Light shafts: in-scattered sun light where the air between the camera and a surface is lit (sun shadow map).
       const g = godrays(depth, this.camera, this.sun);
@@ -460,6 +475,8 @@ export class Renderer {
       this.exposure = ae;
       rgb = rgb.mul(ae.value);
     }
+    // Photo mode exposure (1 outside photo mode).
+    rgb = rgb.mul(this.photoExposure);
     if (p.grade && !off.has('grade')) {
       // Film-like grade in linear light: more contrast around mid grey (applied to the luminance, so hues stay),
       // a vivid action-camera colour profile (saturation 1.06 plus a vibrance boost on dull colours, so the already
@@ -562,6 +579,20 @@ export class Renderer {
     _fwd.set(0, 0, -1).applyQuaternion(_q);
     this.backlight.value = Math.max(0, Math.min(1, (_fwd.dot(this.sunDir) - 0.55) / 0.35));
     return dt;
+  }
+
+  /** Photo mode: depth of field on or off (builds the pipeline again when it changes). */
+  setPhotoDof(on: boolean) {
+    if (on === this.photoDof) return;
+    this.photoDof = on;
+    if (this.backend !== 'unknown') this.buildPipeline();
+  }
+
+  /** Render a frame and return it as a PNG (photo mode). */
+  capturePNG(): Promise<Blob | null> {
+    this.render();
+    const c = this.renderer.domElement;
+    return new Promise((resolve) => c.toBlob((b) => resolve(b), 'image/png'));
   }
 
   /** Timing (ms, smoothed): CPU time of the render call, and the GPU time of the frame when `?gputime=1` (WebGPU timestamps). */

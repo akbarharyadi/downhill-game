@@ -164,6 +164,8 @@ const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
   // Scan tiles (trail tread and rock slab): without the files the trail material leaves them out.
   tread: { kind: 'dirt', scale: 2.4 },
   slab: { kind: 'rock', scale: 3 },
+  // Bark relief of the roots across the trail (baked; without the files the roots use the plain bark).
+  rootbark: { kind: 'wood', scale: 1.2 },
 };
 
 /**
@@ -858,7 +860,8 @@ export class AssetLibrary {
           sm.roughnessMap = null;
           sm.roughness = 0.88;
         }
-        if (group === 'rock' && sm.isMeshStandardMaterial) p.material = rockMaterial(sm);
+        // Rocks and the baked trail stones: the grey-brown of the hillside rock, darker near the ground.
+        if ((group === 'rock' || group === 'trailrock') && sm.isMeshStandardMaterial) p.material = rockMaterial(sm);
         const m = p.material as Material & { alphaTest?: number; transparent?: boolean };
         if (m.transparent) {
           // Instanced foliage cards: alpha test instead of blending so sorting does not matter.
@@ -1309,7 +1312,7 @@ function markShared(variants: InstancePart[][]): InstancePart[][] {
 const DEFERRED = Symbol('deferred');
 
 /** Download order in background mode: the ground textures first (they show at once), then sounds, bike, rider, trees, sky, scatter. */
-const SURFACE_ORDER = ['trail', 'forest', 'dirt', 'grass', 'rock', 'gravel', 'mud', 'leaves', 'bark', 'tread', 'slab'];
+const SURFACE_ORDER = ['trail', 'forest', 'dirt', 'grass', 'rock', 'gravel', 'mud', 'leaves', 'bark', 'tread', 'slab', 'rootbark'];
 function priority(t: Task): number {
   if (t.kind === 'texture' || t.kind === 'texture-linear') {
     const i = SURFACE_ORDER.findIndex((s) => t.label.startsWith(`${s} `));
