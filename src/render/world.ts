@@ -80,10 +80,10 @@ export class World {
     private track: Track,
     private assets: AssetLibrary,
     private quality: WorldQuality,
-    impostor: Impostor | null,
+    impostors: (Impostor | null)[],
   ) {
     const t0 = performance.now();
-    this.forest = new Forest(assets.trees(), impostor, { distances: quality.treeLod, shadowLods: quality.treeShadowLods });
+    this.forest = new Forest(assets.trees(), impostors, { distances: quality.treeLod, shadowLods: quality.treeShadowLods });
     this.grass = new GrassField(quality.grassDistance);
     this.planTrees();
     this.buildTerrain();
@@ -352,11 +352,26 @@ export class World {
 
   private placeTrees() {
     const t = this.treeXZ;
+    const species = this.assets.trees();
+    const rng = new Rng(this.track.seed ^ 0x5ec1e5);
     for (let i = 0; i < t.length; i += 5) {
       const x = t[i];
       const z = t[i + 1];
+      // Species: the near trees (collision trees along the trail) and the far forest use different mixes.
+      const far = t[i + 4] === 1;
+      let total = 0;
+      for (const sp of species) total += far ? sp.weight.far : sp.weight.near;
+      let pick = rng.next() * total;
+      let si = 0;
+      for (let k = 0; k < species.length; k++) {
+        pick -= far ? species[k].weight.far : species[k].weight.near;
+        if (pick <= 0) {
+          si = k;
+          break;
+        }
+      }
       // Sink the trunk base a little so it never floats on slopes.
-      this.forest.add(x, this.heightAt(x, z) - 0.25, z, t[i + 2], t[i + 3]);
+      this.forest.add(x, this.heightAt(x, z) - 0.25, z, t[i + 2], t[i + 3], si);
     }
     this.forest.build();
   }

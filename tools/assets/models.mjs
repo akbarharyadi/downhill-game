@@ -1,5 +1,5 @@
 // Models: simplify, KTX2 textures, meshopt compression, one .glb per model.
-// Usage: node tools/assets/models.mjs [--raw=<assets-raw>] [--only=rock_07,scots_pine,rider_body,rider_anims]
+// Usage: node tools/assets/models.mjs [--raw=<assets-raw>] [--only=rock_07,rider_body,rider_anims]
 import fs from 'node:fs';
 import path from 'node:path';
 import { NodeIO } from '@gltf-transform/core';
@@ -7,16 +7,16 @@ import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import { compactPrimitive, dedup, meshopt, prune, resample, simplifyPrimitive, weld, weldPrimitive, listTextureSlots } from '@gltf-transform/functions';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
-import { MODELS, PINE, RIDER, RIDER_ANIMS } from './catalog.mjs';
+import { MODELS, RIDER, RIDER_ANIMS } from './catalog.mjs';
 import { OUT, ensureDir, kb, parseArgs, rawDir } from './config.mjs';
 import { encodeRgba } from './ktx.mjs';
 
 await MeshoptEncoder.ready;
 await MeshoptSimplifier.ready;
 
-const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
+export const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
 
-function triCount(prim) {
+export function triCount(prim) {
   const idx = prim.getIndices();
   return (idx ? idx.getCount() : prim.getAttribute('POSITION').getCount()) / 3;
 }
@@ -50,13 +50,13 @@ async function texturesToKtx2(doc, maxSize) {
   if (textures.length) doc.createExtension(KHRTextureBasisu).setRequired(true);
 }
 
-async function finish(doc, file) {
+export async function finish(doc, file) {
   await doc.transform(dedup(), prune({ keepLeaves: true }), meshopt({ encoder: MeshoptEncoder, level: 'medium' }));
   await io.write(file, doc);
   return fs.statSync(file).size;
 }
 
-function sceneTris(doc) {
+export function sceneTris(doc) {
   let n = 0;
   for (const mesh of doc.getRoot().listMeshes()) for (const p of mesh.listPrimitives()) n += triCount(p);
   return n;
@@ -84,7 +84,7 @@ async function buildPolyHaven(raw, m, outDir) {
  * Aggressive simplification for far LODs of foliage made from many small disconnected pieces.
  * 'sloppy' merges vertices on a grid; otherwise the regular simplifier may delete whole small pieces (Prune).
  */
-function simplifyFoliage(doc, prim, ratio, error, sloppy) {
+export function simplifyFoliage(doc, prim, ratio, error, sloppy) {
   weldPrimitive(prim);
   const pos = prim.getAttribute('POSITION').getArray();
   const indices = new Uint32Array(prim.getIndices().getArray());
@@ -94,40 +94,6 @@ function simplifyFoliage(doc, prim, ratio, error, sloppy) {
     : MeshoptSimplifier.simplify(indices, pos, 3, target, error, ['Prune', 'Permissive']);
   prim.setIndices(doc.createAccessor().setType('SCALAR').setArray(out).setBuffer(prim.getIndices().getBuffer()));
   compactPrimitive(prim);
-}
-
-/** One file with three LOD meshes (nodes LOD0, LOD1, LOD2) that share one material. */
-async function buildPine(raw, outDir) {
-  const src = path.join(raw, PINE.src);
-  if (!fs.existsSync(src)) return console.log('model scots_pine: source not found, the game keeps the procedural pines');
-  const doc = await io.read(src);
-  const root = doc.getRoot();
-  const scene = root.listScenes()[0];
-  const srcPrims = root.listMeshes().flatMap((m) => m.listPrimitives());
-  for (const p of srcPrims) p.setAttribute('TANGENT', null);
-  for (const mat of root.listMaterials()) mat.setMetallicFactor(0);
-  const lodNodes = [];
-  PINE.lods.forEach((lod, i) => {
-    const mesh = doc.createMesh(`LOD${i}`);
-    for (const p of srcPrims) {
-      const q = doc.createPrimitive().setMaterial(p.getMaterial()).setMode(p.getMode());
-      for (const sem of p.listSemantics()) q.setAttribute(sem, p.getAttribute(sem).clone());
-      if (p.getIndices()) q.setIndices(p.getIndices().clone());
-      if (lod.ratio < 1) simplifyFoliage(doc, q, lod.ratio, lod.error, !!lod.sloppy);
-      mesh.addPrimitive(q);
-    }
-    const node = doc.createNode(`LOD${i}`).setMesh(mesh);
-    lodNodes.push(node);
-  });
-  // Replace the source hierarchy with the LOD nodes (the source has an identity transform).
-  for (const n of scene.listChildren()) scene.removeChild(n);
-  for (const n of lodNodes) scene.addChild(n);
-  await doc.transform(prune({ keepLeaves: true }));
-  await texturesToKtx2(doc, PINE.textureSize);
-  const file = path.join(outDir, `${PINE.id}.glb`);
-  const size = await finish(doc, file);
-  const tris = lodNodes.map((n) => n.getMesh().listPrimitives().reduce((a, p) => a + triCount(p), 0));
-  console.log(`model ${PINE.id.padEnd(24)} LODs ${tris.join(' / ')} tris  ${kb(size)}`);
 }
 
 /** The rider body: only the body mesh and its skeleton; the game colours the kit per body part. */
@@ -184,7 +150,6 @@ export async function buildModels(args = parseArgs()) {
   const only = args.only ? new Set(String(args.only).split(',')) : null;
   const want = (id) => !only || only.has(id);
   for (const m of MODELS) if (want(m.id)) await buildPolyHaven(raw, m, outDir);
-  if (want(PINE.id)) await buildPine(raw, outDir);
   if (want(RIDER.id)) await buildRider(raw, outDir);
   if (want(RIDER_ANIMS.id)) await buildAnims(raw, outDir);
 }

@@ -33,6 +33,19 @@ export interface RiderRig {
   legs?: Object3D;
   /** Height of the pivot above the ground contact. */
   pivotHeight: number;
+  /** Real bike only: the node that turns with the handlebar (rotate about y), the wheel radius and the contact points of the rider. */
+  steer?: Object3D;
+  wheelRadius?: number;
+  contacts?: BikeContacts;
+}
+
+/** Objects on the bike the rider's hands, feet and hips are placed on (their world positions follow the bike). */
+export interface BikeContacts {
+  gripL: Object3D;
+  gripR: Object3D;
+  pedalL: Object3D;
+  pedalR: Object3D;
+  seat: Object3D;
 }
 
 export interface InstancePart {

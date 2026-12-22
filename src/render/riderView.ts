@@ -23,6 +23,8 @@ export class RiderView {
   /** Skinned rider from the asset files; null when the procedural rider is used. */
   readonly character: CharacterRider | null = null;
   private wheelAngle = 0;
+  private lastYaw = 0;
+  private steer = 0;
   private time = 0;
 
   constructor(assets: AssetLibrary, slot: number) {
@@ -34,7 +36,7 @@ export class RiderView {
     if (ch) {
       // Keep the procedural bike; the character replaces the procedural body.
       this.rig.body.removeFromParent();
-      this.character = new CharacterRider(ch, new Color(a), new Color(b), this.rig.pivot);
+      this.character = new CharacterRider(ch, new Color(a), new Color(b), this.rig.pivot, this.rig.contacts ?? null);
       this.rig.pivot.add(this.character.holder);
     }
   }
@@ -64,8 +66,17 @@ export class RiderView {
     r.root.rotation.set(p.grounded ? p.pitch : p.pitch, -p.yaw, p.roll);
     r.pivot.rotation.set(p.flip, -p.spin, 0);
 
-    this.wheelAngle -= (p.speed / 0.36) * dt;
+    this.wheelAngle -= (p.speed / (r.wheelRadius ?? 0.36)) * dt;
     for (const w of r.wheels) w.rotation.x = this.wheelAngle;
+    // Steering: the handlebar follows the turn rate of the bike (a left turn lowers the yaw).
+    if (r.steer) {
+      let dy = p.yaw - this.lastYaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      this.lastYaw = p.yaw;
+      const target = dt > 0 && p.grounded && p.crash <= 0 ? clamp((-dy / dt) * 0.16, -0.5, 0.5) : 0;
+      this.steer += (target - this.steer) * clamp(dt * 12, 0, 1);
+      r.steer.rotation.y = this.steer;
+    }
 
     // Crouch from pre-load, grab poses, crash tumble.
     const crouch = p.crouch * 0.16;

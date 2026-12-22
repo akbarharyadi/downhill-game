@@ -4,6 +4,8 @@ import {
   MeshStandardNodeMaterial,
   Color,
   DataUtils,
+  DoubleSide,
+  Group,
   EquirectangularReflectionMapping,
   Matrix4,
   Mesh,
@@ -20,10 +22,10 @@ import {
   type Texture,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { mrt, vec2 } from 'three/tsl';
+import { cameraViewMatrix, mix, mrt, normalViewGeometry, vec2, vec3 } from 'three/tsl';
 import type { GLTF, GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
-import { proceduralRider, proceduralRocks, proceduralTrees, type InstancePart, type RiderRig } from './models';
+import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
 import { surfaceMaterial } from '../render/materials';
@@ -55,8 +57,12 @@ export interface SurfaceSet {
 
 /** Tree levels of detail: index 0 is the most detailed. Each level is a list of instanced parts. */
 export interface TreeLods {
+  /** Species name (the file name without extension), or 'procedural'. */
+  id: string;
   lods: InstancePart[][];
   height: number;
+  /** Share of this species among the trees near the trail and in the far forest. */
+  weight: { near: number; far: number };
   real: boolean;
 }
 
@@ -111,7 +117,9 @@ export class AssetLibrary {
   private surfaces = new Map<Surface, SurfaceSet>();
   private proceduralSets = new Map<SurfaceKind, ReturnType<typeof proceduralTextureSet>>();
   private materials = new Map<string, Material>();
-  private treeLods: TreeLods | null = null;
+  private treeSpecies: TreeLods[] | null = null;
+  private bikeTemplate: Object3D | null = null;
+  private frameMaterials = new Map<number, Material>();
   private scatterParts = new Map<ScatterGroup, InstancePart[][]>();
   private character: RiderCharacter | null = null;
   private sky: SkyInfo | null = null;
@@ -160,7 +168,8 @@ export class AssetLibrary {
   /** Build materials and model parts from what loaded. Call once loading has ended. */
   finalize() {
     for (const s of SURFACES) this.surfaces.set(s, this.buildSurface(s));
-    this.treeLods = this.buildTrees();
+    this.treeSpecies = this.buildTrees();
+    this.bikeTemplate = this.buildBikeTemplate();
     for (const g of SCATTER_GROUPS) {
       const parts = this.buildVariants(g);
       if (parts.length) this.scatterParts.set(g, markShared(parts));
@@ -169,7 +178,7 @@ export class AssetLibrary {
     this.sky = this.buildSky();
     const real = SURFACES.filter((s) => this.surfaces.get(s)?.real);
     this.log.push(
-      `assets: ${real.length}/${SURFACES.length} surfaces, trees ${this.treeLods.real ? 'file' : 'procedural'}, ` +
+      `assets: ${real.length}/${SURFACES.length} surfaces, trees ${this.treeSpecies.map((t) => t.id).join('+')}, bike ${this.bikeTemplate ? 'file' : 'procedural'}, ` +
         `scatter ${[...this.scatterParts.keys()].join(',') || 'none'}, rider ${this.character ? 'character' : 'procedural'}, sky ${this.sky.real ? 'HDRI' : 'procedural'}`,
     );
   }
@@ -205,6 +214,7 @@ export class AssetLibrary {
     }
     for (const g of ['tree', ...SCATTER_GROUPS] as const)
       for (const e of m.models?.[g] ?? []) add(e.url, 'gltf', `${g === 'tree' ? 'Tree' : 'Model'} ${e.url.split('/').pop()}`);
+    add(m.models?.bike?.url, 'gltf', 'Bike');
     add(m.models?.rider?.url, 'gltf', 'Rider');
     add(m.models?.rider?.anims, 'gltf', 'Rider animations');
     for (const [name, v] of Object.entries(m.sounds ?? {})) add(this.pickSound(v), 'sound', `Sound ${name}`);
@@ -439,7 +449,7 @@ export class AssetLibrary {
           if ((o as Mesh).isMesh) nodes.push(o);
         });
         for (const n of nodes) out.push(this.bake(n, e, new Box3().setFromObject(n)));
-      } else out.push(this.bake(scene, e));
+      } else out.push(this.bake(scene, e, e.native ? nativeBox(scene) : undefined));
     }
     for (const parts of out)
       for (const p of parts) {
@@ -457,75 +467,63 @@ export class AssetLibrary {
           m.transparent = false;
           m.alphaTest = Math.max(m.alphaTest ?? 0, 0.5);
         }
+        if (group === 'fern' && (m.alphaTest ?? 0) > 0) p.material = foliageMaterial(p.material as MeshStandardMaterial, new Color(0.8, 0.95, 0.7), 0.55);
       }
     return out;
   }
 
-  private buildTrees(): TreeLods {
-    const e = this.manifest.models?.tree?.[0];
-    const g = e ? (this.files.get(e.url) as GLTF | undefined) : undefined;
-    if (e && g && e.lods) {
+  private buildTrees(): TreeLods[] {
+    const out: TreeLods[] = [];
+    for (const e of this.manifest.models?.tree ?? []) {
+      const g = this.files.get(e.url) as GLTF | undefined;
+      if (!g || !e.lods) continue;
+      const id = e.species ?? e.url;
       const scene = g.scene;
       scene.updateMatrixWorld(true);
-      const lod0 = scene.getObjectByName('LOD0');
-      if (lod0) {
-        const ref = new Box3().setFromObject(lod0);
-        const lods: InstancePart[][] = [];
-        for (let i = 0; i < 3; i++) {
-          const n = scene.getObjectByName(`LOD${i}`);
-          if (n) lods.push(markShared([this.bake(n, e, ref)])[0]);
-        }
-        // Forest-grown Scots pines have a long bare trunk: stretch the part below the crown.
-        const stretch = 2.1;
-        const crown = 0.21;
-        let height = e.height ?? 17;
-        for (const parts of lods)
-          for (const p of parts) {
-            const pos = p.geometry.getAttribute('position');
-            for (let i = 0; i < pos.count; i++) {
-              const y = pos.getY(i);
-              const yc = height * crown;
-              pos.setY(i, y < yc ? y * stretch : y + yc * (stretch - 1));
-            }
-            pos.needsUpdate = true;
-            p.geometry.computeBoundingSphere();
-          }
-        height *= 1 + crown * (stretch - 1);
-        // The source needles are glossy and grey-blue; make them matte and greener, and shade the crown as one volume.
-        // Node materials, so the forest can opt out of motion vectors (its instances are re-sorted every frame).
-        const mats = new Map<Material, MeshStandardNodeMaterial>();
-        for (const parts of lods)
-          for (const p of parts) {
-            foliageNormals(p.geometry);
-            const src = p.material as MeshStandardMaterial;
-            let m = mats.get(src);
-            if (!m) {
-              m = new MeshStandardNodeMaterial({
-                map: src.map,
-                aoMap: src.aoMap,
-                color: new Color(0.78, 0.95, 0.62),
-                roughness: 0.92,
-                metalness: 0,
-                side: src.side,
-                alphaTest: src.alphaTest,
-                envMapIntensity: 0.6,
-                vertexColors: true,
-              });
-              m.mrtNode = mrt({ velocity: vec2(0, 0) });
-              mats.set(src, m);
-            }
-            p.material = m;
-          }
-        return { lods, height, real: true };
+      const height = e.height ?? 15;
+      // The files are in metres with the trunk base at the origin: bake without centring or grounding.
+      const ref = new Box3(new Vector3(-1, 0, -1), new Vector3(1, height, 1));
+      const lods: InstancePart[][] = [];
+      for (let i = 0; i < 4; i++) {
+        const n = scene.getObjectByName(`LOD${i}`);
+        if (!n) break;
+        lods.push(this.bake(n, { url: e.url, scale: 1 }, ref));
       }
+      if (!lods.length) continue;
+      const style = TREE_STYLE[id] ?? TREE_STYLE.default;
+      // Node materials, so the forest can opt out of motion vectors (its instances are re-sorted every frame).
+      const mats = new Map<Material, Material>();
+      for (const parts of lods)
+        for (const p of parts) {
+          const src = p.material as MeshStandardMaterial;
+          const leaf = src.alphaTest > 0 || src.transparent;
+          shadeCrown(p.geometry, leaf, height, style.crown);
+          let m = mats.get(src);
+          if (!m) {
+            m = leaf ? foliageMaterial(src, style.leaf, 0) : barkMaterial(src, style.bark);
+            mats.set(src, m);
+          }
+          p.material = m;
+        }
+      out.push({ id, lods: markShared(lods), height, weight: e.weight ?? { near: 1, far: 1 }, real: true });
     }
-    const pine = markShared(proceduralTrees())[1];
-    return { lods: [pine, pine, pine], height: 11, real: false };
+    // The far level of the conifer is the (cheap) pine, scaled to the same height.
+    const conifer = out.find((t) => t.id === 'conifer_sereib');
+    const pine = out.find((t) => t.id === 'pine_wenedi');
+    if (conifer && pine && pine.lods.length > 1 && conifer.lods.length < 3) {
+      const k = conifer.height / pine.height;
+      const far = pine.lods[1].map((p) => ({ geometry: p.geometry.clone().scale(k, k, k), material: p.material }));
+      far.forEach((p) => (p.geometry.userData.shared = true));
+      conifer.lods.push(far);
+    }
+    if (out.length) return out;
+    const pine0 = markShared(proceduralTrees())[1];
+    return [{ id: 'procedural', lods: [pine0, pine0, pine0], height: 11, weight: { near: 1, far: 1 }, real: false }];
   }
 
-  /** Conifer levels of detail (the far impostor is made by the world). */
-  trees(): TreeLods {
-    return this.treeLods ?? (this.treeLods = this.buildTrees());
+  /** The tree species (the far impostors are made by the game). */
+  trees(): TreeLods[] {
+    return this.treeSpecies ?? (this.treeSpecies = this.buildTrees());
   }
 
   /** Rock variants (file models, or procedural ones). */
@@ -556,9 +554,64 @@ export class AssetLibrary {
     return this.character;
   }
 
-  /** Procedural rider rig in team colours (the bike is always procedural). */
+  private buildBikeTemplate(): Object3D | null {
+    const e = this.manifest.models?.bike;
+    const g = e ? (this.files.get(e.url) as GLTF | undefined) : undefined;
+    if (!g?.scene.getObjectByName('WheelF') || !g.scene.getObjectByName('Frame')) return null;
+    g.scene.traverse((o) => {
+      const m = o as Mesh;
+      if (m.isMesh) {
+        m.castShadow = true;
+        m.frustumCulled = false;
+      }
+    });
+    g.scene.updateMatrixWorld(true);
+    const wb = new Box3().setFromObject(g.scene.getObjectByName('WheelR')!);
+    g.scene.userData.wheelRadius = (wb.max.y - wb.min.y) / 2;
+    return g.scene;
+  }
+
+  /** Paint of the frame in a team colour (one material per colour, shared by all bikes with it). */
+  private frameMaterial(base: Material, color: Color): Material {
+    const key = color.getHex();
+    let m = this.frameMaterials.get(key);
+    if (!m) {
+      m = base.clone();
+      (m as MeshStandardMaterial).color.copy(color);
+      m.userData.shared = true;
+      this.frameMaterials.set(key, m);
+    }
+    return m;
+  }
+
+  /**
+   * Rider rig in team colours: the real bike (frame in the team colour) when the file loaded and the character is there,
+   * otherwise the procedural bike and rider.
+   */
   rider(primary: Color, secondary: Color): RiderRig {
-    return proceduralRider(primary, secondary);
+    const tpl = this.bikeTemplate;
+    if (!tpl || !this.character) return proceduralRider(primary, secondary);
+    const PIVOT_Y = 0.85;
+    const root = new Group();
+    const pivot = new Group();
+    pivot.position.y = PIVOT_Y;
+    root.add(pivot);
+    const bike = new Group();
+    const model = tpl.clone(true);
+    model.position.y = -PIVOT_Y;
+    bike.add(model);
+    model.traverse((o) => {
+      const m = o as Mesh;
+      if (m.isMesh && !Array.isArray(m.material) && m.material.name === 'Mat_Body') m.material = this.frameMaterial(m.material, primary);
+    });
+    pivot.add(bike);
+    const body = new Group();
+    pivot.add(body);
+    const get = (n: string) => model.getObjectByName(n)!;
+    const wr = get('WheelR');
+    const wf = get('WheelF');
+    const contacts: BikeContacts = { gripL: get('GripL'), gripR: get('GripR'), pedalL: get('PedalL'), pedalR: get('PedalR'), seat: get('Seat') };
+    return { root, pivot, bike, wheels: [wr, wf], body, pivotHeight: PIVOT_Y, steer: get('Steer'), wheelRadius: tpl.userData.wheelRadius as number, contacts };
   }
 
   /** Sizes and triangle counts of the loaded models, for the debug hook. */
@@ -573,7 +626,7 @@ export class AssetLibrary {
       });
     const t = this.trees();
     return {
-      trees: t.lods.map(sz),
+      trees: Object.fromEntries(t.map((sp) => [sp.id, sp.lods.map(sz)])),
       scatter: Object.fromEntries([...this.scatterParts.entries()].map(([k, v]) => [k, v.map(sz)])),
     };
   }
@@ -586,39 +639,79 @@ export class AssetLibrary {
   }
 }
 
+/** Colours and crown shape per species (the file textures are tinted so the forest reads as one family of greens). */
+const TREE_STYLE: Record<string, { leaf: Color; bark: Color; crown: number }> = {
+  conifer_sereib: { leaf: new Color(0.58, 0.72, 0.5), bark: new Color(0.85, 0.8, 0.75), crown: 0.55 },
+  pine_wenedi: { leaf: new Color(0.8, 0.95, 0.75), bark: new Color(0.9, 0.85, 0.8), crown: 0.5 },
+  birch_evolveduk: { leaf: new Color(0.85, 0.98, 0.7), bark: new Color(1, 1, 1), crown: 0.62 },
+  default: { leaf: new Color(1, 1, 1), bark: new Color(1, 1, 1), crown: 0.55 },
+};
+
+/** Bounding box that keeps a model that is already in metres, with its origin at the base, unchanged by bake(). */
+function nativeBox(root: Object3D): Box3 {
+  const b = new Box3().setFromObject(root);
+  return new Box3(new Vector3(-1, 0, -1), new Vector3(1, Math.max(b.max.y, 0.1), 1));
+}
+
 /**
- * Crown normals point away from the trunk axis (and a little up), so the many small needle
- * polygons shade like one soft volume instead of faceted shards. Trunk vertices keep their normals.
+ * Alpha-tested foliage: cut-out cards with alpha to coverage (smooth edges where MSAA runs), lit on both sides with the
+ * same soft normal (no flip on the back face), and zero motion vectors (the forest instances are re-sorted every frame).
+ * `up` blends the normal towards the sky (0 keeps the crown normals from shadeCrown()).
  */
-function foliageNormals(g: BufferGeometry) {
-  g.computeBoundingBox();
-  const b = g.boundingBox!;
-  const h = b.max.y - b.min.y;
-  const cx = (b.min.x + b.max.x) / 2;
-  const cz = (b.min.z + b.max.z) / 2;
-  const cy = b.min.y + h * 0.58;
+function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number): MeshStandardNodeMaterial {
+  const m = new MeshStandardNodeMaterial({
+    map: src.map,
+    color: tint,
+    roughness: 0.9,
+    metalness: 0,
+    side: DoubleSide,
+    alphaTest: src.alphaTest > 0 ? src.alphaTest : 0.4,
+    envMapIntensity: 0.7,
+    vertexColors: up === 0,
+  });
+  m.alphaToCoverage = true;
+  m.transparent = false;
+  const skyUp = vec3(0, 1, 0).transformDirection(cameraViewMatrix);
+  m.normalNode = up > 0 ? mix(normalViewGeometry, skyUp, up).normalize() : normalViewGeometry;
+  m.mrtNode = mrt({ velocity: vec2(0, 0) });
+  return m;
+}
+
+function barkMaterial(src: MeshStandardMaterial, tint: Color): MeshStandardNodeMaterial {
+  const m = new MeshStandardNodeMaterial({ map: src.map, color: tint, roughness: 0.95, metalness: 0, side: src.side === DoubleSide ? DoubleSide : 0, vertexColors: true });
+  m.mrtNode = mrt({ velocity: vec2(0, 0) });
+  return m;
+}
+
+/**
+ * Soft crown shading for cut-out foliage. Leaf normals point away from the trunk axis (and a little up), so the many small
+ * cards shade like one volume instead of flat shards. A baked occlusion value in the vertex colour darkens cards deep inside
+ * and low in the crown. Bark keeps its normals. `height` is the tree height; `crown` is the height fraction of the crown centre.
+ */
+function shadeCrown(g: BufferGeometry, leaf: boolean, height: number, crown: number) {
   const pos = g.getAttribute('position');
   const nrm = g.getAttribute('normal');
-  if (!nrm) return;
-  const v = new Vector3();
-  // Crown occlusion in vertex colours: needles deep inside and low in the crown get less sky light.
   const col = new Float32Array(pos.count * 3);
-  const rMax = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) * 0.5;
+  const rMax = height * 0.3;
+  const cy = height * crown;
+  const v = new Vector3();
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i) - cx;
+    const x = pos.getX(i);
     const y = pos.getY(i);
-    const z = pos.getZ(i) - cz;
-    const r = Math.hypot(x, z);
-    const trunk = r < h * 0.035 && y < b.min.y + h * 0.75;
-    const outer = Math.min(1, r / (rMax * 0.75));
-    const high = Math.min(1, Math.max(0, (y - b.min.y) / h));
-    const occ = trunk ? 0.8 : 0.42 + 0.4 * outer * outer + 0.25 * high;
-    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = Math.min(1, occ);
-    if (trunk) continue;
-    v.set(x, (y - cy) * 0.7 + h * 0.12, z).normalize();
-    nrm.setXYZ(i, v.x, v.y, v.z);
+    const z = pos.getZ(i);
+    let occ = 0.9;
+    if (leaf) {
+      const outer = Math.min(1, Math.hypot(x, z) / (rMax * 0.8));
+      const high = Math.min(1, Math.max(0, y / height));
+      occ = Math.min(1, 0.5 + 0.38 * outer * outer + 0.22 * high);
+      if (nrm) {
+        v.set(x, (y - cy) * 0.7 + height * 0.14, z).normalize();
+        nrm.setXYZ(i, v.x, v.y, v.z);
+      }
+    }
+    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = occ;
   }
-  nrm.needsUpdate = true;
+  if (nrm) nrm.needsUpdate = true;
   g.setAttribute('color', new BufferAttribute(col, 3));
 }
 

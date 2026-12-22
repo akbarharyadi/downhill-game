@@ -2,8 +2,11 @@ import {
   AnimationMixer,
   BoxGeometry,
   BufferAttribute,
+  BufferGeometry,
+  CapsuleGeometry,
   Color,
   CylinderGeometry,
+  Float32BufferAttribute,
   Group,
   LoopOnce,
   Matrix4,
@@ -12,17 +15,16 @@ import {
   MeshStandardNodeMaterial,
   Quaternion,
   SphereGeometry,
-  TorusGeometry,
   Vector3,
   type AnimationAction,
   type Bone,
-  type BufferGeometry,
   type Object3D,
   type SkinnedMesh,
 } from 'three/webgpu';
 import { attribute, select, uniform } from 'three/tsl';
 import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import type { RiderCharacter } from '../assets/library';
+import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
 
@@ -35,8 +37,10 @@ function regionFor(bone: string, y: number): number {
   if (b.startsWith('head') || b.startsWith('neck')) return 0;
   if (/hand|index|middle|ring|pinky|thumb/.test(b)) return 3;
   if (b.startsWith('foot') || b.startsWith('ball')) return 6;
-  if (b.startsWith('calf')) return y > 0.4 ? 5 : 6;
-  if (b.startsWith('thigh') || b.startsWith('pelvis')) return 4;
+  // Long pants to the shoes; a darker band around the knees (the pads sit on it).
+  if (b.startsWith('calf')) return y < 0.2 ? 6 : y > 0.4 ? 5 : 4;
+  if (b.startsWith('thigh')) return y < 0.66 ? 5 : 4;
+  if (b.startsWith('pelvis')) return 4;
   // Chest band in the accent colour.
   if (b.startsWith('spine') && y > 1.3 && y < 1.39) return 2;
   return 1;
@@ -68,7 +72,7 @@ function addRegions(mesh: SkinnedMesh, toModel: Matrix4) {
   g.setAttribute('region', new BufferAttribute(out, 1));
 }
 
-function kitMaterial(primary: Color, secondary: Color) {
+function kitMaterial(primary: Color, secondary: Color, hideHead: ReturnType<typeof uniform<'float'>>) {
   const m = new MeshStandardNodeMaterial({ roughness: 0.72, metalness: 0 });
   const r = attribute('region', 'float');
   const c = (hex: number | Color) => uniform(hex instanceof Color ? hex.clone() : new Color(hex));
@@ -85,38 +89,112 @@ function kitMaterial(primary: Color, secondary: Color) {
     select(r.lessThan(1.5), jersey, select(r.lessThan(2.5), accent, select(r.lessThan(3.5), gloves, select(r.lessThan(4.5), pants, select(r.lessThan(5.5), pads, shoes))))),
   );
   m.roughnessNode = select(r.lessThan(0.5), uniform(0.55), select(r.lessThan(2.5), uniform(0.82), uniform(0.65)));
+  // First-person view: the head and neck (region 0) are not drawn for the camera inside the helmet (shadows keep them).
+  m.maskNode = hideHead.lessThan(0.5).or(r.greaterThan(0.5));
   return m;
 }
 
-/** Full-face downhill helmet with visor and goggles, in model space of a character facing +z (head centre at origin). */
+/** Full-face downhill helmet with chin bar, peak, goggles and strap, in model space of a character facing +z (head centre at origin). */
 function helmet(primary: Color, secondary: Color): Group {
   const g = new Group();
-  const shellMat = new MeshStandardMaterial({ color: secondary, roughness: 0.35, metalness: 0.1 });
+  const shellMat = new MeshStandardMaterial({ color: secondary, roughness: 0.32, metalness: 0.12 });
   const stripeMat = new MeshStandardMaterial({ color: primary, roughness: 0.4 });
-  const dark = new MeshStandardMaterial({ color: 0x15161a, roughness: 0.5 });
-  const lens = new MeshStandardMaterial({ color: 0xff9a2a, roughness: 0.08, metalness: 0.6, emissive: 0x331200 });
-  const shell = new Mesh(new SphereGeometry(0.155, 20, 14), shellMat);
-  shell.scale.set(1, 1.05, 1.18);
-  shell.position.set(0, 0.02, -0.01);
-  const stripe = new Mesh(new SphereGeometry(0.157, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.35), stripeMat);
-  stripe.scale.set(0.35, 1.05, 1.19);
-  stripe.position.copy(shell.position);
-  // Chin bar wraps the front of the face.
-  const chin = new Mesh(new TorusGeometry(0.115, 0.034, 8, 18, Math.PI), shellMat);
-  chin.rotation.set(Math.PI / 2, 0, 0);
-  chin.position.set(0, -0.08, 0.03);
-  const visor = new Mesh(new BoxGeometry(0.2, 0.02, 0.12), stripeMat);
-  visor.position.set(0, 0.1, 0.17);
-  visor.rotation.x = -0.35;
-  const goggle = new Mesh(new CylinderGeometry(0.155, 0.155, 0.05, 18, 1, true, -1.1, 2.2), dark);
-  goggle.position.set(0, 0.0, 0.0);
-  goggle.scale.set(1.04, 1, 1.22);
-  const glass = new Mesh(new BoxGeometry(0.17, 0.045, 0.02), lens);
-  glass.position.set(0, 0.0, 0.18);
-  for (const m of [shell, stripe, chin, visor, goggle, glass]) {
+  const dark = new MeshStandardMaterial({ color: 0x15161a, roughness: 0.55 });
+  const strapMat = new MeshStandardMaterial({ color: 0x23262c, roughness: 0.85 });
+  const lens = new MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.06, metalness: 0.75, emissive: 0x2a0e00 });
+  const add = (m: Mesh) => {
     m.castShadow = true;
     g.add(m);
+    return m;
+  };
+  const shell = add(new Mesh(new SphereGeometry(0.155, 24, 16), shellMat));
+  shell.scale.set(1, 1.05, 1.18);
+  shell.position.set(0, 0.02, -0.01);
+  const stripe = add(new Mesh(new SphereGeometry(0.158, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.4), stripeMat));
+  stripe.scale.set(0.32, 1.05, 1.19);
+  stripe.position.copy(shell.position);
+  // Chin bar: a capsule across the front of the mouth, joined to the shell by two cheek pads.
+  const chin = add(new Mesh(new CapsuleGeometry(0.04, 0.13, 6, 12), shellMat));
+  chin.rotation.z = Math.PI / 2;
+  chin.position.set(0, -0.105, 0.155);
+  chin.scale.set(1, 1, 1.15);
+  for (const sx of [-1, 1]) {
+    const cheek = add(new Mesh(new SphereGeometry(0.062, 14, 10), shellMat));
+    cheek.scale.set(0.8, 1.1, 1.25);
+    cheek.position.set(0.098 * sx, -0.07, 0.07);
   }
+  const vent = add(new Mesh(new BoxGeometry(0.07, 0.02, 0.02), dark));
+  vent.position.set(0, -0.1, 0.205);
+  // Eye port with goggles: dark frame, orange lens, strap round the shell.
+  const port = add(new Mesh(new BoxGeometry(0.2, 0.085, 0.07), dark));
+  port.position.set(0, 0.012, 0.145);
+  const glass = add(new Mesh(new CylinderGeometry(0.168, 0.168, 0.062, 20, 1, true, -0.95, 1.9), lens));
+  glass.scale.set(0.98, 1, 1.22);
+  glass.position.set(0, 0.012, -0.012);
+  glass.rotation.y = 0;
+  const strap = add(new Mesh(new CylinderGeometry(0.162, 0.162, 0.05, 24, 1, true), strapMat));
+  strap.scale.set(1, 1, 1.2);
+  strap.position.set(0, 0.012, -0.012);
+  // Peak.
+  const peak = add(new Mesh(new CylinderGeometry(0.17, 0.17, 0.012, 16, 1, false, -0.95, 1.9), stripeMat));
+  peak.scale.set(1, 1, 1.15);
+  peak.position.set(0, 0.098, 0.12);
+  peak.rotation.x = -0.32;
+  return g;
+}
+
+/**
+ * A shoe, in model space of a character facing +z, origin at the ankle bone of the Quaternius body (ankle 0.086 above
+ * the ground, ball of the foot 0.143 ahead). Lofted from superellipse sections: sole slab, upper with a high heel
+ * collar and a low toe box.
+ */
+function shoeGeometries(): { upper: BufferGeometry; sole: BufferGeometry } {
+  const loft = (z0: number, z1: number, yb: number, top: (u: number) => number, half: (u: number) => number, power: number) => {
+    const N = 18;
+    const M = 20;
+    const pos: number[] = [];
+    const idx: number[] = [];
+    for (let i = 0; i <= N; i++) {
+      const u = i / N;
+      const z = z0 + (z1 - z0) * u;
+      // End caps close smoothly.
+      const cap = Math.pow(Math.max(0, 1 - Math.pow(Math.abs(u * 2 - 1), 3.2)), 0.5);
+      const w = half(u) * cap;
+      const yt = yb + (top(u) - yb) * (0.15 + 0.85 * cap);
+      const cy = (yt + yb) / 2;
+      const hy = (yt - yb) / 2;
+      for (let j = 0; j < M; j++) {
+        const t = (j / M) * Math.PI * 2;
+        const c = Math.cos(t);
+        const sn = Math.sin(t);
+        pos.push(w * Math.sign(c) * Math.pow(Math.abs(c), 2 / power), cy + hy * Math.sign(sn) * Math.pow(Math.abs(sn), 2 / power), z);
+      }
+    }
+    for (let i = 0; i < N; i++)
+      for (let j = 0; j < M; j++) {
+        const a = i * M + j;
+        const b = i * M + ((j + 1) % M);
+        idx.push(a, a + M, b, b, a + M, b + M);
+      }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  };
+  const smooth = (a: number, b: number, x: number) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  // u: 0 heel .. 1 toe, over z from -0.085 to 0.255.
+  const upper = loft(-0.085, 0.255, -0.1, (u) => 0.058 - 0.1 * smooth(0.18, 0.62, u) - 0.012 * smooth(0.62, 1, u), (u) => 0.043 + 0.026 * smooth(0, 0.5, u), 2.6);
+  const sole = loft(-0.09, 0.262, -0.118, () => -0.086, (u) => 0.05 + 0.024 * smooth(0, 0.5, u), 5);
+  return { upper, sole };
+}
+
+function kneePad(): BufferGeometry {
+  const g = new SphereGeometry(0.075, 14, 10);
+  g.scale(1, 1.55, 0.72);
   return g;
 }
 
@@ -139,6 +217,8 @@ const BONES = [
   'thigh_r',
   'calf_r',
   'foot_r',
+  'ball_l',
+  'ball_r',
 ] as const;
 type BoneName = (typeof BONES)[number];
 
@@ -196,11 +276,14 @@ function solveTwoBone(a: Bone, b: Bone, c: Bone, target: Vector3, pole: Vector3)
   rotateBoneToward(b, _c.clone().sub(_b), _t.clone().sub(_b));
 }
 
-// Bike contact points in the rider pivot space (see proceduralRider: pivot is 0.85 m above the ground, forward is -z).
+// Bike contact points in the rider pivot space for the procedural bike (pivot is 0.85 m above the ground, forward is -z).
+// The real bike gives its own points (BikeContacts).
 const GRIP = new Vector3(0.31, 0.24, -0.36);
 const PEDAL = new Vector3(0.17, -0.44, 0.06);
 const SEAT = new Vector3(0, 0.1, 0.3);
 const ATTACK = new Vector3(0, 0.25, 0.36);
+/** Layer of the local rider's helmet: the helmet camera does not draw it. */
+export const HELMET_LAYER = 2;
 
 /**
  * A skinned character riding the procedural bike. Animation clips (when present) give the base pose
@@ -221,12 +304,22 @@ export class CharacterRider {
   private celebrating = false;
   private time = 0;
   private saved = new Map<Bone, Quaternion>();
+  private hideHead = uniform(0, 'float');
+  private helmetObj: Group | null = null;
+  /** Ankle to ball of the foot in pivot space (a flat foot, toe slightly up), and where the ankle sits above the pedal top. */
+  private footVec = new Vector3(0, -0.07, -0.14);
+  private ankleOff = new Vector3(0, 0.12, 0.14);
+  private contactInit = false;
+  private pedalLocal = [new Vector3(), new Vector3()];
+  private seatLocal = SEAT.clone();
+  private attackLocal = ATTACK.clone();
 
   constructor(
     ch: RiderCharacter,
     primary: Color,
     secondary: Color,
     private pivot: Object3D,
+    private contacts: BikeContacts | null = null,
   ) {
     // Regions are computed once on the shared template geometry (in metres, from the bind pose).
     ch.template.updateMatrixWorld(true);
@@ -239,7 +332,7 @@ export class CharacterRider {
     // The character faces +z; the bike faces -z.
     this.model.rotation.y = Math.PI;
     this.holder.add(this.model);
-    const mat = kitMaterial(primary, secondary);
+    const mat = kitMaterial(primary, secondary, this.hideHead);
     this.model.traverse((o) => {
       const sm = o as SkinnedMesh;
       if (sm.isSkinnedMesh) {
@@ -264,7 +357,9 @@ export class CharacterRider {
       const local = _m.copy(head.matrixWorld).invert().multiply(world);
       local.decompose(h.position, h.quaternion, h.scale);
       head.add(h);
+      this.helmetObj = h;
     }
+    this.addShoesAndPads(ch, primary, secondary);
     this.mixer = new AnimationMixer(this.model);
     for (const clip of ch.clips) {
       const a = this.mixer.clipAction(clip);
@@ -285,6 +380,76 @@ export class CharacterRider {
     }
   }
 
+  /** Shoes on the foot bones and knee pads on the calf bones, placed from the bind pose (model space, like the helmet). */
+  private addShoesAndPads(ch: RiderCharacter, primary: Color, secondary: Color) {
+    this.model.updateMatrixWorld(true);
+    const q = this.model.getWorldQuaternion(new Quaternion());
+    const sc = ch.scale;
+    const { upper, sole } = shoeGeometries();
+    const upperMat = new MeshStandardMaterial({ color: 0x1d1f24, roughness: 0.7 });
+    const soleMat = new MeshStandardMaterial({ color: 0xe9e9e4, roughness: 0.8 });
+    const accentMat = new MeshStandardMaterial({ color: primary, roughness: 0.6 });
+    const padMat = new MeshStandardMaterial({ color: 0x2b2e35, roughness: 0.7 });
+    const padCap = new MeshStandardMaterial({ color: secondary, roughness: 0.5 });
+    const pad = kneePad();
+    const place = (bone: Bone, obj: Object3D, off: Vector3) => {
+      const bp = bone.getWorldPosition(new Vector3());
+      const world = new Matrix4().compose(bp.add(off.clone().applyQuaternion(q).multiplyScalar(sc)), q, new Vector3(sc, sc, sc));
+      new Matrix4().copy(bone.matrixWorld).invert().multiply(world).decompose(obj.position, obj.quaternion, obj.scale);
+      bone.add(obj);
+    };
+    for (const sfx of ['l', 'r']) {
+      const foot = this.bones[`foot_${sfx}` as BoneName];
+      const calf = this.bones[`calf_${sfx}` as BoneName];
+      if (foot) {
+        const shoe = new Group();
+        for (const [geo, mat] of [
+          [upper, upperMat],
+          [sole, soleMat],
+        ] as const) {
+          const m = new Mesh(geo, mat);
+          m.castShadow = true;
+          m.frustumCulled = false;
+          shoe.add(m);
+        }
+        // A coloured toe strap across the instep.
+        const strap = new Mesh(new BoxGeometry(0.1, 0.012, 0.045), accentMat);
+        strap.position.set(0, -0.02, 0.1);
+        strap.rotation.x = 0.2;
+        shoe.add(strap);
+        place(foot, shoe, new Vector3(0, 0, 0));
+      }
+      if (calf) {
+        const kp = new Group();
+        const m = new Mesh(pad, padMat);
+        m.castShadow = true;
+        kp.add(m);
+        const cap = new Mesh(new SphereGeometry(0.05, 10, 8), padCap);
+        cap.scale.set(1, 1.1, 0.45);
+        cap.position.set(0, 0.02, 0.045);
+        kp.add(cap);
+        // Knee centre is about 0.05 in front of the calf bone origin and a little below it.
+        const sx = sfx === 'l' ? 1 : -1;
+        place(calf, kp, new Vector3(0.0 * sx, 0.02, 0.055));
+      }
+    }
+  }
+
+  /** First-person view: the local rider's head, neck and helmet are not drawn for the helmet camera. */
+  setFirstPerson(on: boolean) {
+    this.hideHead.value = on ? 1 : 0;
+    this.helmetObj?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
+  }
+
+  /** World position and orientation of the head, for the helmet camera. */
+  headPose(pos: Vector3, quat: Quaternion): boolean {
+    const h = this.bones.Head;
+    if (!h) return false;
+    h.getWorldPosition(pos);
+    h.getWorldQuaternion(quat);
+    return true;
+  }
+
   /** A hard landing makes the upper body jolt. */
   impact(amount: number) {
     const a = this.actions.get('Hit_Chest');
@@ -297,6 +462,30 @@ export class CharacterRider {
 
   setCelebrate(on: boolean) {
     this.celebrating = on;
+  }
+
+  /** Pivot-space seat, attack-position and pedal points from the real bike (it is rigid in the pivot, so once is enough). */
+  private initContacts() {
+    const C = this.contacts!;
+    this.contactInit = true;
+    this.pivot.updateMatrixWorld(true);
+    const loc = (o: Object3D) => this.pivot.worldToLocal(o.getWorldPosition(new Vector3()));
+    this.pedalLocal[0].copy(loc(C.pedalL));
+    this.pedalLocal[1].copy(loc(C.pedalR));
+    const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
+    this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
+    // Standing on level cranks: hips about 0.72 m over the bottom bracket and 0.08 m behind it.
+    this.attackLocal.set(0, bb.y + 0.72, bb.z + 0.08);
+    // Foot: ankle to ball (from the bind pose), toe up a little. The ball sits 0.045 m above the pedal top (sole and foot).
+    const f = this.bones.foot_l;
+    const b = this.bones.ball_l;
+    if (f && b) {
+      this.model.updateMatrixWorld(true);
+      this.footVec.copy(b.getWorldPosition(new Vector3())).sub(f.getWorldPosition(new Vector3()));
+      this.footVec.applyQuaternion(this.pivot.getWorldQuaternion(new Quaternion()).invert());
+    }
+    this.footVec.applyAxisAngle(new Vector3(1, 0, 0), 0.1);
+    this.ankleOff.set(0, 0.045, 0).sub(this.footVec);
   }
 
   private pivotPoint(v: Vector3, out: Vector3) {
@@ -350,6 +539,7 @@ export class CharacterRider {
 
     this.mixer.update(dt);
     this.pivot.updateMatrixWorld(true);
+    if (this.contacts && !this.contactInit) this.initContacts();
     if (this.ik < 0.01 || !this.bones.pelvis) return;
 
     const B = this.bones;
@@ -358,7 +548,7 @@ export class CharacterRider {
 
     // ---- pelvis over the bike: seated when idle, standing attack position when riding
     const crouch = p.crouch;
-    const pel = _t.copy(SEAT).lerp(ATTACK, 1 - this.idle);
+    const pel = _t.copy(this.seatLocal).lerp(this.attackLocal, 1 - this.idle);
     pel.y -= crouch * 0.16;
     pel.z += crouch * 0.05;
     const g = p.grab;
@@ -369,7 +559,7 @@ export class CharacterRider {
 
     // ---- spine lean and head up
     const side = new Vector3(1, 0, 0).transformDirection(this.pivot.matrixWorld);
-    const lean = (0.85 + crouch * 0.25) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
+    const lean = (1.0 + crouch * 0.25) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
     for (const n of ['spine_01', 'spine_02', 'spine_03'] as const) if (B[n]) rotateBoneWorld(B[n], side, -lean / 3);
     if (B.neck_01) rotateBoneWorld(B.neck_01, side, lean * 0.45);
     if (B.Head) rotateBoneWorld(B.Head, side, lean * 0.3);
@@ -381,12 +571,25 @@ export class CharacterRider {
       const calf = B[`calf_${sfx}`];
       const foot = B[`foot_${sfx}`];
       if (!thigh || !calf || !foot) continue;
-      const ped = new Vector3(PEDAL.x * s, PEDAL.y, PEDAL.z + (s < 0 ? -0.14 : 0.14));
+      const ped = this.contacts
+        ? this.pedalLocal[s < 0 ? 0 : 1].clone().add(this.ankleOff)
+        : new Vector3(PEDAL.x * s, PEDAL.y, PEDAL.z + (s < 0 ? -0.14 : 0.14));
       if (g > 0.01 && p.grabKind === 1) ped.lerp(new Vector3(0.18 * s, 0.25, 0.95), g);
       if (g > 0.01 && p.grabKind === 2) ped.lerp(new Vector3(0.24 * s, 0.05, -0.25), g);
       const tgt = this.pivotPoint(ped, new Vector3());
       const pole = this.pivotPoint(new Vector3(0.35 * s, 0.1, -0.7), new Vector3());
       solveTwoBone(thigh, calf, foot, tgt, pole);
+      // Flat foot on the pedal: the foot bone turns so that ankle to ball matches the bike's forward direction.
+      const ball = B[`ball_${sfx}`];
+      if (ball && this.contacts) {
+        const keep = 1 - Math.min(1, g * 1.4);
+        foot.getWorldPosition(_a);
+        ball.getWorldPosition(_b);
+        _c.copy(this.footVec).transformDirection(this.pivot.matrixWorld);
+        _d.subVectors(_b, _a);
+        const want = _c.multiplyScalar(_d.length()).lerp(_d, 1 - keep);
+        rotateBoneToward(foot, _d.clone(), want);
+      }
     }
 
     // ---- arms to the grips (or to the seat, or a fist pump at the finish)
@@ -396,7 +599,7 @@ export class CharacterRider {
       const low = B[`lowerarm_${sfx}`];
       const hand = B[`hand_${sfx}`];
       if (!up || !low || !hand) continue;
-      const grip = new Vector3(GRIP.x * s, GRIP.y, GRIP.z);
+      const grip = this.contacts ? this.pivot.worldToLocal((s < 0 ? this.contacts.gripL : this.contacts.gripR).getWorldPosition(new Vector3())) : new Vector3(GRIP.x * s, GRIP.y, GRIP.z);
       if (g > 0.01 && p.grabKind === 0 && s > 0) grip.lerp(new Vector3(0.12, 0.05, 0.42), g);
       if (g > 0.01 && p.grabKind === 1) grip.y += 0.04 * g;
       if (this.celebrate > 0.01 && s > 0) grip.lerp(new Vector3(0.28, 1.05 + 0.08 * Math.sin(this.time * 9), -0.05), this.celebrate);

@@ -27,6 +27,11 @@ export interface ModelEntry {
   lods?: boolean;
   /** Rider only: a .glb with animation clips for the same skeleton. */
   anims?: string;
+  /** Trees: the species name, and its share of the trees near the trail and in the far forest. */
+  species?: string;
+  weight?: { near: number; far: number };
+  /** The model is already in metres with its origin at the base: no centring or grounding. */
+  native?: boolean;
 }
 
 /** Surface texture sets the game uses. */
@@ -45,6 +50,8 @@ export interface AssetManifest {
   models?: Partial<Record<ScatterGroup | 'tree', ModelEntry[]>> & {
     /** A skinned humanoid (Quaternius/UE5-style bone names) that rides the procedural bike. */
     rider?: ModelEntry | null;
+    /** The downhill bike (nodes Frame, Cranks, WheelR, ForkPivot > Steer, anchors). */
+    bike?: ModelEntry | null;
   };
   /** Sound files by name. A list gives alternative formats; the first one the browser can play is used. */
   sounds?: Record<string, string | string[] | null>;

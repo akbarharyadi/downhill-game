@@ -69,7 +69,7 @@ function randomSeedText(): string {
 export class Game {
   private track!: Track;
   private world: World | null = null;
-  private impostor: Impostor | null | undefined = undefined;
+  private impostors: (Impostor | null)[] | undefined = undefined;
   /** Debug and screenshot hook: a fixed camera in track coordinates (s, d, height) looking at another point. */
   private debugCam: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null = null;
   /** Debug and screenshot hook: camera beside the local rider (metres to the right, up, ahead). */
@@ -265,15 +265,17 @@ export class Game {
     const t0 = performance.now();
     this.world?.dispose();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
-    if (this.impostor === undefined) {
-      try {
-        this.impostor = bakeImpostor(this.r.renderer, this.assets.trees());
-      } catch (err) {
-        console.warn('[downhill] tree impostor failed, far trees use the low mesh', err);
-        this.impostor = null;
-      }
+    if (this.impostors === undefined) {
+      this.impostors = this.assets.trees().map((sp) => {
+        try {
+          return bakeImpostor(this.r.renderer, sp);
+        } catch (err) {
+          console.warn(`[downhill] tree impostor for ${sp.id} failed, far trees use the low mesh`, err);
+          return null;
+        }
+      });
     }
-    this.world = new World(this.track, this.assets, this.r.quality.world, this.impostor);
+    this.world = new World(this.track, this.assets, this.r.quality.world, this.impostors);
     this.r.scene.add(this.world.group);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);

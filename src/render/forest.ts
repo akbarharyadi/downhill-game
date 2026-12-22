@@ -112,6 +112,7 @@ interface TreeInstance {
   /** Matrix elements (16 floats). */
   m: Float32Array;
   h: number;
+  species: number;
 }
 
 /** Distances (metres) where a tree switches to the next level of detail. The last level is the impostor. */
@@ -120,15 +121,23 @@ export interface ForestLodSettings {
   shadowLods: number;
 }
 
+/** Instanced meshes of one species. */
+interface SpeciesMeshes {
+  lods: TreeLods;
+  impostor: Impostor | null;
+  lodMeshes: InstancedMesh[][];
+  impostorMesh: InstancedMesh | null;
+}
+
 /**
- * All trees of a world, drawn with instancing in four levels of detail (three meshes and the impostor).
- * The near levels are culled and sorted into buffers every frame; the impostor buffer is refreshed less often.
+ * All trees of a world, drawn with instancing in levels of detail (the meshes of each species and the impostor).
+ * Each species has its own instanced meshes. The near levels are culled and sorted into buffers every frame;
+ * the impostor buffers are refreshed less often.
  */
 export class Forest {
   readonly group = new Group();
   private trees: TreeInstance[] = [];
-  private lodMeshes: InstancedMesh[][] = [];
-  private impostorMesh: InstancedMesh | null = null;
+  private species: SpeciesMeshes[];
   private frame = 0;
   private lastImpostorPos = new Vector3(1e9, 0, 0);
   private frustum = new Frustum();
@@ -136,14 +145,18 @@ export class Forest {
   private sphere = new Sphere();
 
   constructor(
-    private lods: TreeLods,
-    private impostor: Impostor | null,
+    species: TreeLods[],
+    impostors: (Impostor | null)[],
     private settings: ForestLodSettings,
-  ) {}
+  ) {
+    this.species = species.map((lods, i) => ({ lods, impostor: impostors[i] ?? null, lodMeshes: [], impostorMesh: null }));
+  }
 
-  add(x: number, y: number, z: number, scale: number, rot: number) {
+  /** Add a tree of species number `species` (an index into the list given to the constructor). */
+  add(x: number, y: number, z: number, scale: number, rot: number, species = 0) {
+    const sp = Math.min(species, this.species.length - 1);
     const m = new Matrix4().compose(new Vector3(x, y, z), new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rot), new Vector3(scale, scale, scale));
-    this.trees.push({ x, y, z, m: new Float32Array(m.elements), h: this.lods.height * scale });
+    this.trees.push({ x, y, z, m: new Float32Array(m.elements), h: this.species[sp].lods.height * scale, species: sp });
   }
 
   get count() {
@@ -152,28 +165,32 @@ export class Forest {
 
   /** Create the instanced meshes once all trees are added. */
   build() {
-    const n = this.trees.length;
-    this.lods.lods.forEach((parts: InstancePart[], level) => {
-      const meshes = parts.map((p) => {
-        const im = new InstancedMesh(p.geometry, p.material, Math.max(1, n));
+    const per = this.species.map(() => 0);
+    for (const t of this.trees) per[t.species]++;
+    this.species.forEach((sp, si) => {
+      const n = Math.max(1, per[si]);
+      sp.lods.lods.forEach((parts: InstancePart[], level) => {
+        const meshes = parts.map((p) => {
+          const im = new InstancedMesh(p.geometry, p.material, n);
+          im.instanceMatrix.setUsage(DynamicDrawUsage);
+          im.count = 0;
+          im.frustumCulled = false;
+          im.castShadow = level < this.settings.shadowLods;
+          im.receiveShadow = true;
+          this.group.add(im);
+          return im;
+        });
+        sp.lodMeshes.push(meshes);
+      });
+      if (sp.impostor) {
+        const im = new InstancedMesh(sp.impostor.geometry, sp.impostor.material, n);
         im.instanceMatrix.setUsage(DynamicDrawUsage);
         im.count = 0;
         im.frustumCulled = false;
-        im.castShadow = level < this.settings.shadowLods;
-        im.receiveShadow = true;
         this.group.add(im);
-        return im;
-      });
-      this.lodMeshes.push(meshes);
+        sp.impostorMesh = im;
+      }
     });
-    if (this.impostor) {
-      const im = new InstancedMesh(this.impostor.geometry, this.impostor.material, Math.max(1, n));
-      im.instanceMatrix.setUsage(DynamicDrawUsage);
-      im.count = 0;
-      im.frustumCulled = false;
-      this.group.add(im);
-      this.impostorMesh = im;
-    }
   }
 
   /** Re-sort trees into levels for this camera. */
@@ -184,21 +201,24 @@ export class Forest {
     const [d0, d1, d2] = this.settings.distances;
     const lim = [d0 * d0, d1 * d1, d2 * d2];
     const limImp = Math.max(0, d2 - 25) ** 2;
-    const counts = this.lodMeshes.map(() => 0);
-    const arrays = this.lodMeshes.map((ms) => ms.map((im) => im.instanceMatrix.array as Float32Array));
-    const levels = this.lodMeshes.length;
-    const refreshImpostors = this.impostorMesh && (this.frame++ % 12 === 0 || cam.distanceToSquared(this.lastImpostorPos) > 400);
-    let ic = 0;
-    const iarr = this.impostorMesh?.instanceMatrix.array as Float32Array | undefined;
+    const sps = this.species;
+    const counts = sps.map((sp) => sp.lodMeshes.map(() => 0));
+    const arrays = sps.map((sp) => sp.lodMeshes.map((ms) => ms.map((im) => im.instanceMatrix.array as Float32Array)));
+    const refreshImpostors = this.frame++ % 12 === 0 || cam.distanceToSquared(this.lastImpostorPos) > 400;
+    const ic = sps.map(() => 0);
+    const iarr = sps.map((sp) => sp.impostorMesh?.instanceMatrix.array as Float32Array | undefined);
     for (const t of this.trees) {
       const dx = t.x - cam.x;
       const dz = t.z - cam.z;
       const dy = t.y + t.h * 0.5 - cam.y;
       const dd = dx * dx + dy * dy + dz * dz;
+      const si = t.species;
+      const levels = sps[si].lodMeshes.length;
       // The impostor band starts a little inside the last mesh level, so no tree goes missing between refreshes.
-      if (refreshImpostors && iarr && dd >= limImp) {
-        iarr.set(t.m, ic * 16);
-        ic++;
+      const ia = iarr[si];
+      if (refreshImpostors && ia && dd >= limImp) {
+        ia.set(t.m, ic[si] * 16);
+        ic[si]++;
       }
       if (dd >= lim[2] || !levels) continue;
       // Generous radius so shadows of trees just outside the view still fall into it.
@@ -206,34 +226,38 @@ export class Forest {
       this.sphere.radius = t.h * 0.6 + 25;
       if (!this.frustum.intersectsSphere(this.sphere)) continue;
       const level = Math.min(levels - 1, dd < lim[0] ? 0 : dd < lim[1] ? 1 : 2);
-      const c = counts[level]++;
-      for (const arr of arrays[level]) arr.set(t.m, c * 16);
+      const c = counts[si][level]++;
+      for (const arr of arrays[si][level]) arr.set(t.m, c * 16);
     }
-    this.lodMeshes.forEach((ms, level) => {
-      for (const im of ms) {
-        im.count = counts[level];
-        im.instanceMatrix.clearUpdateRanges();
-        im.instanceMatrix.addUpdateRange(0, counts[level] * 16);
-        im.instanceMatrix.needsUpdate = true;
+    sps.forEach((sp, si) => {
+      sp.lodMeshes.forEach((ms, level) => {
+        for (const im of ms) {
+          im.count = counts[si][level];
+          im.instanceMatrix.clearUpdateRanges();
+          im.instanceMatrix.addUpdateRange(0, counts[si][level] * 16);
+          im.instanceMatrix.needsUpdate = true;
+        }
+      });
+      if (refreshImpostors && sp.impostorMesh) {
+        sp.impostorMesh.count = ic[si];
+        sp.impostorMesh.instanceMatrix.clearUpdateRanges();
+        sp.impostorMesh.instanceMatrix.addUpdateRange(0, ic[si] * 16);
+        sp.impostorMesh.instanceMatrix.needsUpdate = true;
       }
     });
-    if (refreshImpostors && this.impostorMesh) {
-      this.impostorMesh.count = ic;
-      this.impostorMesh.instanceMatrix.clearUpdateRanges();
-      this.impostorMesh.instanceMatrix.addUpdateRange(0, ic * 16);
-      this.impostorMesh.instanceMatrix.needsUpdate = true;
-      this.lastImpostorPos.copy(cam);
-    }
+    if (refreshImpostors) this.lastImpostorPos.copy(cam);
   }
 
   setShadowLods(n: number) {
     this.settings.shadowLods = n;
-    this.lodMeshes.forEach((ms, level) => ms.forEach((im) => (im.castShadow = level < n)));
+    for (const sp of this.species) sp.lodMeshes.forEach((ms, level) => ms.forEach((im) => (im.castShadow = level < n)));
   }
 
   dispose() {
-    for (const ms of this.lodMeshes) for (const im of ms) im.dispose();
-    this.impostorMesh?.dispose();
+    for (const sp of this.species) {
+      for (const ms of sp.lodMeshes) for (const im of ms) im.dispose();
+      sp.impostorMesh?.dispose();
+    }
     this.group.removeFromParent();
   }
 }

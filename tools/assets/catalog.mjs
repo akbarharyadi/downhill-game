@@ -1,5 +1,5 @@
 // What the pipeline converts, from which raw file, and how the game uses it.
-// Every source here is CC0 (see assets-raw/MANIFEST.md and public/assets/CREDITS.md).
+// Most sources are CC0 (see assets-raw/MANIFEST.md); the CCBY_* entries below are CC BY 4.0 and need the credits in public/assets/CREDITS.md.
 
 /**
  * Terrain and surface texture sets. Each becomes two KTX2 files:
@@ -34,18 +34,6 @@ export const MODELS = [
   { id: 'dry_branches_medium_01', src: { phModel: 'dry_branches_medium_01' }, target: 1800, group: 'branch', split: true, scale: 1.4 },
   { id: 'fern_02', src: { phModel: 'fern_02' }, target: 1600, group: 'fern', split: true, scale: 1.1 },
 ];
-
-/**
- * The Scots pine from assets-raw/manual (optional). Three LODs from one source:
- * LOD0 is the source mesh, LOD1 and LOD2 are simplified. The game makes the far impostor.
- */
-export const PINE = {
-  id: 'scots_pine',
-  src: 'manual/scots-pine/source/scots-pine-realistic-raw.glb',
-  height: 13,
-  lods: [{ ratio: 1 }, { ratio: 0.3, error: 0.05 }, { ratio: 0.07, error: 0.2, sloppy: true }],
-  textureSize: 1024,
-};
 
 /** The Quaternius base character from assets-raw/manual (optional). Only the body mesh and its skeleton are kept. */
 export const RIDER = {
@@ -82,3 +70,48 @@ export const RIDER_ANIMS = {
   // Sitting_Idle_Loop: wait at the start gate. Death01: crash. Sitting_Exit: get up. Hit_Chest: hard landing.
   keep: ['Driving_Loop', 'Sitting_Idle_Loop', 'Death01', 'Sitting_Exit', 'Hit_Chest'],
 };
+
+/**
+ * CC BY 4.0 trees from Sketchfab (assets-raw/manual/<dir>/scene.gltf). Each becomes one .glb with the nodes LOD0, LOD1, ...
+ * `height` is the tree height in metres after conversion; `squeeze` narrows the crown (x and z scale).
+ * `bark` and `leaf` are triangle ratios per LOD; `sloppy` merges the leaf cards on a grid (far LODs).
+ * Foliage textures keep their alpha; `foliageSize` and `barkSize` are the texture sizes.
+ */
+export const CCBY_TREES = [
+  {
+    id: 'conifer_sereib',
+    dir: 'manual/conifer-sereib',
+    height: 15,
+    squeeze: 0.92,
+    foliageSize: 1024,
+    barkSize: 1024,
+    lods: [{ bark: 1, leaf: 1 }, { bark: 0.14, leaf: 1, error: 0.12 }],
+  },
+  {
+    id: 'pine_wenedi',
+    dir: 'manual/pine-wenedi',
+    height: 18,
+    squeeze: 0.7,
+    foliageSize: 2048,
+    barkSize: 512,
+    lods: [{ bark: 1, leaf: 1 }, { bark: 0.5, leaf: 0.55, error: 0.08 }, { bark: 0.3, leaf: 0.2, error: 0.3, sloppy: true }],
+  },
+  {
+    id: 'birch_evolveduk',
+    dir: 'manual/birch-evolveduk',
+    height: 11,
+    squeeze: 1,
+    foliageSize: 1024,
+    barkSize: 512,
+    lods: [{ bark: 1, leaf: 1 }, { bark: 0.25, leaf: 0.55, error: 0.08 }, { bark: 0.07, leaf: 0.22, error: 0.3, sloppy: true }],
+  },
+];
+
+/** CC BY 4.0 fern (ground cover). Three leaf-card meshes in one model; `size` is the longest horizontal side in metres. */
+export const CCBY_FERN = { id: 'fern_polypody', dir: 'manual/fern-plantcatalog', size: 1.0, textureSize: 1024 };
+
+/**
+ * CC BY 4.0 downhill bike. The pipeline splits it into Frame, Cranks, WheelR, Steer (fork, bars, front wheel) and anchor nodes
+ * (GripL/R, PedalL/R, Seat). `scale` makes it a real size: wheelbase 1.25 m, 27.5 inch wheels.
+ */
+export const CCBY_BIKE = { id: 'bike_enduro_dh', dir: 'manual/bike-enduro-dh', scale: 1.44 };

@@ -46,9 +46,34 @@
   "models": {
     "tree": [
       {
-        "url": "models/scots_pine.glb",
-        "height": 13,
-        "lods": true
+        "url": "models/conifer_sereib.glb",
+        "height": 15,
+        "lods": true,
+        "species": "conifer_sereib",
+        "weight": {
+          "near": 0.62,
+          "far": 0.25
+        }
+      },
+      {
+        "url": "models/pine_wenedi.glb",
+        "height": 18,
+        "lods": true,
+        "species": "pine_wenedi",
+        "weight": {
+          "near": 0.16,
+          "far": 0.55
+        }
+      },
+      {
+        "url": "models/birch_evolveduk.glb",
+        "height": 11,
+        "lods": true,
+        "species": "birch_evolveduk",
+        "weight": {
+          "near": 0.22,
+          "far": 0.2
+        }
       }
     ],
     "rock": [
@@ -70,6 +95,9 @@
       "url": "models/rider_body.glb",
       "height": 1.78,
       "anims": "models/rider_anims.glb"
+    },
+    "bike": {
+      "url": "models/bike_enduro_dh.glb"
     },
     "stump": [
       {
@@ -102,6 +130,11 @@
       }
     ],
     "fern": [
+      {
+        "url": "models/fern_polypody.glb",
+        "scale": 1,
+        "native": true
+      },
       {
         "url": "models/fern_02.glb",
         "size": 1.1,

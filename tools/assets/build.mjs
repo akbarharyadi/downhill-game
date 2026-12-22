@@ -6,7 +6,7 @@
 // The raw folder defaults to ../assets-raw next to the repo, or the ASSETS_RAW environment variable.
 import fs from 'node:fs';
 import path from 'node:path';
-import { HDRI, MODELS, PINE, RIDER, RIDER_ANIMS, SOUNDS, TEXTURES } from './catalog.mjs';
+import { CCBY_BIKE, CCBY_FERN, CCBY_TREES, HDRI, MODELS, RIDER, RIDER_ANIMS, SOUNDS, TEXTURES } from './catalog.mjs';
 import { OUT, kb, parseArgs } from './config.mjs';
 
 const MAX_FILE = 50 * 1024 * 1024;
@@ -28,13 +28,17 @@ export function writeManifest(args = parseArgs()) {
     const nra = `textures/${t.id}_nra.ktx2`;
     if (exists(albedo) && exists(nra)) textures[t.id] = { albedo, nra, scale: t.scale };
   }
-  const models = { tree: [], rock: [], rider: null };
+  const models = { tree: [], rock: [], rider: null, bike: null };
   for (const m of MODELS) {
     const url = `models/${m.id}.glb`;
     if (!exists(url)) continue;
     (models[m.group] ??= []).push({ url, size: GROUP_SIZE[m.group], ...(m.split ? { split: true } : {}) });
   }
-  if (exists(`models/${PINE.id}.glb`)) models.tree.push({ url: `models/${PINE.id}.glb`, height: PINE.height, lods: true });
+  // Trees: each file has the nodes LOD0, LOD1, ... in metres, trunk base at the origin. `weight` is the share of the species near the trail and in the far forest.
+  const TREE_WEIGHT = { conifer_sereib: [0.62, 0.25], pine_wenedi: [0.16, 0.55], birch_evolveduk: [0.22, 0.2] };
+  for (const t of CCBY_TREES) if (exists(`models/${t.id}.glb`)) models.tree.push({ url: `models/${t.id}.glb`, height: t.height, lods: true, species: t.id, weight: { near: TREE_WEIGHT[t.id][0], far: TREE_WEIGHT[t.id][1] } });
+  if (exists(`models/${CCBY_FERN.id}.glb`)) (models.fern ??= []).unshift({ url: `models/${CCBY_FERN.id}.glb`, scale: 1, native: true });
+  models.bike = exists(`models/${CCBY_BIKE.id}.glb`) ? { url: `models/${CCBY_BIKE.id}.glb` } : null;
   if (exists(`models/${RIDER.id}.glb`)) {
     models.rider = { url: `models/${RIDER.id}.glb`, height: 1.78, ...(exists(`models/${RIDER_ANIMS.id}.glb`) ? { anims: `models/${RIDER_ANIMS.id}.glb` } : {}) };
   }
@@ -80,7 +84,10 @@ async function main() {
   const steps = new Set(String(args.steps || 'textures,models,hdri,audio,manifest').split(','));
   steps.add('manifest');
   if (steps.has('textures')) await (await import('./textures.mjs')).buildTextures(args);
-  if (steps.has('models')) await (await import('./models.mjs')).buildModels(args);
+  if (steps.has('models')) {
+    await (await import('./models.mjs')).buildModels(args);
+    await (await import('./models-ccby.mjs')).buildCcbyModels(args);
+  }
   if (steps.has('hdri')) (await import('./hdri.mjs')).buildHdri(args);
   if (steps.has('audio')) (await import('./audio.mjs')).buildAudio(args);
   const m = writeManifest(args);
