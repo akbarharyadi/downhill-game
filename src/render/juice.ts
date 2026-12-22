@@ -174,10 +174,10 @@ export class Juice {
       const fx = Math.sin(p.yaw);
       const fz = -Math.cos(p.yaw);
       // Hard braking: roost from the rear tyre; more on rough or loose ground and when the tyres slide.
-      const brake = rider.brake > 0.45 ? (rider.brake - 0.35) * Math.min(1, p.speed / 14) : 0;
+      const brake = rider.brake > 0.3 ? clamp((rider.brake - 0.25) / 0.5, 0, 1) * Math.min(1, p.speed / 12) : 0;
       // In a berm (a banked turn that goes into it) the rear tyre throws loam to the outside.
       const berm = Math.abs(rider.bank) > 0.18 && Math.sign(rider.bank) === Math.sign(rider.steer) && Math.abs(rider.steer) > 0.2 ? Math.min(1, (Math.abs(rider.bank) - 0.12) / 0.3) * Math.min(1, p.speed / 12) : 0;
-      const rate = brake * (30 + rider.slide * 60 + (rider.rough ? 14 : 0)) + berm * 26;
+      const rate = brake * (45 + rider.slide * 80 + (rider.rough ? 20 : 0)) + berm * 30;
       this.acc += rate * dt;
       const side = rider.steer === 0 ? 0 : Math.sign(rider.steer);
       while (this.acc >= 1) {
@@ -195,7 +195,7 @@ export class Juice {
           -fz * p.speed * 0.22 * this.rng.range(0.5, 1) + fx * out,
           this.rng.range(0.45, 0.95),
           1,
-          this.rng.range(0.07, 0.15),
+          this.rng.range(0.11, 0.24),
         );
       }
     }

@@ -105,9 +105,11 @@ export class DailyHub {
   tickMenu(now: number) {
     if (now - this.lastTick < 450) return;
     this.lastTick = now;
-    const st = dailyStatus(now);
+    // `now` is the frame clock (performance.now); the daily follows the wall clock.
+    const wall = Date.now();
+    const st = dailyStatus(wall);
     $('daily-date').textContent = `${st.key} UTC`;
-    $('daily-count').textContent = `Next daily in ${formatCountdown(msToNextDaily(now))}`;
+    $('daily-count').textContent = `Next daily in ${formatCountdown(msToNextDaily(wall))}`;
     const ranked = st.day?.ranked;
     const assistedRanked = st.day?.rankedAssisted;
     $('daily-state').textContent = ranked

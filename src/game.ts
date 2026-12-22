@@ -1173,7 +1173,15 @@ export class Game {
     this.venue?.update(dt, this.r.camera, this.local?.pose.s ?? -1e9, this.phase === 'race');
     this.atmosphere?.update(this.r.camera, this.riders, this.phase === 'race' || this.phase === 'results' ? dt : 0);
     this.r.render();
+    // Boot timing (time since the navigation started): the first frames of the game are drawn.
+    if (this.frames < 3) {
+      this.frames++;
+      const b = (window as unknown as { __boot?: Record<string, number> }).__boot;
+      if (b) b[`frame${this.frames}`] = Math.round(performance.now());
+    }
   }
+
+  private frames = 0;
 
   /** Debug: simulation speed-up for the browser checks (1 = real time). */
   private debugSpeed = 1;
@@ -2085,6 +2093,8 @@ export class Game {
       },
       venueSkinned: (n: number) => this.venue?.debugSkinned(n),
       venueGround: () => this.venue?.groundReport() ?? null,
+      assetState: () => this.assets.debugState(),
+      juice: () => ({ alive: this.juice.alive, brake: this.frameInput.brake, speed: this.local?.pose.speed ?? 0 }),
       sideCamera: (v: { right: number; up: number; ahead: number } | null) => {
         this.sideCam = v;
       },

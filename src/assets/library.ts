@@ -271,7 +271,7 @@ export class AssetLibrary {
 
   /** True while files are still downloading or decoding in background mode. */
   get backgroundBusy(): boolean {
-    return this.defer && (this.deferredPending > 0 || this.soundsPending > 0 || this.swapQueue.length > 0 || this.inFlight.size > 0);
+    return this.defer && this.progress.done < this.progress.total;
   }
 
   /**
@@ -1006,6 +1006,21 @@ export class AssetLibrary {
     const wf = get('WheelF');
     const contacts: BikeContacts = { gripL: get('GripL'), gripR: get('GripR'), pedalL: get('PedalL'), pedalR: get('PedalR'), seat: get('Seat') };
     return { root, pivot, bike, wheels: [wr, wf], body, pivotHeight: PIVOT_Y, steer: get('Steer'), wheelRadius: tpl.userData.wheelRadius as number, contacts };
+  }
+
+  /** Which parts are real and which are procedural (the debug hook and the checks of the background mode). */
+  debugState() {
+    return {
+      surfacesReal: SURFACES.filter((s) => this.surfaces.get(s)?.real).length,
+      surfaces: SURFACES.length,
+      trees: this.treeSpecies?.map((t) => t.id) ?? [],
+      bike: !!this.bikeTemplate,
+      rider: !!this.character,
+      sky: !!this.sky?.real,
+      deferred: this.deferred.size,
+      queued: this.swapQueue.length,
+      progress: { done: this.progress.done, total: this.progress.total, bytes: this.progress.bytes },
+    };
   }
 
   /** Sizes and triangle counts of the loaded models, for the debug hook. */
