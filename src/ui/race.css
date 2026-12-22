@@ -1,0 +1,85 @@
+/* Race mode, controls screens and the new touch layout. */
+body.mode-race .h2h-only { display: none !important; }
+body.mode-h2h .race-only { display: none !important; }
+
+/* Mode select */
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.modes label { display: block; cursor: pointer; }
+.modes input { position: absolute; opacity: 0; pointer-events: none; }
+.modes span { display: flex; flex-direction: column; gap: 3px; height: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.05); transition: border-color 0.15s, background 0.15s; }
+.modes b { font-style: italic; font-weight: 900; letter-spacing: 0.02em; }
+.modes small { font-size: 11px; color: var(--dim); line-height: 1.3; }
+.modes input:checked + span { border-color: var(--accent); background: rgba(255, 90, 31, 0.16); }
+.modes input:focus-visible + span { outline: 2px solid var(--accent2); }
+
+/* Key reminder line (loading screen, start hut) */
+.keys-line { margin-top: 14px; font-size: 13px; color: var(--dim); text-align: center; max-width: 92vw; font-style: normal; }
+.keys-line b { color: var(--ink); font-weight: 700; }
+.hud-keys { position: absolute; bottom: 20%; left: 50%; transform: translateX(-50%); margin: 0; padding: 6px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.45); white-space: nowrap; }
+.hud-keys:empty { display: none; }
+
+/* Split delta bubble */
+.split-bubble { position: absolute; top: 30%; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 4px; opacity: 0; transition: opacity 0.25s; font-style: normal; }
+.split-bubble.show { opacity: 1; }
+.split-bubble .lbl { font-size: 13px; font-weight: 800; letter-spacing: 0.16em; color: #fff; padding: 3px 10px; border-radius: 6px; background: rgba(8, 12, 18, 0.7); }
+.split-bubble .row { gap: 8px; }
+.split-bubble .chip { min-width: 128px; text-align: center; padding: 6px 14px; border-radius: 22px; font-size: 26px; font-weight: 900; font-variant-numeric: tabular-nums; color: #fff; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35); }
+.split-bubble .chip small { display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.18em; opacity: 0.85; }
+.split-bubble .green { background: #19a35b; }
+.split-bubble .red { background: #d42e3c; }
+.split-bubble .neutral { background: rgba(30, 36, 44, 0.85); }
+
+/* Speed trap */
+.trap { position: absolute; top: 120px; right: 22px; padding: 6px 12px; border-radius: 8px; background: rgba(0, 0, 0, 0.5); font-size: 16px; font-weight: 900; opacity: 0; transition: opacity 0.3s; }
+.trap.show { opacity: 1; }
+.trap b { color: var(--accent2); font-size: 24px; }
+
+/* Commentator */
+.comm { position: absolute; bottom: 64px; left: 50%; transform: translateX(-50%); max-width: 80vw; padding: 6px 14px; border-radius: 8px; background: rgba(8, 12, 18, 0.6); font-size: 16px; font-weight: 700; font-style: italic; color: #fff; opacity: 0; transition: opacity 0.3s; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.comm.show { opacity: 1; }
+.comm::before { content: 'COMMENTARY  '; font-size: 10px; letter-spacing: 0.18em; color: var(--accent2); font-style: normal; }
+
+/* First-run riding tip */
+.prompt { position: absolute; top: 58%; left: 50%; transform: translateX(-50%); padding: 8px 16px; border-radius: 10px; background: rgba(255, 210, 63, 0.92); color: #1b1300; font-size: 18px; font-weight: 900; font-style: normal; opacity: 0; transition: opacity 0.25s; white-space: nowrap; }
+.prompt.show { opacity: 1; }
+
+/* Hot seat line */
+.hot { position: absolute; top: 34px; left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 800; letter-spacing: 0.06em; color: var(--dim); font-style: normal; white-space: nowrap; }
+.hot b { color: var(--accent2); }
+
+/* Splits panel (hold Tab) */
+.splits-panel { position: absolute; top: 90px; left: 50%; transform: translateX(-50%); min-width: 340px; padding: 10px 14px; border-radius: 12px; background: rgba(10, 14, 20, 0.86); border: 1px solid var(--line); font-style: normal; display: none; }
+.splits-panel.show { display: block; }
+.splits-panel table { border-collapse: collapse; width: 100%; font-size: 14px; font-variant-numeric: tabular-nums; }
+.splits-panel th { text-align: left; font-size: 11px; color: var(--dim); letter-spacing: 0.08em; padding: 2px 6px; }
+.splits-panel td { padding: 3px 6px; border-top: 1px solid var(--line); }
+.splits-panel .g { color: #3ddc84; }
+.splits-panel .r { color: #ff6b77; }
+.splits-panel .cap { font-size: 12px; font-weight: 900; letter-spacing: 0.16em; color: var(--dim); margin: 8px 0 4px; }
+
+/* Controls tables */
+.controls-box { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.ctl-head { justify-content: space-between; color: var(--ink); font-size: 13px; }
+.devtabs { display: flex; gap: 4px; }
+.devtabs button.on { background: var(--accent); border-color: var(--accent); }
+.ctl-note { font-size: 11px; color: var(--dim); }
+table.controls { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.controls td { padding: 4px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+table.controls td:first-child { color: var(--dim); }
+table.controls td.mode { font-size: 10px; color: var(--accent2); white-space: nowrap; }
+table.controls button.bind { padding: 3px 8px; font-size: 12px; min-width: 56px; border-radius: 6px; font-weight: 700; }
+table.controls button.bind.wait { background: var(--accent); }
+table.controls .fixed { color: var(--ink); font-weight: 700; }
+#help .menu-card, #pause .menu-card { max-height: 88vh; }
+
+/* Results */
+.res-hot { padding: 8px 12px; border-radius: 10px; background: rgba(255, 210, 63, 0.12); border: 1px solid rgba(255, 210, 63, 0.4); font-weight: 800; font-size: 15px; }
+.res-hot:empty { display: none; }
+.res-hot b { color: var(--accent2); }
+
+/* Touch: virtual stick, buttons and icons */
+#touch .tswipe { position: absolute; left: 25%; right: 25%; top: 0; height: 30%; pointer-events: auto; touch-action: none; }
+#touch .tstick { position: absolute; left: 22px; bottom: 26px; width: 150px; height: 150px; border-radius: 50%; background: rgba(255, 255, 255, 0.1); border: 2px solid rgba(255, 255, 255, 0.25); pointer-events: auto; touch-action: none; }
+#touch .tstick .knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: rgba(255, 255, 255, 0.35); pointer-events: none; }
+#touch .ticons { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
+#touch button.ticon { width: 44px !important; height: 44px !important; font-size: 13px !important; border-radius: 10px !important; }

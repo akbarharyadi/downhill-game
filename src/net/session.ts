@@ -5,12 +5,15 @@ import {
   ROOM_PREFIX,
   makeRoomCode,
   normaliseCode,
+  type HitData,
+  type HotSeatInfo,
   type Msg,
   type NetState,
   type PlayerInfo,
   type ResultRow,
 } from './protocol';
 import { RateLimiter, cleanName, parseClientMsg, parseHostMsg } from './validate';
+import type { GameMode } from '../physics/tuning';
 
 export const DEFAULT_BROKER = (import.meta.env.VITE_PEER_BROKER as string | undefined) || 'https://0.peerjs.com/';
 
@@ -27,13 +30,22 @@ export function brokerOptions(url: string): PeerOptions {
 }
 
 export interface SessionEvents {
-  lobby(players: PlayerInfo[], seed: number, fillAi: boolean): void;
-  start(seed: number, players: PlayerInfo[], countdown: number): void;
+  lobby(players: PlayerInfo[], seed: number, fillAi: boolean, mode: GameMode): void;
+  start(seed: number, players: PlayerInfo[], countdown: number, mode: GameMode): void;
   state(id: string, st: NetState): void;
+  /** `time` is the result: the race clock plus the penalty. */
   finish(id: string, time: number, score: number): void;
-  /** Host: may this peer finish now? Returns the time to record, or null to reject. Called before `finish`. */
-  canFinish(id: string, time: number): number | null;
+  /** Host: may this peer finish now? Returns the time to record (with the penalty), or null to reject. Called before `finish`. */
+  canFinish(id: string, time: number, pen: number): number | null;
+  /** Race: a split time (with the penalty in it) of another rider. */
+  split(id: string, i: number, time: number): void;
+  /** Host: is this split from a peer believable? Returns the split time to record (with the penalty), or null. */
+  canSplit(id: string, i: number, time: number, pen: number): number | null;
+  /** Race: the best finisher of the room. */
+  hotseat(hot: HotSeatInfo | null): void;
   results(rows: ResultRow[], final: boolean): void;
+  /** A hit message for a rider this client owns (`to`: our rider, or on the host an AI rider). */
+  hit(from: string, to: string, h: HitData): void;
   left(id: string): void;
   hostLost(): void;
   error(message: string): void;
@@ -53,6 +65,8 @@ export class NetSession {
   players: PlayerInfo[] = [];
   seed: number;
   fillAi = true;
+  /** Game mode of the room (the host sets it). */
+  mode: GameMode = 'race';
   inRace = false;
   private peer: Peer;
   private conns = new Map<string, DataConnection>();
@@ -142,6 +156,7 @@ export class NetSession {
               s.players = m.players;
               s.seed = m.seed;
               s.fillAi = m.fillAi;
+              s.mode = m.mode;
               resolve(s);
             } else if (m.t === 'reject') fail(m.reason);
             return;
@@ -177,6 +192,10 @@ export class NetSession {
       if (this.conns.get(c.peer) !== c) c.close();
     }, 5000);
     const limiter = new RateLimiter(30, 45);
+    // Hit messages have their own, much lower limit (a shove has a 1.6 s cooldown).
+    const hitLimiter = new RateLimiter(2, 3);
+    // Splits: at most 5 in a run, seconds apart.
+    const splitLimiter = new RateLimiter(1, 3);
     c.on('data', (raw) => {
       try {
         if (!limiter.allow()) return;
@@ -200,7 +219,7 @@ export class NetSession {
           this.conns.set(c.peer, c);
           this.pending.delete(c);
           clearTimeout(helloTimer);
-          c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi } satisfies Msg);
+          c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi, mode: this.mode } satisfies Msg);
           this.broadcastLobby();
           return;
         }
@@ -216,10 +235,32 @@ export class NetSession {
           this.on.state?.(c.peer, st);
         } else if (m.t === 'finish') {
           if (!this.inRace || this.finished.has(c.peer)) return;
-          const time = this.on.canFinish ? this.on.canFinish(c.peer, m.time) : m.time;
+          const time = this.on.canFinish ? this.on.canFinish(c.peer, m.time, m.pen) : m.time + m.pen;
           if (time === null) return;
           this.finished.set(c.peer, time);
           this.on.finish?.(c.peer, time, m.score);
+        } else if (m.t === 'split') {
+          if (!this.inRace || this.mode !== 'race' || !splitLimiter.allow()) return;
+          const time = this.on.canSplit ? this.on.canSplit(c.peer, m.i, m.time, m.pen) : null;
+          if (time === null) return;
+          const fwd: Msg = { t: 'split', id: c.peer, i: m.i, time, pen: 0 };
+          for (const [id, other] of this.conns) if (id !== c.peer && other.open) other.send(fwd);
+          this.on.split?.(c.peer, m.i, time);
+        } else if (m.t === 'hit') {
+          // Race riders are ghosts: no contact, no hits.
+          if (!this.inRace || this.mode === 'race' || m.to === c.peer || !hitLimiter.allow()) return;
+          const target = this.players.find((p) => p.id === m.to);
+          if (!target) return;
+          const h: HitData = { x: m.x, z: m.z, rel: m.rel, time: m.time };
+          // The sender is the connection, never a name in the message.
+          if (target.id === this.selfId || target.ai) this.on.hit?.(c.peer, target.id, h);
+          else {
+            const other = this.conns.get(target.id);
+            if (other?.open) {
+              other.send({ t: 'hit', to: target.id, from: c.peer, ...h } satisfies Msg);
+              this.stats.sent++;
+            }
+          }
         }
       } catch {
         /* a bad message must never stop the host */
@@ -265,11 +306,16 @@ export class NetSession {
     this.broadcastLobby();
   }
 
+  setMode(m: GameMode) {
+    this.mode = m;
+    this.broadcastLobby();
+  }
+
   broadcastLobby() {
     if (!this.isHost) return;
     // During a race only 'left' goes out; a lobby message would end the race on clients.
-    if (!this.inRace) this.broadcast({ t: 'lobby', players: this.players.filter((p) => !p.ai), seed: this.seed, fillAi: this.fillAi });
-    this.on.lobby?.(this.players, this.seed, this.fillAi);
+    if (!this.inRace) this.broadcast({ t: 'lobby', players: this.players.filter((p) => !p.ai), seed: this.seed, fillAi: this.fillAi, mode: this.mode });
+    this.on.lobby?.(this.players, this.seed, this.fillAi, this.mode);
   }
 
   /** Host: start the race for everyone. AI riders fill empty slots when enabled. */
@@ -288,7 +334,7 @@ export class NetSession {
     this.players = all;
     this.inRace = true;
     this.finished.clear();
-    this.broadcast({ t: 'start', seed: this.seed, players: all, countdown });
+    this.broadcast({ t: 'start', seed: this.seed, players: all, countdown, mode: this.mode });
     return all;
   }
 
@@ -303,6 +349,11 @@ export class NetSession {
     this.broadcast({ t: 'results', rows, final });
   }
 
+  /** Host: the best finisher of the room (Race). */
+  publishHotSeat(hot: HotSeatInfo | null) {
+    this.broadcast({ t: 'hotseat', hot });
+  }
+
   // ----------------------------------------------------------- client side
 
   private handleFromHost(m: Msg) {
@@ -312,12 +363,14 @@ export class NetSession {
         this.players = m.players;
         this.seed = m.seed;
         this.fillAi = m.fillAi;
-        this.on.lobby?.(m.players, m.seed, m.fillAi);
+        this.mode = m.mode;
+        this.on.lobby?.(m.players, m.seed, m.fillAi, m.mode);
         break;
       case 'start':
         this.players = m.players;
         this.seed = m.seed;
-        this.on.start?.(m.seed, m.players, m.countdown);
+        this.mode = m.mode;
+        this.on.start?.(m.seed, m.players, m.countdown, m.mode);
         break;
       case 'state':
         this.on.state?.(m.id, m.st);
@@ -327,6 +380,15 @@ export class NetSession {
         break;
       case 'results':
         this.on.results?.(m.rows, m.final);
+        break;
+      case 'split':
+        if (m.id !== this.selfId) this.on.split?.(m.id, m.i, m.time);
+        break;
+      case 'hotseat':
+        this.on.hotseat?.(m.hot);
+        break;
+      case 'hit':
+        if (m.to === this.selfId) this.on.hit?.(m.from, m.to, { x: m.x, z: m.z, rel: m.rel, time: m.time });
         break;
       case 'left':
         this.players = this.players.filter((p) => p.id !== m.id);
@@ -348,9 +410,39 @@ export class NetSession {
     }
   }
 
-  sendFinish(time: number, score: number) {
-    if (this.isHost) this.on.finish?.(this.selfId, time, score);
-    else this.hostConn?.send({ t: 'finish', id: this.selfId, time, score } satisfies Msg);
+  /**
+   * Send a hit claim from one of our riders (`from`: our id, or an AI id on the host) to the client that owns `to`.
+   * A client sends it to the host, which checks the rate and passes it on.
+   */
+  sendHit(from: string, to: string, h: HitData) {
+    if (this.isHost) {
+      const c = this.conns.get(to);
+      if (c?.open) {
+        c.send({ t: 'hit', to, from, ...h } satisfies Msg);
+        this.stats.sent++;
+      }
+    } else if (this.hostConn?.open && from === this.selfId) {
+      this.hostConn.send({ t: 'hit', to, from: '', ...h } satisfies Msg);
+      this.stats.sent++;
+    }
+  }
+
+  /** Our finish: the race clock and the penalty (the result is their sum). */
+  sendFinish(time: number, score: number, pen = 0) {
+    if (this.isHost) this.on.finish?.(this.selfId, time + pen, score);
+    else this.hostConn?.send({ t: 'finish', id: this.selfId, time, score, pen } satisfies Msg);
+  }
+
+  /**
+   * Race split of one of our riders (`id`: ours, or an AI rider on the host). The host sends the result (clock plus
+   * penalty) to everyone; a client sends its clock and penalty to the host, which checks them.
+   */
+  sendSplit(id: string, i: number, time: number, pen: number) {
+    if (this.isHost) this.broadcast({ t: 'split', id, i, time: time + pen, pen: 0 });
+    else if (this.hostConn?.open && id === this.selfId) {
+      this.hostConn.send({ t: 'split', id: '', i, time, pen } satisfies Msg);
+      this.stats.sent++;
+    }
   }
 
   private broadcast(m: Msg) {
