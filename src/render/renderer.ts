@@ -50,8 +50,10 @@ import type { AtmosphereQuality } from './atmosphere';
 import { HELMET_LAYER } from './character';
 import { AutoExposure } from './exposure';
 import { sunUniforms } from './materials';
+import { mobilePreset } from './mobilePreset';
+import type { DynResConfig } from './dynres';
 
-export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
+export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra' | 'mobile';
 
 export interface Quality {
   level: QualityLevel;
@@ -80,10 +82,15 @@ export interface Quality {
   };
   world: WorldQuality;
   atmosphere: AtmosphereQuality;
+  /** Dynamic resolution (phones): the render scale follows the frame rate. Absent: a fixed scale. */
+  dynamicRes?: DynResConfig;
+  /** Mip levels to drop from KTX2 textures (phones: less memory and bandwidth). */
+  textureMipSkip?: number;
 }
 
 /** The four menu presets. */
 export function qualityPreset(level: QualityLevel): Quality {
+  if (level === 'mobile') return mobilePreset();
   if (level === 'low')
     return {
       level,
@@ -174,7 +181,8 @@ export class Renderer {
     const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
     // MSAA for the direct render (Low) and the scene pass on Medium; the High scene pass turns it off for TRAA.
     this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance', forceWebGL });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality.pixelRatio));
+    this.resScale = quality.dynamicRes ? quality.dynamicRes.steps[quality.dynamicRes.start] : 1;
+    this.applyPixelRatio();
     // ACES Filmic for the direct render (Low); the post-processing chain has its own action-camera curve.
     const agx = new URLSearchParams(location.search).get('tonemap') === 'agx';
     this.renderer.toneMapping = agx ? AgXToneMapping : ACESFilmicToneMapping;
@@ -306,9 +314,31 @@ export class Renderer {
     this.camera.updateProjectionMatrix();
   }
 
+  /** Render scale of the dynamic resolution (1 = the pixel ratio of the preset). */
+  private resScale = 1;
+
+  private applyPixelRatio() {
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.quality.pixelRatio) * this.resScale);
+  }
+
+  /** Dynamic resolution: set the render scale (0.3 .. 1) of the preset's pixel ratio. */
+  setResolutionScale(scale: number) {
+    const s = Math.min(1, Math.max(0.3, scale));
+    if (s === this.resScale) return;
+    this.resScale = s;
+    this.applyPixelRatio();
+    this.resize();
+  }
+
+  /** The pixel ratio in use (for the debug overlay). */
+  get pixelRatio() {
+    return this.renderer.getPixelRatio();
+  }
+
   setQuality(q: Quality) {
     this.quality = q;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatio));
+    this.resScale = q.dynamicRes ? q.dynamicRes.steps[q.dynamicRes.start] : 1;
+    this.applyPixelRatio();
     this.renderer.shadowMap.enabled = q.shadows;
     this.sun.castShadow = q.shadows;
     this.applyShadowBox();

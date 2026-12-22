@@ -4,6 +4,7 @@ import {
   BufferAttribute,
   MeshStandardNodeMaterial,
   Color,
+  DataTexture,
   DataUtils,
   DoubleSide,
   Group,
@@ -13,6 +14,7 @@ import {
   NoColorSpace,
   Object3D,
   RepeatWrapping,
+  RGBAFormat,
   SRGBColorSpace,
   TextureLoader,
   Vector3,
@@ -99,6 +101,29 @@ interface Task {
   label: string;
 }
 
+/** Drop the largest mip levels of a compressed texture (smaller in memory and cheaper to sample). */
+export function dropMips(tex: Texture, n: number) {
+  const t = tex as unknown as { mipmaps?: { data: unknown; width: number; height: number }[]; isCompressedTexture?: boolean; image: { width: number; height: number } };
+  if (n <= 0 || !t.isCompressedTexture || !t.mipmaps || t.mipmaps.length <= n + 1) return;
+  const keep = t.mipmaps.slice(n);
+  if (keep[0].width < 32 || keep[0].height < 32) return;
+  t.mipmaps = keep;
+  t.image.width = keep[0].width;
+  t.image.height = keep[0].height;
+}
+
+let flat: Texture | null = null;
+/** A 1x1 packed map for surfaces without a detail map: flat normal, roughness 0.85, no occlusion. */
+function flatNra(): Texture {
+  if (!flat) {
+    flat = new DataTexture(new Uint8Array([128, 128, 217, 255]), 1, 1, RGBAFormat);
+    flat.colorSpace = NoColorSpace;
+    flat.wrapS = flat.wrapT = RepeatWrapping;
+    flat.needsUpdate = true;
+  }
+  return flat;
+}
+
 /** Procedural texture to use when a surface has no files. */
 const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
   trail: { kind: 'dirt', scale: 5 },
@@ -123,6 +148,10 @@ const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
  */
 export class AssetLibrary {
   manifest: AssetManifest = EMPTY_MANIFEST;
+  /** The manifest file in assets/ (manifest-lite.json is the smaller Lite set). */
+  manifestUrl = 'manifest.json';
+  /** KTX2 mip levels to drop after loading (phones: smaller textures in memory). */
+  mipSkip = 0;
   private files = new Map<string, unknown>();
   private failed: Task[] = [];
   private manifestFailed = false;
@@ -150,7 +179,7 @@ export class AssetLibrary {
   async load(renderer: WebGPURenderer, onProgress: (p: LoadProgress) => void): Promise<string[]> {
     this.renderer = renderer;
     this.onProgress = onProgress;
-    this.progress = { done: 0, total: 1, fraction: 0, current: 'manifest.json', bytes: 0, failed: [] };
+    this.progress = { done: 0, total: 1, fraction: 0, current: this.manifestUrl, bytes: 0, failed: [] };
     this.emit();
     if (!(await this.loadManifest())) {
       // The player can retry or continue with procedural assets.
@@ -172,7 +201,7 @@ export class AssetLibrary {
   private async loadManifest(): Promise<boolean> {
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       try {
-        const buf = await this.download('manifest.json', { cache: 'no-cache' }, false);
+        const buf = await this.download(this.manifestUrl, { cache: 'no-cache' }, false);
         this.manifest = { ...EMPTY_MANIFEST, ...JSON.parse(new TextDecoder().decode(buf)) };
         return true;
       } catch (err) {
@@ -363,6 +392,7 @@ export class AssetLibrary {
       const ktx2 = await this.getKtx2Loader();
       const tex = await new Promise<Texture>((resolve, reject) => ktx2.parse(buf, resolve as (t: unknown) => void, reject));
       tex.wrapS = tex.wrapT = RepeatWrapping;
+      dropMips(tex, this.mipSkip);
       // The colour space comes from the file (sRGB transfer function for albedo maps).
       if (t.kind === 'texture-linear') tex.colorSpace = NoColorSpace;
       tex.anisotropy = 8;
@@ -431,6 +461,8 @@ export class AssetLibrary {
     const albedo = entry?.albedo ? (this.files.get(entry.albedo) as Texture | undefined) : undefined;
     const nra = entry?.nra ? (this.files.get(entry.nra) as Texture | undefined) : undefined;
     if (albedo && nra) return { albedo, nra, scale: entry?.scale ?? FALLBACK[s].scale, real: true };
+    // The Lite set has the colour map only: flat normal, mid roughness and no occlusion.
+    if (albedo) return { albedo, nra: flatNra(), scale: entry?.scale ?? FALLBACK[s].scale, real: true };
     const p = this.procedural(FALLBACK[s].kind);
     return { albedo: p.albedo!, nra: p.nra, scale: FALLBACK[s].scale, real: false };
   }

@@ -194,8 +194,7 @@ export class Gyro {
   weight = 0;
   /** Tilt relative to the neutral position, in degrees (for the debug overlay). */
   readonly debug = { roll: 0, pitch: 0, angle: 0 };
-  /** Called when the state or the settings change. */
-  onChange: (() => void) | null = null;
+  private listeners: (() => void)[] = [];
   private u: Vec3 = { x: 0, y: 1, z: 0 };
   private raw: Vec3 | null = null;
   private haveSample = false;
@@ -221,7 +220,16 @@ export class Gyro {
     } catch {
       /* private mode */
     }
-    this.onChange?.();
+    this.changed();
+  }
+
+  /** Call `fn` when the state or the settings change. */
+  subscribe(fn: () => void) {
+    this.listeners.push(fn);
+  }
+
+  private changed() {
+    for (const fn of this.listeners) fn();
   }
 
   /** The tilt steers: the player chose it, the sensor works, and a first sample has arrived. */
@@ -237,7 +245,7 @@ export class Gyro {
   private setState(s: GyroState) {
     if (this.state === s) return;
     this.state = s;
-    this.onChange?.();
+    this.changed();
   }
 
   private listen() {
@@ -350,4 +358,30 @@ export class Gyro {
     this.debug.pitch = t.pitch - this.neutral.pitch;
     this.debug.angle = angle;
   }
+}
+
+/** Text for the touch controls table when tilt steering is on; null when the stick is in use. */
+export function tiltLabel(g: Gyro | null, action: string): string | null {
+  if (!g || g.settings.mode !== 'tilt' || !g.available) return null;
+  switch (action) {
+    case 'steerLeft':
+    case 'steerRight':
+      return 'Tilt the phone left/right like a wheel (or the left stick)';
+    case 'weightBack':
+      return g.settings.weight ? 'Tilt the top toward you' : null;
+    case 'weightForward':
+      return g.settings.weight ? 'Tilt the top away from you' : null;
+    case 'pump':
+      return 'PUMP button (tilt + hold to scrub)';
+    case 'reset':
+      return 'Pause menu';
+    default:
+      return null;
+  }
+}
+
+/** One-line key reminder for touch with tilt steering; null when the stick is in use. */
+export function tiltKeysLine(g: Gyro | null): string | null {
+  if (!g || g.settings.mode !== 'tilt' || !g.available) return null;
+  return 'Tilt the phone to steer · <b>PEDAL</b> · <b>BRAKE</b> · <b>PUMP</b> hold to pump, release to hop · <b>?</b> help';
 }
