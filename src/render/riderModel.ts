@@ -40,7 +40,10 @@ export function gripPose(clips: AnimationClip[]): Map<string, Quaternion> {
   for (const t of clip?.tracks ?? []) {
     const dot = t.name.lastIndexOf('.');
     if (t.name.slice(dot + 1) !== 'quaternion' || t.values.length < 4) continue;
-    out.set(t.name.slice(0, dot), new Quaternion(t.values[0], t.values[1], t.values[2], t.values[3]));
+    const q = new Quaternion(t.values[0], t.values[1], t.values[2], t.values[3]);
+    // A channel that is all zeros is not a rotation (it would break the finger): keep the clip's own value.
+    if (!(q.lengthSq() >= 0.5)) continue;
+    out.set(t.name.slice(0, dot), q);
   }
   return out;
 }

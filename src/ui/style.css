@@ -140,3 +140,6 @@ dialog.credits li { margin: 6px 0; }
 dialog.credits a { color: var(--accent2, #ffb13c); }
 dialog.credits form { text-align: right; margin-top: 10px; }
 body.debug-shot #app > :not(#game-canvas) { display: none !important; }
+
+.ctl-notice { color: #ffd27a; margin: 6px 0; }
+.ctl-notice button { margin-left: 6px; }

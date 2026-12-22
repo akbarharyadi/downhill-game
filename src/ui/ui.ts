@@ -243,6 +243,24 @@ export class UI {
     return this.touch;
   }
 
+  /** A notice under the controls note with buttons (a key conflict). An empty text hides it. */
+  ctlNotice(text: string, buttons: { text: string; onClick: () => void }[] = []) {
+    const e = $('ctl-notice');
+    e.innerHTML = '';
+    e.classList.toggle('hidden', !text);
+    if (!text) return;
+    const p = document.createElement('span');
+    p.textContent = text + ' ';
+    e.appendChild(p);
+    for (const b of buttons) {
+      const el = document.createElement('button');
+      el.className = 'small';
+      el.textContent = b.text;
+      el.addEventListener('click', b.onClick);
+      e.appendChild(el);
+    }
+  }
+
   error(msg: string) {
     const e = $('error');
     e.textContent = msg;

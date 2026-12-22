@@ -22,7 +22,7 @@ import type { HitData, HotSeatInfo } from './net/protocol';
 import type { GameMode } from './physics/tuning';
 import { RaceRun } from './race/run';
 import { loadHotSeat } from './race/records';
-import { ACTIONS, bindKey, bindPad, bindingText, keyAllowed, keyName, resetBindings, saveBindings, type Action } from './input/bindings';
+import { ACTIONS, bindKey, bindPad, bindingText, keyAllowed, keyConflict, keyName, resetBindings, saveBindings, swapKey, type Action } from './input/bindings';
 import type { Device } from './input/input';
 import type { AssetLibrary } from './assets/library';
 import type { GameAudio } from './audio/audio';
@@ -469,6 +469,29 @@ export class Game {
           this.ui.error('That key belongs to the browser. Choose another key.');
           return this.renderControls();
         }
+        // A key that another action uses: say so, and offer to swap the two keys (or just take it).
+        const other = keyConflict(this.input.bindings, rb.action, code);
+        if (other && !(other.action === 'pause' && code === 'Escape')) {
+          const name = (a: Action) => ACTIONS.find((x) => x.id === a)?.label ?? a;
+          const prev = this.input.bindings.keys[rb.action][rb.slot];
+          const done = (swap: boolean) => {
+            if (swap) swapKey(this.input.bindings, rb.action, rb.slot, code);
+            else bindKey(this.input.bindings, rb.action, rb.slot, code);
+            saveBindings(this.input.bindings);
+            this.ui.ctlNotice('');
+            this.renderControls();
+          };
+          this.ui.ctlNotice(
+            `${keyName(code)} is used for "${name(other.action)}". ${prev ? `Swap gives "${name(other.action)}" the key ${keyName(prev)}.` : 'Taking it leaves that action with its other key.'}`,
+            [
+              ...(prev ? [{ text: 'Swap', onClick: () => done(true) }] : []),
+              { text: prev ? 'Take it' : 'Use it', onClick: () => done(false) },
+              { text: 'Cancel', onClick: () => (this.ui.ctlNotice(''), this.renderControls()) },
+            ],
+          );
+          return this.renderControls();
+        }
+        this.ui.ctlNotice('');
         bindKey(this.input.bindings, rb.action, rb.slot, code);
         saveBindings(this.input.bindings);
         this.renderControls();

@@ -32,7 +32,7 @@ The same actions on every input. Hold means the action lasts while the key is do
 | Weight forward (hold; front grip in flat turns) | F | Left stick up | Left stick up |
 | Pump / preload (hold), hop or pop (release) | Space | A | Pump/Jump button |
 | Scrub (at the lip) | Steer + Space held | Left stick side + A held | Stick side + Pump held |
-| Tricks: flip, spin, grab (Head-to-head and Jam only) | J / K / L | X / B, or right stick flicks | Trick buttons (Jam only) |
+| Tricks: flip, spin, grab (Head-to-head and Jam only) | J / K / L | X / B, or right stick flicks | Trick buttons (Head-to-head and Jam) |
 | Shove left / right (Head-to-head only) | Q / E | LB / RB | Shove button |
 | Boost (Head-to-head only) | B | Right stick click | Boost button |
 | Back to the course (5 s penalty in Race) | R | View/Back | Menu |

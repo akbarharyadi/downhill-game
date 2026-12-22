@@ -186,6 +186,28 @@ export function resetBindings(): Bindings {
   return cloneDefaults();
 }
 
+/** Which other action uses this key now, and in which slot. Null when no other action does. */
+export function keyConflict(b: Bindings, action: Action, code: string): { action: Action; slot: number } | null {
+  for (const a of ACTIONS) {
+    if (a.id === action) continue;
+    const slot = b.keys[a.id].indexOf(code);
+    if (slot >= 0) return { action: a.id, slot };
+  }
+  return null;
+}
+
+/** Bind `code` as slot `slot` of `action` and give the action that had it the key that `slot` held (a swap). */
+export function swapKey(b: Bindings, action: Action, slot: number, code: string) {
+  const other = keyConflict(b, action, code);
+  const prev = b.keys[action][slot];
+  bindKey(b, action, slot, code);
+  if (other && prev && prev !== code && other.action !== 'pause') {
+    const list = b.keys[other.action].slice();
+    list.splice(Math.min(other.slot, list.length), 0, prev);
+    b.keys[other.action] = [...new Set(list)].slice(0, 2);
+  }
+}
+
 /** Bind `code` as slot `slot` of `action`; the key leaves any other action that had it. */
 export function bindKey(b: Bindings, action: Action, slot: number, code: string) {
   for (const a of ACTIONS) {
