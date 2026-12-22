@@ -65,10 +65,14 @@ function grassMaterial(): Material {
   const sway = t.mul(t).mul(0.07);
   const wind = vec3(sin(time.mul(1.9).add(phase)).mul(sway), float(0), cos(time.mul(1.4).add(phase.mul(1.3))).mul(sway.mul(0.6)));
   m.positionNode = positionLocal.add(wind);
-  const root = vec3(0.07, 0.09, 0.03);
-  const tipA = vec3(0.2, 0.27, 0.07);
-  const tipB = vec3(0.33, 0.33, 0.12);
-  m.colorNode = mix(root, mix(tipA, tipB, rnd), t.pow(0.7));
+  const root = vec3(0.05, 0.07, 0.025);
+  const tipA = vec3(0.16, 0.24, 0.06);
+  const tipB = vec3(0.3, 0.31, 0.1);
+  // Some tufts are dry and straw coloured.
+  const dry = vec3(0.42, 0.36, 0.18);
+  const rnd2 = hash(instanceIndex.add(7919));
+  const tip = mix(mix(tipA, tipB, rnd), dry, rnd2.sub(0.72).max(0).mul(3.5));
+  m.colorNode = mix(root, tip, t.pow(0.7));
   m.aoNode = mix(float(0.55), float(1), t);
   // Both faces of a blade light like the ground (no dark back faces).
   m.normalNode = transformNormalToView(vec3(0, 1, 0));

@@ -449,7 +449,8 @@ export class Track {
     const mask = 1 - smoothstep(hw - 0.35, hw + 0.25, ad);
     const dl = d - this.lineAt(s);
     const rutDepth = 0.03 + 0.02 * noise1(s / 18, this.seed + 62);
-    let h = -rutDepth * Math.exp(-(dl * dl) / 0.03);
+    // The worn line: a wide, shallow dip where the wheels run, with a narrow rut in it.
+    let h = -rutDepth * Math.exp(-(dl * dl) / 0.03) - 0.04 * Math.exp(-(dl * dl) / 0.35);
     const bw = this.sampleArr(this.brakeW, s);
     if (bw > 0.01) {
       const wave = 0.5 - 0.5 * Math.cos(((s + 0.35 * Math.sin(d * 1.7)) / 1.8) * Math.PI * 2);
@@ -645,10 +646,10 @@ export class Track {
     const up = Math.max(0, cs) / 0.6;
     const dn = Math.max(0, -cs) / 0.6;
     const bankN = 0.5 + 0.5 * noise1(s / 9 + 2.1, this.seed + 71);
-    // Cut bank: a steep soil wall of 0.4..1.2 m on the uphill side.
-    const cut = up * (0.4 + 0.8 * bankN) * smoothstep(0.05, 1.25, e);
-    // Spoil lip on the downhill side (the raised outer edge of the bench).
-    const lip = (0.1 + 0.18 * dn) * Math.sin(Math.PI * clamp(e / 1.3, 0, 1));
+    // Cut bank on the uphill side: a low, rounded bank of 0.2..0.6 m, worn soft by years of riding (not a wall).
+    const cut = up * (0.2 + 0.4 * bankN) * smoothstep(0.0, 2.4, e);
+    // A low, wide spoil lip on the downhill side (the outer edge of the bench).
+    const lip = (0.05 + 0.08 * dn) * Math.sin(Math.PI * clamp(e / 2.2, 0, 1));
     // Berm wall on the outside of a corner.
     const bank = this.bankAt(s);
     const outer = Math.sign(bank) === -sgn ? Math.abs(bank) / 0.46 : 0;

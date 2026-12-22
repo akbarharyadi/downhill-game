@@ -5,7 +5,6 @@ import {
   BufferGeometry,
   Camera,
   Color,
-  ConeGeometry,
   DoubleSide,
   Group,
   InstancedMesh,
@@ -13,13 +12,12 @@ import {
   Mesh,
   MeshStandardMaterial,
   MeshStandardNodeMaterial,
-  Object3D,
   PlaneGeometry,
   Quaternion,
   Vector3,
   type Material,
 } from 'three/webgpu';
-import { float, fract, mix, step, uv, vec3 } from 'three/tsl';
+import { attribute, cameraPosition, float, fract, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, uv, vec3, vec4 } from 'three/tsl';
 import { COLLISION_REACH, TRACK_STEP, type Track } from '../track/track';
 import type { AssetLibrary } from '../assets/library';
 import type { ScatterGroup } from '../assets/manifest';
@@ -278,8 +276,9 @@ export class World {
     let forest = clamp(smoothstep(0.2, 1.2, fd) + n1 * 0.35, 0, 1);
     if (!tr.isClearing(x, z)) forest = Math.max(forest, 1 - smoothstep(30, 55, ad - hw));
     layer(1, forest);
-    // Bare soil patches in the forest.
-    layer(0, smoothstep(0.35, 0.7, n2) * forest * 0.5);
+    // Bare soil patches in the forest, and patches of moss and grass where light comes through.
+    layer(0, smoothstep(0.35, 0.7, n2) * forest * 0.35);
+    layer(2, smoothstep(0.05, 0.45, fbm2(x * 0.045, z * 0.045, tr.seed + 13, 2)) * forest * 0.55);
     const mud = clamp(smoothstep(0.08, 0.35, concave) * smoothstep(0.86, 0.95, ny), 0, 1);
     layer(4, mud);
     const rock = clamp(1 - smoothstep(0.62, 0.8, ny + n2 * 0.06), 0, 1);
@@ -543,17 +542,19 @@ export class World {
           const dip = tr2.centreY(Math.max(0, s - 6)) * 0.5 + tr2.centreY(Math.min(tr2.length, s + 6)) * 0.5 - tr2.centreY(s);
           mixIn(clamp(gardenAt(s) * (0.4 + 0.25 * n1) + smoothstep(0.6, 0.9, n1) * 0.25, 0, 1), (v) => (wr += v));
           mixIn(clamp(smoothstep(0.04, 0.3, dip) * 0.7 + smoothstep(0.3, 0.75, n2) * 0.5, 0, 1) * (0.35 + 0.65 * line), (v) => (wm += v));
-          mixIn(clamp(smoothstep(0.45, 1.0, ad / hw + n1 * 0.18) * (1 - line * 0.85), 0, 1), (v) => (wl += v));
+          mixIn(clamp(smoothstep(0.3, 0.85, ad / hw + n1 * 0.18) * (1 - line * 0.85), 0, 1), (v) => (wl += v));
+          // Needles and moss creep in from the edges: the packed line is narrower than the bench.
+          mixIn(clamp(smoothstep(0.72, 1.0, ad / hw + n1 * 0.12) * 0.7, 0, 1), (v) => (wf += v));
         } else {
           wd = 0;
           wl = 1;
           // Exposed soil on the steep cut bank, forest floor farther out.
-          mixIn(clamp((1 - smoothstep(0.7, 0.88, ny)) * (1 - smoothstep(1.2, 2.1, e)), 0, 1) * 0.85, (v) => (wd += v));
+          mixIn(clamp((1 - smoothstep(0.7, 0.88, ny)) * (1 - smoothstep(0.8, 1.6, e)), 0, 1) * 0.45, (v) => (wd += v));
           // Packed dirt up the wall of a berm (outside of the corner).
           const bank = tr2.bankAt(s);
           const outer = Math.sign(bank) === -Math.sign(d) ? Math.abs(bank) / 0.46 : 0;
           mixIn(clamp(outer * 1.4, 0, 1) * (1 - smoothstep(0.5, 1.3, e)), (v) => (wd += v));
-          mixIn(smoothstep(0.45, 2.3, e + n1 * 0.25), (v) => (wf += v));
+          mixIn(smoothstep(0.2, 1.6, e + n1 * 0.25), (v) => (wf += v));
         }
         wA[k * 4] = wd;
         wA[k * 4 + 1] = wm;
@@ -688,40 +689,71 @@ export class World {
     const tapeIdx: number[] = [];
     const H = 0.82;
     const W = 0.05;
+    // The tape runs well outside the bench on both sides (the riders use the whole bench and a little more), and a
+    // straight piece of tape between two stakes must never cut into that corridor on the inside of a corner.
+    const CLEAR = 1.25;
+    const clearAt = (x: number, z: number, s: number) => {
+      const nr = tr.nearestScan(x, z, s / TRACK_STEP, 40);
+      return Math.abs(nr.d) - tr.halfWidthAt(nr.s);
+    };
+    const segmentClear = (a: { x: number; z: number; s: number }, b: { x: number; z: number; s: number }) => {
+      for (const t of [0.2, 0.4, 0.5, 0.6, 0.8]) if (clearAt(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, a.s + (b.s - a.s) * t) < CLEAR) return false;
+      return true;
+    };
     for (const side of [-1, 1]) {
       let prev: { x: number; y: number; z: number; s: number } | null = null;
       let along = 0;
-      for (let s = 20; s < tr.finishS + 30; s += rng.range(5.5, 8.5)) {
+      const addTape = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => {
+        // Tape between two stakes, sagging a little in the middle.
+        const segs = 4;
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        const base = tapePos.length / 3;
+        for (let i = 0; i <= segs; i++) {
+          const t = i / segs;
+          const x = a.x + (b.x - a.x) * t;
+          const z = a.z + (b.z - a.z) * t;
+          const yy = a.y + (b.y - a.y) * t - 0.07 * Math.sin(Math.PI * t);
+          tapePos.push(x, yy, z, x, yy - W, z);
+          tapeUv.push(along + len * t, 1, along + len * t, 0);
+        }
+        for (let i = 0; i < segs; i++) {
+          const q = base + i * 2;
+          tapeIdx.push(q, q + 1, q + 2, q + 1, q + 3, q + 2);
+        }
+        along += len;
+      };
+      const stakeAt = (s: number) => {
+        const hw = tr.halfWidthAt(s);
+        const d = side * (hw + 1.6 + rng.range(0, 0.6));
+        const pt = tr.pointXZ(s, d);
+        // Corners: the offset point can fold back toward the trail on the inside; such a stake is left out.
+        if (clearAt(pt.x, pt.z, s) < CLEAR) return null;
+        const y = this.groundSD(s, d);
+        return { x: pt.x, y: y + H, z: pt.z, s, yaw: -tr.yawAt(s), ground: y };
+      };
+      for (let s = 20; s < tr.finishS + 30; s += rng.range(5, 7.5)) {
         if (!taped(s)) {
           prev = null;
           continue;
         }
-        const hw = tr.halfWidthAt(s);
-        const d = side * (hw + rng.range(0.45, 0.85));
-        const pt = tr.pointXZ(s, d);
-        const y = this.meshY(s, d);
-        stakes.push({ x: pt.x, y, z: pt.z, yaw: -tr.yawAt(s), flag: rng.chance(0.08) });
-        const cur = { x: pt.x, y: y + H, z: pt.z, s };
-        if (prev && s - prev.s < 10) {
-          // Tape between the two stakes, sagging a little in the middle.
-          const segs = 4;
-          const len = Math.hypot(cur.x - prev.x, cur.z - prev.z);
-          const base = tapePos.length / 3;
-          for (let i = 0; i <= segs; i++) {
-            const t = i / segs;
-            const x = prev.x + (cur.x - prev.x) * t;
-            const z = prev.z + (cur.z - prev.z) * t;
-            const yy = prev.y + (cur.y - prev.y) * t - 0.07 * Math.sin(Math.PI * t);
-            tapePos.push(x, yy, z, x, yy - W, z);
-            tapeUv.push(along + len * t, 1, along + len * t, 0);
-          }
-          for (let i = 0; i < segs; i++) {
-            const a = base + i * 2;
-            tapeIdx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
-          }
-          along += len;
+        let cur = stakeAt(s);
+        if (!cur) {
+          prev = null;
+          continue;
         }
+        if (prev && s - prev.s < 10 && !segmentClear(prev, cur)) {
+          // A stake in the middle (tighter spacing through the corner), else the tape stops here.
+          const mid = stakeAt((prev.s + s) / 2);
+          if (mid && segmentClear(prev, mid) && segmentClear(mid, cur)) {
+            stakes.push({ x: mid.x, y: mid.ground, z: mid.z, yaw: mid.yaw, flag: false });
+            addTape(prev, mid);
+            prev = mid;
+          } else prev = null;
+        }
+        stakes.push({ x: cur.x, y: cur.ground, z: cur.z, yaw: cur.yaw, flag: rng.chance(0.08) });
+        if (prev && s - prev.s < 10) addTape(prev, cur);
         prev = cur;
+        cur = null;
       }
     }
     const stakeGeo = new BoxGeometry(0.035, 1, 0.035);
@@ -1023,13 +1055,13 @@ export class World {
       const nearGate = gates.some((g) => Math.abs(g - s) < 8);
       const side = () => (rng.chance(0.5) ? -1 : 1);
       // Root clusters coming out of the cut bank and the edges.
-      if (rng.chance(0.07)) put('root', s, side() * (hw + rng.range(0.5, 1.8)), rng.range(0.5, 0.85), 0.08, 0, yaw + rng.range(-0.6, 0.6));
+      if (rng.chance(0.07)) put('root', s, side() * (hw + rng.range(1.0, 2.2)), rng.range(0.5, 0.85), 0.08, 0, yaw + rng.range(-0.6, 0.6));
       // Loose stones and leaf-covered rocks on the edges.
-      if (rng.chance(0.4)) put('pebble', s, side() * (hw + rng.range(0.15, 1.6)), rng.range(0.07, 0.22), 0.3);
+      if (rng.chance(0.4)) put('pebble', s, side() * (hw + rng.range(0.35, 1.8)), rng.range(0.07, 0.22), 0.3);
       // Branches and twigs, some right at the edge.
-      if (rng.chance(0.3 * ug)) put('branch', s, side() * (hw + rng.range(0.2, 1.2) + Math.pow(rng.next(), 2) * 20), rng.range(0.6, 1.2), 0.02);
-      // Logs lying along the edge of the bench, like on a built trail.
-      if (!nearGate && rng.chance(0.035 * ug)) put('edgeLog', s, side() * (hw + rng.range(0.55, 1.0)), rng.range(0.45, 0.6), 0.25, 0, yaw + Math.PI / 2 + rng.range(-0.12, 0.12));
+      if (rng.chance(0.3 * ug)) put('branch', s, side() * (hw + rng.range(0.7, 1.5) + Math.pow(rng.next(), 2) * 20), rng.range(0.6, 1.2), 0.02);
+      // Logs lying along the edge of the bench, like on a built trail, outside the corridor the riders use.
+      if (!nearGate && rng.chance(0.035 * ug)) put('edgeLog', s, side() * (hw + rng.range(1.35, 1.8)), rng.range(0.45, 0.6), 0.25, 0, yaw + Math.PI / 2 + rng.range(-0.12, 0.12));
       for (const sd of [-1, 1]) {
         // Ferns and bushes right at the trail edge.
         if (!nearGate && rng.chance(0.6 * ug)) {
@@ -1079,11 +1111,13 @@ export class World {
         const s = s0 + rng.next() * 30;
         const hw = tr.halfWidthAt(s);
         const side = rng.chance(0.5) ? -1 : 1;
-        const d = side * (hw + 1.2 + Math.pow(rng.next(), 1.3) * reach);
+        const d = side * (hw + 1.8 + Math.pow(rng.next(), 1.3) * reach);
         tr.pointXZ(s, d, p);
         const gw = this.sampleGrid(this.gGrass, 1, 0, p.x, p.z);
-        if (rng.next() > gw * gw * 1.2) continue;
-        pts.push(p.x, this.groundSD(s, d) - 0.04, p.z, rng.range(0.7, 1.4) * (0.6 + 0.4 * gw), rng.range(0, 6.28));
+        // Sparse, uneven tufts: only where the grass layer is strong, thinned by a fine patch noise.
+        const patch = smoothstep(-0.1, 0.45, fbm2(p.x * 0.35, p.z * 0.35, tr.seed + 77, 2));
+        if (rng.next() > gw * gw * gw * 1.3 * patch) continue;
+        pts.push(p.x, this.groundSD(s, d) - 0.04, p.z, rng.range(0.5, 1.6) * (0.6 + 0.4 * gw), rng.range(0, 6.28));
       }
       this.grass.addChunk(pts);
     }
@@ -1091,44 +1125,101 @@ export class World {
 
   // ------------------------------------------------------------------ backdrop
 
-  /** Forested ridges around the valley, far enough that the fog turns them blue-grey. */
+  /**
+   * Distant mountains: a ring of terrain around the valley with ridged noise (sharp crests, eroded gullies), forest on
+   * the lower slopes, rock and some snow higher up. The scene fog would turn them into flat grey shapes, so they
+   * have their own aerial perspective: the lit colour fades exponentially with distance into the colour of the sky
+   * at the horizon, and the contrast drops with it.
+   */
   private buildBackdrop() {
     const tr = this.track;
-    const mat = new MeshStandardMaterial({ color: 0x2f3a2c, roughness: 1 });
-    const rockMat = new MeshStandardMaterial({ color: 0x5b5f62, roughness: 1 });
     const midX = (tr.px[0] + tr.px[tr.n - 1]) / 2;
     const midZ = (tr.pz[0] + tr.pz[tr.n - 1]) / 2;
-    const span = Math.abs(tr.pz[tr.n - 1] - tr.pz[0]);
-    const peaks = new Object3D();
-    let seed = tr.seed;
-    const rnd = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296);
-    for (let i = 0; i < 26; i++) {
-      const a = (i / 26) * Math.PI * 2 + rnd() * 0.2;
-      const r = span * 0.75 + 900 + rnd() * 600;
-      const h = 380 + rnd() * 650;
-      const w = 500 + rnd() * 500;
-      const x = midX + Math.cos(a) * r * 0.8;
-      const z = midZ + Math.sin(a) * r;
-      const base = tr.yAtZ(z) - 60;
-      const g = new ConeGeometry(w, h, 28, 10);
-      // Uneven ridge lines instead of perfect cones.
-      const p = g.attributes.position;
-      const sd = tr.seed + i * 101;
-      for (let k = 0; k < p.count; k++) {
-        const px = p.getX(k);
-        const py = p.getY(k);
-        const pz = p.getZ(k);
-        const n = fbm2(px * 0.004 + i, pz * 0.004, sd, 4);
-        const f = 1 + n * 0.45;
-        p.setXYZ(k, px * f, py + n * h * 0.12, pz * f);
+    const span = Math.hypot(tr.px[tr.n - 1] - tr.px[0], tr.pz[tr.n - 1] - tr.pz[0]);
+    const r0 = span * 0.5 + 1150;
+    const r1 = 12000;
+    const RINGS = 56;
+    const SEGS = 360;
+    const valley = tr.yAtZ(midZ) - 40;
+    const seed = tr.seed;
+    const ridged = (x: number, z: number) => {
+      let a = 0.5;
+      let f = 1 / 2600;
+      let sum = 0;
+      let w = 1;
+      for (let o = 0; o < 6; o++) {
+        const n = 1 - Math.abs(noise2(x * f, z * f, seed + 300 + o));
+        const v = n * n * w;
+        sum += v * a;
+        w = Math.min(1, v * 1.6);
+        a *= 0.5;
+        f *= 2.05;
       }
-      g.computeVertexNormals();
-      const cone = new Mesh(g, rnd() < 0.3 ? rockMat : mat);
-      cone.position.set(x, base + h / 2, z);
-      cone.rotation.y = rnd() * 3;
-      peaks.add(cone);
+      return sum;
+    };
+    const pos = new Float32Array((RINGS + 1) * SEGS * 3);
+    const hgt = new Float32Array((RINGS + 1) * SEGS);
+    for (let i = 0; i <= RINGS; i++) {
+      const u = i / RINGS;
+      const r = r0 * Math.pow(r1 / r0, Math.pow(u, 1.15));
+      for (let j = 0; j < SEGS; j++) {
+        const a = (j / SEGS) * Math.PI * 2;
+        const x = midX + Math.cos(a) * r;
+        const z = midZ + Math.sin(a) * r;
+        // Rise from the valley floor at the inner edge to high ridges a few kilometres out.
+        const rise = smoothstep(0, 2600, r - r0);
+        const big = 0.55 + 0.45 * fbm2(x / 9000, z / 9000, seed + 290, 2);
+        const h = valley - 60 + rise * (380 + 1500 * big * ridged(x, z)) + 120 * fbm2(x / 900, z / 900, seed + 291, 3) * (0.3 + rise);
+        const k = i * SEGS + j;
+        pos[k * 3] = x;
+        pos[k * 3 + 1] = h;
+        pos[k * 3 + 2] = z;
+        hgt[k] = h - valley;
+      }
     }
-    this.group.add(peaks);
+    const idx: number[] = [];
+    for (let i = 0; i < RINGS; i++)
+      for (let j = 0; j < SEGS; j++) {
+        const a = i * SEGS + j;
+        const b = i * SEGS + ((j + 1) % SEGS);
+        const c = a + SEGS;
+        const d = b + SEGS;
+        idx.push(a, c, b, b, c, d);
+      }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(pos, 3));
+    g.setAttribute('height', new BufferAttribute(hgt, 1));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    const sky = this.assets.skyInfo(new Vector3(0, 1, 0));
+    const haze = sky.horizon.clone();
+    const hl = Math.max(haze.r, haze.g, haze.b);
+    if (hl > 0) haze.multiplyScalar(Math.min(1.6, 1.1 / hl));
+    const mat = new MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
+    mat.fog = false;
+    const h = attribute('height', 'float');
+    const slope = normalWorld.y;
+    const nz = mx_noise_float(positionWorld.mul(1 / 180)).mul(0.5).add(0.5);
+    // Conifer forest, alpine meadow above the tree line, rock on steep ground and high up, snow on the highest flat parts.
+    const forest = vec3(0.028, 0.045, 0.022);
+    const meadow = vec3(0.12, 0.14, 0.07);
+    const rock = vec3(0.2, 0.19, 0.17);
+    const snow = vec3(0.85, 0.87, 0.9);
+    const treeLine = float(700).add(nz.mul(220));
+    let col = mix(forest, meadow, smoothstepNode(treeLine, treeLine.add(160), h));
+    col = mix(col, rock, smoothstepNode(0.82, 0.62, slope).max(smoothstepNode(1050, 1300, h.add(nz.mul(200)))));
+    col = mix(col, snow, smoothstepNode(1350, 1500, h.add(nz.mul(250))).mul(smoothstepNode(0.55, 0.75, slope)));
+    mat.colorNode = col;
+    // Aerial perspective.
+    const dist = positionWorld.sub(cameraPosition).length();
+    const air = float(1).sub(dist.mul(-1 / 5200).exp());
+    mat.outputNode = vec4(mix(output.rgb, vec3(haze.r, haze.g, haze.b), air.mul(0.92)), 1);
+    const m = new Mesh(g, mat);
+    m.name = 'mountains';
+    m.receiveShadow = false;
+    m.castShadow = false;
+    this.group.add(m);
   }
 
   dispose() {
