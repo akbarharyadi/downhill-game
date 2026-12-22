@@ -13,6 +13,11 @@ import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bik
 import { AiController, makeAiProfiles } from './ai/ai';
 import { InputManager, isTouchDevice } from './input/input';
 import { emptyInput, type RiderInput } from './input/types';
+import { ContactSystem, CONTACT, bodyOf, bounce, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
+import { startSlot } from './physics/grid';
+import type { Neighbour } from './ai/ai';
+import { checkHit, type TrailPoint } from './net/validate';
+import type { HitData } from './net/protocol';
 import type { AssetLibrary } from './assets/library';
 import type { GameAudio } from './audio/audio';
 import { UI } from './ui/ui';
@@ -40,6 +45,14 @@ interface RiderEntry {
   lastStateAt: number;
   /** Host: the most progress (track s) that this remote rider could really have made. */
   credS: number;
+  /** Rider-to-rider contact body. */
+  contact: ContactRider;
+  /** For the AI: where this rider is. */
+  nb: Neighbour;
+  /** Riders we own: our recent positions, to check hit messages. */
+  trail: TrailPoint[];
+  /** Riders we own: when we last accepted a hit from each attacker (ms). */
+  hitAt: Map<string, number>;
 }
 
 interface Settings {
@@ -58,7 +71,6 @@ const STEP = 1 / 120;
 /** Fastest progress along the track (m/s) that the host believes from a remote rider. The ground limit is 48. */
 const MAX_PROGRESS_SPEED = 40; // honest top speed with boost is about 33 m/s
 const COUNTDOWN = 3.5;
-const LANES = [-1.1, 1.1, -3.2, 3.2, -2.1, 2.1];
 
 const RIDER_NAMES = ['Rider', 'Shredder', 'Dropper', 'Flowline'];
 
@@ -119,6 +131,17 @@ export class Game {
   private lastCamPos = new Vector3();
   private fps = 60;
   private lastHudTime = 0;
+  private contact = new ContactSystem();
+  private neighbours: Neighbour[] = [];
+  /** Hits we claimed: award the takedown when the victim's own state shows the crash. */
+  private pendingTakedowns: { attacker: RiderEntry; victimId: string; until: number }[] = [];
+  /** Last hit message sent per attacker and victim (ms). */
+  private hitSentAt = new Map<string, number>();
+  private hitStats = { sent: 0, received: 0, accepted: 0, bumped: 0, ignored: 0, lastIgnored: '' };
+  private contactLog: string[] = [];
+  /** Debug hook: hold the local rider still (until it is knocked down). */
+  private debugHold = false;
+  private tmpVel = { x: 0, z: 0 };
 
   constructor(
     private r: Renderer,
@@ -280,6 +303,7 @@ export class Game {
     });
     this.input.bindTouch(this.ui.touchRoot);
     if (this.debug) this.installDebugApi();
+    if (this.debug) this.installContactDebug();
   }
 
   private setPaused(p: boolean) {
@@ -397,6 +421,7 @@ export class Game {
         this.resultsFinal = final;
         if (this.phase === 'results') this.showResults();
       },
+      hit: (from, to, h) => this.onNetHit(from, to, h),
       left: (id) => this.removeRider(id),
       hostLost: () => {
         this.hostLost = true;
@@ -460,6 +485,11 @@ export class Game {
     this.riders = [];
     this.local = null;
     this.autopilot = null;
+    this.pendingTakedowns = [];
+    this.hitSentAt.clear();
+    this.contact.reset();
+    this.contactLog = [];
+    this.debugHold = false;
     this.ui.resetHud();
   }
 
@@ -484,28 +514,43 @@ export class Game {
         score: 0,
         lastStateAt: performance.now(),
         credS: tr.startS,
+        contact: { id: p.id, name: p.name, sim: null, pose: emptyPose(), vx: 0, vz: 0, active: false },
+        nb: { id: p.id, s: tr.startS, d: 0, x: 0, z: 0, speed: 0, active: false },
+        trail: [],
+        hitAt: new Map(),
       };
-      const lane = LANES[p.slot % LANES.length];
+      entry.contact.pose = entry.pose;
+      // Start grid: two riders per row, so no two bikes overlap at the gate.
+      const slot = startSlot(tr, p.slot);
       if (p.id === this.selfId || (p.ai && simulateAi)) {
         const sim = new BikeSim(tr);
-        sim.lane = lane;
-        sim.placeAt(tr.startS, lane, 0);
+        sim.lane = slot.d;
+        sim.placeAt(slot.s, slot.d, 0);
         entry.sim = sim;
+        entry.contact.sim = sim;
         entry.kind = p.id === this.selfId ? 'local' : 'ai';
-        if (entry.kind === 'ai') entry.ctl = new AiController(tr, sim, profiles[aiIndex++ % profiles.length]);
+        if (entry.kind === 'ai') {
+          entry.ctl = new AiController(tr, sim, profiles[aiIndex++ % profiles.length]);
+          entry.ctl.selfId = p.id;
+          entry.ctl.others = this.neighbours;
+        }
         sim.pose(entry.pose);
       } else {
         entry.buffer = new SnapshotBuffer();
-        // Until the first state arrives, show them on the start line.
-        const pt = tr.pointXZ(tr.startS, lane);
-        Object.assign(entry.pose, emptyPose(), { x: pt.x, z: pt.z, y: tr.surface(pt.x, pt.z, 0).h, yaw: tr.yawAt(tr.startS), s: tr.startS });
+        // Until the first state arrives, show them on the start grid.
+        const pt = tr.pointXZ(slot.s, slot.d);
+        Object.assign(entry.pose, emptyPose(), { x: pt.x, z: pt.z, y: tr.surface(pt.x, pt.z, 0).h, yaw: tr.yawAt(slot.s), s: slot.s });
       }
       view.update(entry.pose, 0);
       this.riders.push(entry);
       if (entry.kind === 'local') this.local = entry;
     }
+    this.neighbours.length = 0;
+    for (const r of this.riders) this.neighbours.push(r.nb);
     if (this.local?.sim) {
       this.autopilot = new AiController(tr, this.local.sim, { skill: 1.0, style: 0.7, line: 0, seed: 99 });
+      this.autopilot.selfId = this.local.id;
+      this.autopilot.others = this.neighbours;
     }
     this.raceTime = 0;
     // Wall-clock countdown, so slow frames do not delay the start relative to other peers.
@@ -657,6 +702,7 @@ export class Game {
     for (const r of this.riders) {
       if (r.ctl && r.sim) r.ctl.rubber = clamp((ls - r.sim.s) / 900, -0.1, 0.12);
     }
+    this.updateNeighbours(now);
 
     // Fixed-step simulation for riders we own.
     if (input.reset && local?.sim) local.sim.requestReset();
@@ -674,10 +720,12 @@ export class Game {
         else if (r.sim.finished) inp = this.coastInput();
         else if (this.autopilotOn && this.autopilot) inp = this.autopilot.update(STEP);
         else inp = input;
-        r.sim.step(inp, STEP, locked);
+        const held = this.debugHold && r === local && !r.sim.crashed;
+        r.sim.step(inp, STEP, locked || held);
         if (r.sim.events.length) this.handleEvents(r, r.sim.events);
         r.sim.events.length = 0;
       }
+      if (!locked) this.contactStep(now);
     }
     if (steps === 10) this.acc = 0;
 
@@ -694,6 +742,7 @@ export class Game {
       }
       r.view.update(r.pose, dt);
     }
+    this.afterContactFrame(now);
 
     // Camera, sun, speed effects, audio.
     if (local) {
@@ -727,7 +776,7 @@ export class Game {
         if (this.phase === 'results') this.cam.orbit(p, this.clock);
         else this.cam.update(p, dt, p.boosting);
       }
-      // Riders do not collide; another rider that overlaps the helmet camera is not drawn.
+      // Another rider close to the helmet camera (leaning on us) is not drawn.
       if (usingHelmet) {
         const cp = this.r.camera.position;
         for (const r of this.riders) {
@@ -885,6 +934,273 @@ export class Game {
           ` · ${Math.round(this.fps)} fps`,
       );
     }
+  }
+
+  // ================================================================== rider contact
+
+  /** Where every rider is, for the AI traffic logic, and the contact state of the remote riders. */
+  private updateNeighbours(now: number) {
+    const tr = this.track;
+    for (const r of this.riders) {
+      const nb = r.nb;
+      if (r.sim) {
+        nb.s = r.sim.s;
+        nb.d = r.sim.d;
+        nb.x = r.sim.pos.x;
+        nb.z = r.sim.pos.z;
+        nb.speed = r.sim.speed;
+        nb.active = !r.sim.crashed && r.sim.ghostTimer <= 0 && !r.sim.finished;
+      } else {
+        const p = r.pose;
+        const sf = tr.surface(p.x, p.z, Math.floor(p.s / TRACK_STEP), false, false);
+        nb.s = sf.s;
+        nb.d = sf.d;
+        nb.x = p.x;
+        nb.z = p.z;
+        nb.speed = p.speed;
+        // A remote rider that sends nothing for a second is not solid (we do not know where it is).
+        const fresh = now - r.lastStateAt < 1000;
+        nb.active = fresh && p.crash <= 0 && !p.ghost && r.finishTime === null;
+        r.contact.active = nb.active;
+        // Velocity: the reported speed along the bike, the sideways part from the snapshots (a shove lunge).
+        const v = r.buffer ? r.buffer.velocity(now, this.tmpVel) : { x: 0, z: 0 };
+        const fx = Math.sin(p.yaw);
+        const fz = -Math.cos(p.yaw);
+        const side = v.x * -fz + v.z * fx;
+        r.contact.vx = fx * p.speed - fz * side;
+        r.contact.vz = fz * p.speed + fx * side;
+      }
+    }
+  }
+
+  /** One fixed step of rider contact for the riders we own. */
+  private contactStep(now: number) {
+    if (this.riders.length < 2) return;
+    const list = this.riders.map((r) => r.contact);
+    this.contact.step(list, STEP);
+    for (const e of this.contact.events) this.onContactEvent(e, now);
+    this.contact.events.length = 0;
+  }
+
+  private entryOf(c: ContactRider): RiderEntry | undefined {
+    return this.riders.find((r) => r.contact === c);
+  }
+
+  private logContact(text: string) {
+    this.contactLog.push(`${this.raceTime.toFixed(2)} ${text}`);
+    if (this.contactLog.length > 40) this.contactLog.shift();
+  }
+
+  private onContactEvent(e: ContactEvent, now: number) {
+    const local = this.local;
+    switch (e.type) {
+      case 'bump': {
+        this.logContact(`bump ${e.a.id} ${e.b.id} ${e.strength.toFixed(1)}`);
+        const ea = this.entryOf(e.a);
+        const eb = this.entryOf(e.b);
+        if (ea === local || eb === local) {
+          const k = clamp(e.strength / 6, 0.2, 1);
+          this.audio.play('bump', k);
+          this.cam.bump(0.25 * k);
+          this.helmetCam.kick(0.35 * k);
+          this.input.rumble(0.35 * k, 0.6 * k, 90);
+          local?.view.impact(0.4 * k);
+        }
+        if (e.strength >= 1.5) {
+          ea?.ctl?.provoke(e.b.id);
+          eb?.ctl?.provoke(e.a.id);
+        }
+        break;
+      }
+      case 'shove': {
+        this.logContact(`shove ${e.rider.id} -> ${e.target?.id ?? 'nobody'}`);
+        const er = this.entryOf(e.rider);
+        if (er === local) {
+          this.audio.play('shove');
+          if (!e.target) this.ui.toast('Nobody in reach', 0.6);
+        }
+        if (e.target) this.entryOf(e.target)?.ctl?.provoke(e.rider.id);
+        break;
+      }
+      case 'takedown': {
+        this.logContact(`takedown ${e.attacker.id} -> ${e.victim.id} (${e.kind})`);
+        const att = this.entryOf(e.attacker);
+        const vic = this.entryOf(e.victim);
+        if (vic === local) this.input.rumble(1, 1, 500);
+        if (att?.sim && vic) this.awardTakedown(att, vic);
+        break;
+      }
+      case 'hit': {
+        const att = this.entryOf(e.attacker);
+        const vic = this.entryOf(e.victim);
+        if (!att || !vic || !this.net || this.hostLost) break;
+        const key = `${att.id}>${vic.id}`;
+        if (now - (this.hitSentAt.get(key) ?? -1e9) < 700) break;
+        this.hitSentAt.set(key, now);
+        this.logContact(`hit sent ${att.id} -> ${vic.id} rel ${e.rel.toFixed(1)}`);
+        this.hitStats.sent++;
+        this.net.sendHit(att.id, vic.id, { x: e.x, z: e.z, rel: e.rel, time: this.raceTime });
+        this.pendingTakedowns.push({ attacker: att, victimId: vic.id, until: now + 1500 });
+        break;
+      }
+      case 'selfcrash':
+        this.logContact(`selfcrash ${e.attacker.id} (${e.kind})`);
+        break;
+    }
+  }
+
+  /** Score and boost for a takedown; the HUD shows it when it is ours. */
+  private awardTakedown(att: RiderEntry, vic: RiderEntry) {
+    const sim = att.sim;
+    if (!sim) return;
+    sim.totalScore += CONTACT.takedownScore;
+    sim.boost = Math.min(1, sim.boost + CONTACT.takedownBoost);
+    att.score = sim.totalScore;
+    if (att === this.local) {
+      this.ui.trick('Takedown!', CONTACT.takedownScore);
+      this.ui.toast(`You took down ${vic.name}`, 1.6);
+      this.audio.takedown();
+    }
+  }
+
+  /** Per frame: trails of our own riders, and hits we claimed that the victim has now confirmed with a crash. */
+  private afterContactFrame(now: number) {
+    for (const r of this.riders) {
+      if (!r.sim) continue;
+      r.trail.push({ t: now, x: r.sim.pos.x, z: r.sim.pos.z });
+      while (r.trail.length && now - r.trail[0].t > 1500) r.trail.shift();
+    }
+    if (this.pendingTakedowns.length) {
+      this.pendingTakedowns = this.pendingTakedowns.filter((p) => {
+        const vic = this.riders.find((r) => r.id === p.victimId);
+        if (vic && vic.pose.crash > 0) {
+          this.logContact(`takedown confirmed ${p.attacker.id} -> ${vic.id}`);
+          this.contact.stats.takedowns++;
+          this.awardTakedown(p.attacker, vic);
+          return false;
+        }
+        return now < p.until && !!vic;
+      });
+    }
+  }
+
+  /** A hit message for a rider we own: check it against our own view, then decide the crash ourselves. */
+  private onNetHit(from: string, to: string, h: HitData) {
+    this.hitStats.received++;
+    const ignore = (why: string) => {
+      this.hitStats.ignored++;
+      this.hitStats.lastIgnored = why;
+      this.logContact(`hit from ${from} ignored: ${why}`);
+    };
+    if (this.phase !== 'race') return ignore('not racing');
+    const victim = this.riders.find((r) => r.id === to && r.sim && (r.kind === 'local' || (r.kind === 'ai' && !!this.net?.isHost)));
+    const attacker = this.riders.find((r) => r.id === from);
+    if (!victim?.sim || !attacker || attacker === victim) return ignore('unknown rider');
+    const sim = victim.sim;
+    const now = performance.now();
+    const vb = bodyOf(victim.contact, emptyBody());
+    const ab = bodyOf(attacker.contact, emptyBody());
+    const verdict = checkHit(h, {
+      trail: victim.trail,
+      victim: { x: vb.x, z: vb.z, vx: vb.vx, vz: vb.vz, canCrash: vb.active },
+      attacker: ab.active || attacker.sim ? { x: ab.x, z: ab.z, vx: ab.vx, vz: ab.vz } : null,
+      raceTime: this.raceTime,
+      now,
+      lastAcceptedAt: victim.hitAt.get(from),
+    });
+    if (!verdict.ok) return ignore(verdict.reason);
+    victim.hitAt.set(from, now);
+    // Our own judgement: the attacker at the claimed point, closing along the normal at the speed we accept.
+    ab.x = h.x;
+    ab.z = h.z;
+    ab.y = vb.y;
+    ab.vx = vb.vx + verdict.nx * verdict.rel;
+    ab.vz = vb.vz + verdict.nz * verdict.rel;
+    ab.lx = ab.lz = 0;
+    const j = judge(ab, vb, verdict.nx, verdict.nz);
+    const dv = bounce(verdict.rel);
+    if (j.attacker !== 0 || !j.crashVictim) {
+      this.hitStats.bumped++;
+      sim.applyImpulse(verdict.nx * dv * 0.5, verdict.nz * dv * 0.5);
+      this.logContact(`hit from ${from} only a bump (rel ${verdict.rel.toFixed(1)})`);
+      return;
+    }
+    sim.applyImpulse(verdict.nx * dv, verdict.nz * dv);
+    if (sim.knockDown(`Taken down by ${attacker.name}`)) {
+      this.hitStats.accepted++;
+      this.contact.stats.takedowns++;
+      this.logContact(`takedown by hit ${from} -> ${to} (${j.kind}, rel ${verdict.rel.toFixed(1)})`);
+      if (victim === this.local) this.input.rumble(1, 1, 500);
+    }
+  }
+
+  /** Debug and test hooks for rider contact (added to window.__downhill). */
+  private installContactDebug() {
+    const w = window as unknown as { __downhill?: Record<string, unknown> };
+    const api = w.__downhill ?? (w.__downhill = {});
+    const placeSim = (sim: BikeSim, s: number, d: number, speed: number) => {
+      sim.placeAt(s, d, speed);
+      sim.ghostTimer = 0;
+      sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s).length - 1;
+    };
+    Object.assign(api, {
+      contactState: () => ({
+        stats: { ...this.contact.stats },
+        hits: { ...this.hitStats },
+        deepest: this.riders.length > 1 ? this.contact.deepest(this.riders.map((r) => r.contact)) : null,
+        log: [...this.contactLog],
+        hold: this.debugHold,
+        riders: this.riders.map((r) => ({
+          id: r.id,
+          name: r.name,
+          kind: r.kind,
+          s: Math.round(r.nb.s * 100) / 100,
+          d: Math.round(r.nb.d * 100) / 100,
+          crash: r.pose.crash,
+          ghost: r.pose.ghost,
+          active: r.nb.active,
+          score: r.sim?.totalScore ?? r.score,
+          shoveCooldown: r.sim ? Math.max(0, Math.round(r.sim.shoveCooldown * 100) / 100) : null,
+        })),
+      }),
+      /** Put the local rider at track position s, lateral d, with a speed. */
+      place: (s: number, d: number, speed = 0) => {
+        if (this.local?.sim) placeSim(this.local.sim, s, d, speed);
+      },
+      /** Hold the local rider still until it is knocked down. */
+      hold: (on: boolean) => {
+        this.debugHold = on;
+      },
+      /**
+       * Put the local rider and an AI rider we simulate side by side: the AI `gap` metres (centre to centre) to the
+       * `side` of the local rider, both at `speed`. Returns the side.
+       */
+      sideBySide: (o: { id?: string; gap?: number; speed?: number; s?: number; side?: 'left' | 'right' } = {}) => {
+        const local = this.local?.sim;
+        const other = this.riders.find((r) => (o.id ? r.id === o.id : r.kind === 'ai') && r.sim);
+        if (!local || !other?.sim) return null;
+        const s = o.s ?? Math.max(this.track.startS + 60, local.s);
+        const gap = o.gap ?? 1;
+        const sign = o.side === 'left' ? -1 : 1;
+        const hw = this.track.halfWidthAt(s);
+        const mid = this.track.lineAt(s);
+        const dl = sign > 0 ? clamp(mid - gap / 2, -hw + 0.4, hw - 0.4 - gap) : clamp(mid + gap / 2, -hw + 0.4 + gap, hw - 0.4);
+        placeSim(local, s, dl, o.speed ?? 12);
+        placeSim(other.sim, s, dl + sign * gap, o.speed ?? 12);
+        return { id: other.id, side: sign > 0 ? 'right' : 'left', local: dl, other: dl + sign * gap, hw };
+      },
+      /** Put the local rider `gap` metres beside another rider (any kind) as we see it now. */
+      placeBeside: (id: string, gap = 1, speed?: number) => {
+        const local = this.local?.sim;
+        const other = this.riders.find((r) => r.id === id);
+        if (!local || !other) return null;
+        const hw = this.track.halfWidthAt(other.nb.s);
+        const side = other.nb.d - gap > -hw + 0.3 ? -1 : 1;
+        placeSim(local, other.nb.s, other.nb.d + side * gap, speed ?? other.pose.speed);
+        // From the local rider, the other one is on the opposite side.
+        return { side: side < 0 ? 'right' : 'left', s: other.nb.s, d: other.nb.d + side * gap, otherD: other.nb.d };
+      },
+    });
   }
 
   // ================================================================== results

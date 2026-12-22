@@ -12,10 +12,12 @@ const KEYS = {
   spin: ['KeyK'],
   grab: ['KeyL'],
   reset: ['KeyR'],
+  shoveLeft: ['KeyQ'],
+  shoveRight: ['KeyE'],
   camera: ['KeyC'],
 };
 
-type TouchKey = 'left' | 'right' | 'pedal' | 'brake' | 'jump' | 'boost' | 'flip' | 'spin' | 'grab';
+type TouchKey = 'left' | 'right' | 'pedal' | 'brake' | 'jump' | 'boost' | 'flip' | 'spin' | 'grab' | 'shove';
 
 /** Merges keyboard, gamepad and touch into one RiderInput each frame. */
 export class InputManager {
@@ -66,6 +68,10 @@ export class InputManager {
     let grab = k('grab');
     let reset = k('reset');
     let cam = k('camera');
+    const sl = k('shoveLeft');
+    const sr = k('shoveRight');
+    let shove = sl || sr;
+    let shoveDir = sr && !sl ? 1 : sl && !sr ? -1 : 0;
 
     const pad = this.pad();
     if (pad) {
@@ -84,7 +90,12 @@ export class InputManager {
       flip ||= b(2);
       spin ||= b(1);
       grab ||= b(3);
-      boost ||= b(5) || b(4);
+      boost ||= b(5);
+      // LB shoves: to the side of the stick, else toward the nearest rider.
+      if (b(4)) {
+        if (!shove) shoveDir = Math.abs(ax) > 0.5 ? Math.sign(ax) : 0;
+        shove = true;
+      }
       reset ||= b(8);
       cam ||= b(11);
     }
@@ -100,6 +111,10 @@ export class InputManager {
       flip ||= this.touch.has('flip');
       spin ||= this.touch.has('spin');
       grab ||= this.touch.has('grab');
+      if (this.touch.has('shove')) {
+        if (!shove) shoveDir = 0;
+        shove = true;
+      }
     }
 
     o.steer = clamp(steer, -1, 1);
@@ -111,6 +126,8 @@ export class InputManager {
     o.flip = flip;
     o.spin = spin;
     o.grab = grab;
+    o.shove = shove;
+    o.shoveDir = shoveDir;
     o.reset = reset && !this.resetLatch;
     this.resetLatch = reset;
     this.cameraPressed = cam && !this.cameraLatch;

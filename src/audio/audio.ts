@@ -1,6 +1,6 @@
 import { clamp } from '../util/math';
 
-type OneShot = 'land' | 'crash' | 'boost' | 'beep';
+type OneShot = 'land' | 'crash' | 'boost' | 'beep' | 'bump' | 'shove';
 
 /** Extra per-frame inputs for the riding sounds. */
 export interface RideSoundInput {
@@ -249,7 +249,27 @@ export class GameAudio {
         if (this.sample('beep', amount > 1 ? 1 : 0.7)) return;
         this.tone(amount > 1 ? 988 : 659, amount > 1 ? 0.6 : 0.18, 0.25, 'square');
         break;
+      case 'bump': {
+        // Bodies and bars knock together: a dull thud and a short rattle.
+        const a = clamp(amount, 0.2, 1);
+        this.tone(160, 0.12, 0.35 * a, 'sine', 70);
+        this.noiseBurst(0.09, 1400, 0.22 * a, 'bandpass', 900);
+        this.tone(520, 0.05, 0.05 * a, 'square', 430, 0.02);
+        break;
+      }
+      case 'shove':
+        // A short grunt of effort and air.
+        this.noiseBurst(0.18, 700, 0.18, 'bandpass', 1600);
+        this.tone(190, 0.1, 0.12, 'sawtooth', 120);
+        break;
     }
+  }
+
+  /** A takedown: a low hit and a rising sting. */
+  takedown() {
+    if (!this.ctx) return;
+    this.tone(110, 0.2, 0.4, 'sine', 50);
+    [392, 523, 784].forEach((f, i) => this.tone(f, 0.14, 0.15, 'square', undefined, 0.05 + i * 0.06));
   }
 
   trick(score: number) {
