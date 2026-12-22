@@ -42,7 +42,7 @@ Every host below serves the contents of `dist/`. No server code or rewrites are 
 ### GitHub Pages
 
 1. In the repository settings, set Pages > Source to "GitHub Actions".
-2. Add `.github/workflows/pages.yml`:
+2. The workflow is in `.github/workflows/pages.yml`:
 
 ```yaml
 name: Deploy to GitHub Pages
@@ -58,17 +58,17 @@ jobs:
     runs-on: ubuntu-latest
     environment: github-pages
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run build
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
 ```
 
 ### Netlify
