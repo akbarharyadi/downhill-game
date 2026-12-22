@@ -28,6 +28,8 @@ import { fbm2, noise2 } from '../util/noise';
 import { Rng } from '../util/rng';
 import { registerCutout, splatMaterial, surfaceMaterial } from './materials';
 import { Forest, type Impostor } from './forest';
+import { raceCourse } from '../race/course';
+import { inZone, venueZones } from './venueLayout';
 import { GrassField } from './grass';
 
 /** World detail that depends on the quality setting. */
@@ -81,6 +83,8 @@ export class World {
   private forest: Forest;
   private grass: GrassField;
   private props: PropChunk[] = [];
+  /** With the venue dressing: the fence posts (ground height y) and the tape spans, drawn by the Venue instead of the code-made tape. */
+  tapePlan: { stakes: { x: number; y: number; z: number; yaw: number }[]; spans: { ax: number; ay: number; az: number; bx: number; by: number; bz: number }[] } | null = null;
   private terrainMat!: Material;
   // Terrain grid, kept for height and weight lookups.
   private gRows = 0;
@@ -200,7 +204,7 @@ export class World {
   }
 
   /** Visible ground height at track coordinates (s, d): the corridor mesh near the trail, the terrain grid beyond it. */
-  private groundSD(s: number, d: number): number {
+  groundSD(s: number, d: number): number {
     const tr = this.track;
     if (Math.abs(d) < tr.halfWidthAt(s) + OUTER_E[OUTER_E.length - 1] - 1.5) return this.meshY(s, d);
     const p = tr.pointXZ(s, d);
@@ -246,6 +250,7 @@ export class World {
       }
     }
     this.planCanopy();
+    this.clearVenueTrees();
     for (let t = 0; t < this.treeXZ.length; t += 6) {
       const key = this.cellKey(this.treeXZ[t], this.treeXZ[t + 1]);
       this.forestCells.set(key, (this.forestCells.get(key) ?? 0) + 1);
@@ -288,6 +293,69 @@ export class World {
   private canopyAt(x: number, z: number): number {
     if (this.track.isClearing(x, z)) return 0;
     return smoothstep(0.4, 2.2, this.forestDensityAt(x, z));
+  }
+
+  /**
+   * The venue start and finish arena stand in the forest: the decorative trees (far forest and canopy, no collision) in their
+   * footprint are left out. The collision trees of the track stay (they are part of the physics) and the track already keeps
+   * them 22 m from the gates.
+   */
+  private clearVenueTrees() {
+    const v = this.assets.venue();
+    if (!v.start && !v.finish) return;
+    const tr = this.track;
+    const spots = [
+      v.finish ? { s: tr.finishS, back: 14, front: 26, side: 17 } : null,
+      v.start ? { s: tr.startS, back: 14, front: 20, side: 9 } : null,
+    ].filter((x): x is { s: number; back: number; front: number; side: number } => !!x);
+    const pts = spots.map((sp) => tr.pointXZ(sp.s, 0));
+    const t = this.treeXZ;
+    const out: number[] = [];
+    for (let i = 0; i < t.length; i += 6) {
+      const kind = t[i + 5];
+      let drop = false;
+      if (kind === 1 || kind === 3) {
+        for (let k = 0; k < spots.length && !drop; k++) {
+          if (Math.hypot(t[i] - pts[k].x, t[i + 1] - pts[k].z) > 60) continue;
+          const nr = tr.nearestScan(t[i], t[i + 1], this.xAtZ(t[i + 1]).i, 120);
+          const rel = nr.s - spots[k].s;
+          drop = rel > -spots[k].back && rel < spots[k].front && Math.abs(nr.d) < spots[k].side;
+        }
+      }
+      if (!drop) out.push(t[i], t[i + 1], t[i + 2], t[i + 3], t[i + 4], t[i + 5]);
+    }
+    this.treeXZ = out;
+  }
+
+  /** Tree positions in 4 m cells (built on first use), for blockedAt. */
+  private treeGrid: Map<number, number[]> | null = null;
+
+  /** True when a tree trunk or a collision obstacle stands within `r` metres of the world point (the venue keeps its crowd clear of them). */
+  blockedAt(x: number, z: number, r: number): boolean {
+    if (!this.treeGrid) {
+      const g = new Map<number, number[]>();
+      const t = this.treeXZ;
+      for (let i = 0; i < t.length; i += 6) {
+        const key = Math.floor(t[i] / 4) * 65536 + Math.floor(t[i + 1] / 4);
+        const list = g.get(key);
+        if (list) list.push(i);
+        else g.set(key, [i]);
+      }
+      this.treeGrid = g;
+    }
+    const cx = Math.floor(x / 4);
+    const cz = Math.floor(z / 4);
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dz = -1; dz <= 1; dz++) {
+        const list = this.treeGrid.get((cx + dx) * 65536 + (cz + dz));
+        if (!list) continue;
+        for (const i of list) {
+          // A trunk is about 0.3 m wide per metre of tree scale; the crown does not matter for standing room.
+          if (Math.hypot(this.treeXZ[i] - x, this.treeXZ[i + 1] - z) < r + 0.3 * Math.min(this.treeXZ[i + 3], 1.4)) return true;
+        }
+      }
+    for (const o of this.track.obstacles) if (Math.hypot(o.x - x, o.z - z) < r + (o.r ?? 0.4)) return true;
+    return false;
   }
 
   /** Trees per 10 m cell around (x, z), smoothed over the neighbours. */
@@ -775,8 +843,19 @@ export class World {
     const tr = this.track;
     const rng = new Rng(tr.seed ^ 0x7a9e);
     const gates = [tr.startS + 6, ...tr.checkpoints, tr.finishS];
+    // With the venue course dressing, fences and arena barriers stand at the start, the splits and the finish (no tape
+    // there), and every crowd spot has tape. The dressing draws the posts and the tape (see Venue).
+    const dress = !!this.assets.venue().dressing;
+    const course = dress ? raceCourse(tr) : null;
+    const zones = course ? venueZones(tr, course) : null;
     const taped = (s: number) =>
-      Math.abs(tr.bankAt(s)) > 0.17 || tr.inJumpZone(s) || gates.some((g) => s > g - 40 && s < g + 25) || noise2(s / 60, 0.5, tr.seed + 81) > 0.25;
+      !(zones && inZone(zones.noTape, s)) &&
+      (Math.abs(tr.bankAt(s)) > 0.17 ||
+        tr.inJumpZone(s) ||
+        gates.some((g) => s > g - 40 && s < g + 25) ||
+        noise2(s / 60, 0.5, tr.seed + 81) > 0.25 ||
+        (course !== null && course.crowd.some((c) => Math.abs(s - c) < 22)));
+    const spans: { ax: number; ay: number; az: number; bx: number; by: number; bz: number }[] = [];
     const stakes: { x: number; y: number; z: number; yaw: number; flag: boolean }[] = [];
     const tapePos: number[] = [];
     const tapeUv: number[] = [];
@@ -798,6 +877,7 @@ export class World {
       let prev: { x: number; y: number; z: number; s: number } | null = null;
       let along = 0;
       const addTape = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => {
+        spans.push({ ax: a.x, ay: a.y - H, az: a.z, bx: b.x, by: b.y - H, bz: b.z });
         // Tape between two stakes, sagging a little in the middle.
         const segs = 4;
         const len = Math.hypot(b.x - a.x, b.z - a.z);
@@ -849,6 +929,10 @@ export class World {
         prev = cur;
         cur = null;
       }
+    }
+    if (dress) {
+      this.tapePlan = { stakes: stakes.map((st) => ({ x: st.x, y: st.y, z: st.z, yaw: st.yaw })), spans };
+      return;
     }
     const stakeGeo = new BoxGeometry(0.035, 1, 0.035);
     stakeGeo.translate(0, 0.42, 0);
@@ -930,9 +1014,11 @@ export class World {
 
   private buildGates() {
     const tr = this.track;
-    this.gate(tr.startS + 6, 'DOWNHILL  START', '#121821', '#ffd23f');
+    // The venue start and finish bring their own gantries.
+    const venue = this.assets.venue();
+    if (!venue.start) this.gate(tr.startS + 6, 'DOWNHILL  START', '#121821', '#ffd23f');
     tr.checkpoints.forEach((s, i) => this.gate(s, `CHECKPOINT ${i + 1}`, '#0e5bd8', '#ffffff'));
-    this.gate(tr.finishS, 'FINISH', '#d81e3c', '#ffffff');
+    if (!venue.finish) this.gate(tr.finishS, 'FINISH', '#d81e3c', '#ffffff');
   }
 
   // ------------------------------------------------------------------ rocks, stones, roots and props
