@@ -26,6 +26,7 @@ import { MotionWatch, REF_FLOOR, believedTime, checkHit, checkSplit, creditedPro
 import type { HitData, HotSeatInfo } from './net/protocol';
 import type { GameMode } from './physics/tuning';
 import { RaceRun } from './race/run';
+import { Juice, juiceQuality } from './render/juice';
 import { applyAssists, isAssisted, parseAssists, washWarning, PRESETS, type Assists } from './race/assist';
 import { dailyKeyOfText, dailySeed, dailySeedText, dayKey } from './race/daily';
 import type { Challenge } from './race/link';
@@ -203,6 +204,11 @@ export class Game {
   private runAssists: Assists = { ...PRESETS.pro };
   private washAt = 0;
   private challengeNext: Challenge | null = null;
+  /** Roost, landing dust, fern bend and camera shake. */
+  private juice!: Juice;
+  private roughUntil = 0;
+  /** Background assets: the models are being applied (decoded, then the world is built again). */
+  private upgrading: Promise<void> | null = null;
 
   constructor(
     private r: Renderer,
@@ -242,6 +248,8 @@ export class Game {
       riderName: () => this.playerName(),
     });
     this.hub.bind();
+    this.juice = new Juice(juiceQuality(this.settings.quality));
+    this.r.scene.add(this.juice.group);
     this.buildTrack(parseSeed(this.settings.seed));
     this.phase = 'menu';
     this.ui.show('menu');
@@ -335,6 +343,7 @@ export class Game {
     e.quality.addEventListener('change', () => {
       s.quality = (e.quality.value as QualityLevel) || 'medium';
       this.r.setQuality(qualityPreset(s.quality));
+      this.juice?.setQuality(juiceQuality(s.quality));
       // The textures are decoded already: a different texture detail (mip skip) applies on the next load.
       // The crowd files are not loaded when the quality at load time had no crowd: a quality with a crowd needs a reload.
       const needsCrowdFiles = this.assets.skipCrowd && crowdBudget(this.r.quality) !== null;
@@ -659,7 +668,37 @@ export class Game {
     this.startSolo();
   }
 
+  /** Background assets: models and the sky that arrived are applied between runs, never during one. */
+  private maybeUpgradeWorld(): Promise<void> | null {
+    if (!this.upgrading && this.assets.hasDeferredReady()) {
+      this.upgrading = this.upgradeWorld().finally(() => {
+        this.upgrading = null;
+      });
+    }
+    return this.upgrading;
+  }
+
+  private async upgradeWorld() {
+    this.ui.downloadChip('Loading the new models…', 1);
+    try {
+      await this.assets.applyDeferred();
+      this.r.setEnvironment(this.assets);
+      this.impostors = undefined;
+      this.buildTrack(this.track.seed, true);
+    } catch (err) {
+      console.warn('[downhill] applying the downloaded models failed', err);
+    }
+    this.ui.downloadChip(this.assets.backgroundBusy ? 'Downloading…' : null, 1);
+  }
+
   private startSolo() {
+    // Models that arrived while the player rode are applied before the next run.
+    const up = this.maybeUpgradeWorld();
+    if (up) {
+      this.ui.toast('Loading the new models…', 2);
+      void up.then(() => this.startSolo());
+      return;
+    }
     this.leaveNet();
     const seedText = (this.ui.el.seed.value || this.settings.seed).trim();
     const seed = parseSeed(seedText);
@@ -1094,6 +1133,7 @@ export class Game {
         this.r.setHelmetLens(false);
       }
       this.hub.tickMenu(now);
+      this.juice.update(dt, null);
       this.cam.flyover(this.clock, dt);
       this.r.followSun(this.r.camera.position);
       this.audio.update(0, false, true, false, false);
@@ -1101,6 +1141,9 @@ export class Game {
     } else if (!this.paused) {
       this.updateRace(dt * this.debugSpeed, now);
     }
+    // First visit: real textures swap in one surface per frame, and only when the frame is not slow.
+    if (dt < 0.03) this.assets.tickUpgrades();
+    if (this.phase === 'menu') this.maybeUpgradeWorld();
     this.ui.tick(dt);
     if (this.debugCam) {
       const c = this.debugCam;
@@ -1121,6 +1164,7 @@ export class Game {
       this.r.camera.position.set(p.x - fz * c.right + fx * c.ahead, p.y + c.up, p.z + fx * c.right + fz * c.ahead);
       this.r.camera.lookAt(p.x, p.y + 0.9, p.z);
     }
+    this.juice.applyShake(this.r.camera, dt);
     this.r.camera.updateMatrixWorld();
     // A camera jump (respawn, reset) gives one frame of huge motion vectors: no blur on that frame.
     if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
@@ -1182,6 +1226,8 @@ export class Game {
         else this.audio.play('beep', 2);
         this.venue?.startBeep(beeps + 1, beeps, 'GO');
         this.race?.start(local);
+        const bootStats = (window as unknown as { __boot?: Record<string, number> }).__boot;
+        if (bootStats && bootStats.go === undefined) bootStats.go = Math.round(performance.now());
         this.ui.countdown('GO!');
         setTimeout(() => this.ui.countdown(''), 700);
       } else {
@@ -1335,8 +1381,27 @@ export class Game {
     }
 
     this.dropSilentPeers(now);
+    this.updateJuice(dt, now);
     this.updateHud(now);
     this.updateResults(dt);
+  }
+
+  /** Roost, dust and the bend of the ferns follow the local rider; they stop when nothing rides. */
+  private updateJuice(dt: number, now: number) {
+    const l = this.local;
+    const sim = l?.sim;
+    if (!l || !sim || this.phase === 'countdown' || sim.finished) {
+      this.juice.update(dt, null);
+      return;
+    }
+    this.juice.update(dt, {
+      pose: l.pose,
+      brake: this.frameInput.brake,
+      bank: this.track.bankAt(sim.s),
+      steer: this.frameInput.steer,
+      slide: sim.slide,
+      rough: now < this.roughUntil,
+    });
   }
 
   private coastInput(): RiderInput {
@@ -1376,6 +1441,12 @@ export class Game {
         case 'land':
           r.view.impact(ev.impact / 12);
           this.audio.play('land', ev.impact / 12);
+          this.juice.landing(r.pose, ev.impact);
+          if (ev.impact > 9) {
+            // A big landing: a deep thump and a short shake of the camera.
+            this.juice.shake(clamp((ev.impact - 7) / 10, 0.2, 1));
+            this.audio.thump(clamp((ev.impact - 7) / 10, 0.3, 1));
+          }
           this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
           this.helmetCam.kick(clamp(ev.impact / 14, 0, 1));
           this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
@@ -1404,6 +1475,7 @@ export class Game {
           this.ui.trick('Dab!', null, true);
           break;
         case 'roughBrake':
+          this.roughUntil = performance.now() + 500;
           this.input.rumble(0.2, 0.75, 110);
           break;
         case 'style':

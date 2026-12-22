@@ -17,7 +17,7 @@ import {
   Vector3,
   type Material,
 } from 'three/webgpu';
-import { attribute, cameraPosition, float, fract, hash, instanceIndex, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, texture, uv, vec2, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, float, fract, hash, instanceIndex, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { COLLISION_REACH, TRACK_STEP, type Track } from '../track/track';
 import type { AssetLibrary } from '../assets/library';
 import type { ScatterGroup } from '../assets/manifest';
@@ -26,7 +26,7 @@ import type { InstancePart } from '../assets/models';
 import { clamp, smoothstep } from '../util/math';
 import { fbm2, noise2 } from '../util/noise';
 import { Rng } from '../util/rng';
-import { registerCutout, splatMaterial, surfaceMaterial } from './materials';
+import { registerCutout, splatMaterial, surfaceMaterial, surfaceTexture } from './materials';
 import { Forest, type Impostor } from './forest';
 import { raceCourse } from '../race/course';
 import { inZone, venueZones } from './venueLayout';
@@ -1325,7 +1325,7 @@ export class World {
     const rib = smoothstepNode(0.03, 0.0, lu.x.abs()).mul(0.25);
     // Colours from the forest leaves texture (brown and ochre, low saturation): one sample per card, darkened and greyed.
     const leafSet = this.assets.surface('leaves');
-    const sampled = texture(leafSet.albedo, vec2(ih, ih2)).rgb;
+    const sampled = surfaceTexture(leafSet, 'albedo', vec2(ih, ih2)).rgb;
     const sl = sampled.dot(vec3(0.2126, 0.7152, 0.0722));
     const leafCol = mix(vec3(sl, sl, sl), sampled, 0.7).mul(mix(float(0.55), float(0.95), ih2)).mul(float(1).sub(rib));
     leafMat.colorNode = mix(leafCol, vec3(0.2, 0.15, 0.1).mul(mix(float(0.7), float(1.1), ih2)), isNeedle);

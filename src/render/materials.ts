@@ -1,4 +1,4 @@
-import { Color, MeshStandardNodeMaterial, Vector3, type Material, type Node, type Side } from 'three/webgpu';
+import { Color, MeshStandardNodeMaterial, Vector3, Vector4, type Material, type Node, type Side } from 'three/webgpu';
 import {
   attribute,
   cameraPosition,
@@ -44,11 +44,21 @@ function encodeNormal(xy: V2): V3 {
  * PBR node material for one surface set. The mesh UVs are in metres; the set's scale is applied here.
  * The packed map holds normal XY (R, G), roughness (B) and ambient occlusion (A).
  */
+/**
+ * A texture node that reads one map of a surface set. The node is registered in the set, so that the real texture can
+ * replace the procedural one later (first visit: the files download while the player rides).
+ */
+export function surfaceTexture(set: SurfaceSet, which: 'albedo' | 'nra', coord: Node<'vec2'>) {
+  const n = texture(set[which], coord);
+  (set.nodes ??= { albedo: [], nra: [] })[which].push(n);
+  return n;
+}
+
 export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Side } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
   const st = uv().div(set.scale);
-  const a = texture(set.albedo, st);
-  const d = texture(set.nra, st);
+  const a = surfaceTexture(set, 'albedo', st);
+  const d = surfaceTexture(set, 'nra', st);
   const tint = opts.tint ?? new Color(1, 1, 1);
   m.colorNode = a.rgb.mul(vec3(tint.r, tint.g, tint.b));
   m.normalNode = normalMap(encodeNormal(d.rg.mul(2).sub(1)));
@@ -133,8 +143,8 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     const tuv = L.trail ? attribute(L.trail.uv, 'vec4').xy : null;
     const frame = L.trail ? attribute(L.trail.frame, 'vec4') : null;
     const uvA = tuv ? tuv.div(s) : p.div(s);
-    const a0 = texture(L.set.albedo, uvA);
-    const d0 = texture(L.set.nra, uvA);
+    const a0 = surfaceTexture(L.set, 'albedo', uvA);
+    const d0 = surfaceTexture(L.set, 'nra', uvA);
     let col: V3 = a0.rgb;
     let n: V2 = d0.rg.mul(2).sub(1);
     // Trail-mapped layer: turn the tile normal (along, across) into the X/Z frame of the mesh UVs.
@@ -143,8 +153,8 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     let o: N = d0.a;
     if (L.detail) {
       // Fine detail over the coarse scan: brightness ratio of the detail texture and its normal, in world UVs.
-      const dd = texture(L.detail.albedo, p.div(L.detail.scale));
-      const dn = texture(L.detail.nra, p.div(L.detail.scale));
+      const dd = surfaceTexture(L.detail, 'albedo', p.div(L.detail.scale));
+      const dn = surfaceTexture(L.detail, 'nra', p.div(L.detail.scale));
       const dl = dd.rgb.dot(vec3(0.2126, 0.7152, 0.0722));
       col = col.mul(clamp(dl.div(0.22), 0.45, 1.7).pow(0.8));
       n = n.add(dn.rg.mul(2).sub(1).mul(0.75));
@@ -152,8 +162,8 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     }
     if (opts.antiTile && !tuv) {
       const uvB = pr.div(s * 1.9).add(vec2(0.37 * (i + 1), 0.21 * (i + 1)));
-      const a1 = texture(L.set.albedo, uvB);
-      const d1 = texture(L.set.nra, uvB);
+      const a1 = surfaceTexture(L.set, 'albedo', uvB);
+      const d1 = surfaceTexture(L.set, 'nra', uvB);
       const nb = d1.rg.mul(2).sub(1);
       // Rotate the second sample's normal back into the terrain's tangent frame.
       const nbr = vec2(nb.x.mul(CR).add(nb.y.mul(SR)), nb.y.mul(CR).sub(nb.x.mul(SR)));
@@ -282,6 +292,9 @@ export function setHashedCutouts(on: boolean) {
 /** Direction to the sun and its colour (times intensity), shared by the foliage materials; set by the renderer. */
 export const sunUniforms = { dir: uniform(new Vector3(0, 1, 0)), color: uniform(new Color(1, 1, 1)) };
 
+/** The rider (x, y, z) and how hard the low plants bend away from it (w, 0 for none). Set by the juice effects. */
+export const foliagePush = uniform(new Vector4(0, -1e5, 0, 0));
+
 /**
  * Leaf shading terms for a cut-out foliage material:
  * - translucency: thin leaves glow when the sun is behind them (the view looks toward the sun through the crown),
@@ -289,7 +302,7 @@ export const sunUniforms = { dir: uniform(new Vector3(0, 1, 0)), color: uniform(
  * `sway` is metres of movement at `ref` metres height. Instances are re-sorted every frame, so the phase comes from the
  * world position of the vertex, not from the instance index.
  */
-export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; ref: number; flutter: number; glow: number }) {
+export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; ref: number; flutter: number; glow: number; push?: number }) {
   const viewDir = positionWorld.sub(cameraPosition).normalize();
   const back = max(viewDir.dot(sunUniforms.dir), 0).pow(5);
   // The leaf colour: the colour node when there is one, else the material's colour times its map.
@@ -301,5 +314,14 @@ export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; r
   const ph = positionLocal.x.mul(0.21).add(positionLocal.z.mul(0.17));
   const sway = vec3(sin(time.mul(0.9).add(ph)), 0, cos(time.mul(0.7).add(ph.mul(1.3)))).mul(y.pow(1.5).mul(opts.sway));
   const flutter = vec3(0, sin(time.mul(6.5).add(positionGeometry.x.mul(9)).add(positionGeometry.z.mul(7)).add(ph)), 0).mul(y.min(1).mul(opts.flutter));
-  m.positionNode = positionLocal.add(sway).add(flutter);
+  let moved = positionLocal.add(sway).add(flutter);
+  if (opts.push) {
+    // Low plants near the rider bend away from it (more at the tips) and press down a little.
+    const dx = positionLocal.x.sub(foliagePush.x);
+    const dz = positionLocal.z.sub(foliagePush.z);
+    const dist = sqrt(dx.mul(dx).add(dz.mul(dz))).max(0.05);
+    const k = smoothstep(1.8, 0.25, dist).mul(foliagePush.w).mul(y.min(1)).mul(opts.push);
+    moved = moved.add(vec3(dx.div(dist).mul(k), k.mul(-0.35), dz.div(dist).mul(k)));
+  }
+  m.positionNode = moved;
 }
