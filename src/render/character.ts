@@ -3,9 +3,7 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
-  CapsuleGeometry,
   Color,
-  CylinderGeometry,
   Float32BufferAttribute,
   Group,
   LoopOnce,
@@ -18,6 +16,7 @@ import {
   Vector3,
   type AnimationAction,
   type Bone,
+  type Material,
   type Object3D,
   type SkinnedMesh,
 } from 'three/webgpu';
@@ -27,6 +26,7 @@ import type { RiderCharacter } from '../assets/library';
 import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
+import { bindToModel, clothMaterial, dhHelmet, neckBrace, prepareKit } from './riderKit';
 
 /**
  * Body regions for the kit colours, from the bone that moves each vertex most.
@@ -95,58 +95,11 @@ function kitMaterial(primary: Color, secondary: Color, hideHead: ReturnType<type
     select(r.lessThan(1.5), jersey, select(r.lessThan(2.5), accent, select(r.lessThan(3.5), gloves, select(r.lessThan(4.5), pants, select(r.lessThan(5.5), pads, shoes))))),
   );
   m.roughnessNode = select(r.lessThan(0.5), uniform(0.55), select(r.lessThan(2.5), uniform(0.82), uniform(0.65)));
+  // The jersey and the pants are separate loose meshes: the body under them is not drawn (regions 1, 2, 4 and 5).
+  const covered = r.greaterThan(0.5).and(r.lessThan(2.5)).or(r.greaterThan(3.5).and(r.lessThan(5.5)));
   // First-person view: the head, neck, torso and upper arms are not drawn for the helmet camera (shadows keep them).
-  m.maskNode = hideHead.lessThan(0.5).or(attribute('fpHide', 'float').lessThan(0.5));
+  m.maskNode = covered.not().and(hideHead.lessThan(0.5).or(attribute('fpHide', 'float').lessThan(0.5)));
   return m;
-}
-
-/** Full-face downhill helmet with chin bar, peak, goggles and strap, in model space of a character facing +z (head centre at origin). */
-function helmet(primary: Color, secondary: Color): Group {
-  const g = new Group();
-  const shellMat = new MeshStandardMaterial({ color: secondary, roughness: 0.32, metalness: 0.12 });
-  const stripeMat = new MeshStandardMaterial({ color: primary, roughness: 0.4 });
-  const dark = new MeshStandardMaterial({ color: 0x15161a, roughness: 0.55 });
-  const strapMat = new MeshStandardMaterial({ color: 0x23262c, roughness: 0.85 });
-  const lens = new MeshStandardMaterial({ color: 0xff8a1f, roughness: 0.06, metalness: 0.75, emissive: 0x2a0e00 });
-  const add = (m: Mesh) => {
-    m.castShadow = true;
-    g.add(m);
-    return m;
-  };
-  const shell = add(new Mesh(new SphereGeometry(0.155, 24, 16), shellMat));
-  shell.scale.set(1, 1.05, 1.18);
-  shell.position.set(0, 0.02, -0.01);
-  const stripe = add(new Mesh(new SphereGeometry(0.158, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.4), stripeMat));
-  stripe.scale.set(0.32, 1.05, 1.19);
-  stripe.position.copy(shell.position);
-  // Chin bar: a capsule across the front of the mouth, joined to the shell by two cheek pads.
-  const chin = add(new Mesh(new CapsuleGeometry(0.04, 0.13, 6, 12), shellMat));
-  chin.rotation.z = Math.PI / 2;
-  chin.position.set(0, -0.105, 0.155);
-  chin.scale.set(1, 1, 1.15);
-  for (const sx of [-1, 1]) {
-    const cheek = add(new Mesh(new SphereGeometry(0.062, 14, 10), shellMat));
-    cheek.scale.set(0.8, 1.1, 1.25);
-    cheek.position.set(0.098 * sx, -0.07, 0.07);
-  }
-  const vent = add(new Mesh(new BoxGeometry(0.07, 0.02, 0.02), dark));
-  vent.position.set(0, -0.1, 0.205);
-  // Eye port with goggles: dark frame, orange lens, strap round the shell.
-  const port = add(new Mesh(new BoxGeometry(0.2, 0.085, 0.07), dark));
-  port.position.set(0, 0.012, 0.145);
-  const glass = add(new Mesh(new CylinderGeometry(0.168, 0.168, 0.062, 20, 1, true, -0.95, 1.9), lens));
-  glass.scale.set(0.98, 1, 1.22);
-  glass.position.set(0, 0.012, -0.012);
-  glass.rotation.y = 0;
-  const strap = add(new Mesh(new CylinderGeometry(0.162, 0.162, 0.05, 24, 1, true), strapMat));
-  strap.scale.set(1, 1, 1.2);
-  strap.position.set(0, 0.012, -0.012);
-  // Peak.
-  const peak = add(new Mesh(new CylinderGeometry(0.17, 0.17, 0.012, 16, 1, false, -0.95, 1.9), stripeMat));
-  peak.scale.set(1, 1, 1.15);
-  peak.position.set(0, 0.098, 0.12);
-  peak.rotation.x = -0.32;
-  return g;
 }
 
 /**
@@ -288,6 +241,9 @@ const GRIP = new Vector3(0.31, 0.24, -0.36);
 const PEDAL = new Vector3(0.17, -0.44, 0.06);
 const SEAT = new Vector3(0, 0.1, 0.3);
 const ATTACK = new Vector3(0, 0.25, 0.36);
+/** Attack position: hip height over the bottom bracket and how far behind it (pivot space, metres). */
+const ATTACK_UP = 0.77;
+const ATTACK_BACK = 0.27;
 /** Layer of the local rider's helmet: the helmet camera does not draw it. */
 export const HELMET_LAYER = 2;
 
@@ -314,15 +270,23 @@ export class CharacterRider {
   private hasSaved = false;
   private hideHead = uniform(0, 'float');
   private helmetObj: Group | null = null;
+  private brace: Group | null = null;
   /** Meshes made for this rider (helmet, shoes, pads) and the kit material: freed in dispose(). The skinned geometry is shared and stays. */
   private owned: Object3D[] = [];
   private kitMat: MeshStandardNodeMaterial | null = null;
+  private clothMats: Material[] = [];
   /** Ankle to ball of the foot in pivot space (a flat foot, toe slightly up), and where the ankle sits above the pedal top. */
   private footVec = new Vector3(0, -0.07, -0.14);
   private ankleOff = new Vector3(0, 0.12, 0.14);
   private contactInit = false;
   private pedalLocal = [new Vector3(), new Vector3()];
   private seatLocal = SEAT.clone();
+  /** Bind-pose local rotations of the torso bones (the attack position is built from them). */
+  private rest = new Map<Bone, Quaternion>();
+  /** Forward lean of the back (rad), kept between frames. */
+  private lean = 0.8;
+  /** Shoulder to grip distance for bent elbows (m). */
+  private reach = 0.47;
   private attackLocal = ATTACK.clone();
 
   constructor(
@@ -336,8 +300,10 @@ export class CharacterRider {
     ch.template.updateMatrixWorld(true);
     ch.template.traverse((o) => {
       const sm = o as SkinnedMesh;
-      if (sm.isSkinnedMesh) addRegions(sm, sm.matrixWorld);
+      if (sm.isSkinnedMesh && !sm.name.startsWith('Kit')) addRegions(sm, bindToModel(sm));
     });
+    // Loose jersey and pants as skinned meshes on the same skeleton (made once, cloned with the body).
+    prepareKit(ch.template);
     this.model = cloneSkinned(ch.template);
     this.model.scale.setScalar(ch.scale);
     // The character faces +z; the bike faces -z.
@@ -345,10 +311,13 @@ export class CharacterRider {
     this.holder.add(this.model);
     const mat = kitMaterial(primary, secondary, this.hideHead);
     this.kitMat = mat;
+    const jersey = clothMaterial('jersey', primary, secondary, this.hideHead);
+    const pants = clothMaterial('pants', primary, secondary, this.hideHead);
+    this.clothMats = [jersey, pants];
     this.model.traverse((o) => {
       const sm = o as SkinnedMesh;
       if (sm.isSkinnedMesh) {
-        sm.material = mat;
+        sm.material = sm.name === 'KitJersey' ? jersey : sm.name === 'KitPants' ? pants : mat;
         sm.castShadow = true;
         sm.frustumCulled = false;
       }
@@ -360,7 +329,7 @@ export class CharacterRider {
     if (head) {
       this.model.updateMatrixWorld(true);
       const hp = head.getWorldPosition(new Vector3());
-      const h = helmet(primary, secondary);
+      const h = dhHelmet(primary, secondary);
       const world = new Matrix4().compose(
         hp.add(new Vector3(0, 0.085, 0.015).applyQuaternion(this.model.quaternion).multiplyScalar(ch.scale)),
         this.model.getWorldQuaternion(new Quaternion()),
@@ -372,7 +341,24 @@ export class CharacterRider {
       this.helmetObj = h;
       this.owned.push(h);
     }
+    // Neck brace on the upper spine, at the base of the neck (bind pose y 1.47 m), like the helmet on its own layer.
+    const sp3 = this.bones.spine_03;
+    if (sp3) {
+      this.model.updateMatrixWorld(true);
+      const nb = neckBrace(primary);
+      const q = this.model.getWorldQuaternion(new Quaternion());
+      const base = this.model.localToWorld(new Vector3(0, 1.47 / 1, -0.035));
+      const world = new Matrix4().compose(base, q, new Vector3(1, 1, 1).multiplyScalar(ch.scale));
+      new Matrix4().copy(sp3.matrixWorld).invert().multiply(world).decompose(nb.position, nb.quaternion, nb.scale);
+      sp3.add(nb);
+      this.brace = nb;
+      this.owned.push(nb);
+    }
     this.addShoesAndPads(ch, primary, secondary);
+    for (const n of ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const) {
+      const b = this.bones[n];
+      if (b) this.rest.set(b, b.quaternion.clone());
+    }
     this.mixer = new AnimationMixer(this.model);
     for (const clip of ch.clips) {
       const a = this.mixer.clipAction(clip);
@@ -433,7 +419,8 @@ export class CharacterRider {
         shoe.add(strap);
         place(foot, shoe, new Vector3(0, 0, 0));
       }
-      if (calf) {
+      // The knee pads are under the loose pants (the pants have a bulge there); no separate pad meshes.
+      if (calf && false) {
         const kp = new Group();
         const m = new Mesh(pad, padMat);
         m.castShadow = true;
@@ -453,6 +440,7 @@ export class CharacterRider {
   setFirstPerson(on: boolean) {
     this.hideHead.value = on ? 1 : 0;
     this.helmetObj?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
+    this.brace?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
   }
 
   /** Convert between world space and the bike pivot space. */
@@ -503,7 +491,7 @@ export class CharacterRider {
     const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
     this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
     // Attack position on level cranks: hips low and back, about 0.63 m over the bottom bracket and 0.18 m behind it.
-    this.attackLocal.set(0, bb.y + 0.63, bb.z + 0.18);
+    this.attackLocal.set(0, bb.y + ATTACK_UP, bb.z + ATTACK_BACK);
     // Foot: ankle to ball (from the bind pose), toe up a little. The ball sits 0.045 m above the pedal top (sole and foot).
     const f = this.bones.foot_l;
     const b = this.bones.ball_l;
@@ -514,6 +502,15 @@ export class CharacterRider {
     }
     this.footVec.applyAxisAngle(new Vector3(1, 0, 0), 0.1);
     this.ankleOff.set(0, 0.045, 0).sub(this.footVec);
+  }
+
+  /** World position between the two grips. */
+  private gripMid(out: Vector3) {
+    if (this.contacts) {
+      this.contacts.gripL.getWorldPosition(out);
+      return out.add(this.contacts.gripR.getWorldPosition(_c)).multiplyScalar(0.5);
+    }
+    return this.pivotPoint(new Vector3(0, GRIP.y, GRIP.z), out);
   }
 
   private pivotPoint(v: Vector3, out: Vector3) {
@@ -602,13 +599,49 @@ export class CharacterRider {
     B.pelvis.position.copy(B.pelvis.parent!.worldToLocal(pelW.clone()));
     B.pelvis.updateMatrixWorld(true);
 
-    // ---- torso: a straight, flat back that hinges at the hips (not a curled spine), chest open, head up
+    // ---- torso: attack position. The back hinges forward at the hips until the shoulders are close enough to the
+    // grips for bent elbows; the upper back rounds a little and the head comes back up to look down the trail.
     const side = new Vector3(1, 0, 0).transformDirection(this.pivot.matrixWorld);
-    const lean = (0.84 + crouch * 0.22) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
-    const share = [0.62, 0.26, 0.12];
-    (['spine_01', 'spine_02', 'spine_03'] as const).forEach((n, i) => B[n] && rotateBoneWorld(B[n], side, -lean * share[i]));
-    if (B.neck_01) rotateBoneWorld(B.neck_01, side, lean * 0.42);
-    if (B.Head) rotateBoneWorld(B.Head, side, lean * 0.34);
+    const w = 1 - this.idle;
+    if (w > 0.01 && this.rest.size) {
+      const torso = ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const;
+      const gm = this.gripMid(new Vector3());
+      const sm = new Vector3();
+      const extra = crouch * 0.18 + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
+      let L = this.lean;
+      const pose = (lean: number) => {
+        for (const n of torso) {
+          const b = B[n];
+          const r = b && this.rest.get(b);
+          if (r) b.quaternion.copy(r);
+        }
+        B.pelvis.updateMatrixWorld(true);
+        rotateBoneWorld(B.pelvis, side, -lean);
+        if (B.spine_02) rotateBoneWorld(B.spine_02, side, -0.1);
+        if (B.spine_03) rotateBoneWorld(B.spine_03, side, -0.12);
+      };
+      for (let it = 0; it < 3; it++) {
+        pose(L + extra);
+        const ul = B.upperarm_l;
+        const ur = B.upperarm_r;
+        if (!ul || !ur) break;
+        sm.copy(ul.getWorldPosition(_a)).add(ur.getWorldPosition(_b)).multiplyScalar(0.5);
+        L = clamp(L + (sm.distanceTo(gm) - this.reach) * 1.6, 0.3, 1.0);
+      }
+      this.lean = L;
+      pose(L + extra);
+      // Head up: the face turns back toward the trail ahead (about 20 degrees below the horizon).
+      const back = L + extra + 0.22 - 0.35;
+      if (B.neck_01) rotateBoneWorld(B.neck_01, side, back * 0.45);
+      if (B.Head) rotateBoneWorld(B.Head, side, back * 0.55);
+      if (w < 0.999)
+        for (const n of torso) {
+          const b = B[n];
+          const q = b && this.saved.get(b);
+          if (q) b.quaternion.copy(_q.copy(q).slerp(b.quaternion, w));
+        }
+      B.pelvis.updateMatrixWorld(true);
+    }
 
     // ---- legs to the pedals (cranks level, left foot forward)
     for (const s of [-1, 1] as const) {
@@ -667,6 +700,7 @@ export class CharacterRider {
     this.mixer.stopAllAction();
     this.holder.removeFromParent();
     this.kitMat?.dispose();
+    for (const m of this.clothMats) m.dispose();
     for (const root of this.owned) {
       root.removeFromParent();
       root.traverse((o) => {
