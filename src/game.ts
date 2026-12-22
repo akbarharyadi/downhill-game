@@ -1,0 +1,804 @@
+import { Vector3 } from 'three/webgpu';
+import { Track } from './track/track';
+import { World } from './render/world';
+import { Renderer } from './render/renderer';
+import { ChaseCamera } from './render/camera';
+import { RiderView } from './render/riderView';
+import { SpeedLines } from './render/speedlines';
+import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
+import { AiController, makeAiProfiles } from './ai/ai';
+import { InputManager, isTouchDevice } from './input/input';
+import { emptyInput, type RiderInput } from './input/types';
+import type { AssetLibrary } from './assets/library';
+import type { GameAudio } from './audio/audio';
+import { UI } from './ui/ui';
+import { NetSession, AI_NAMES, DEFAULT_BROKER } from './net/session';
+import { SnapshotBuffer } from './net/interp';
+import { decodePose, encodePose, type NetState, type PlayerInfo, type ResultRow } from './net/protocol';
+import { hashSeed } from './util/rng';
+import { clamp } from './util/math';
+
+type Phase = 'boot' | 'menu' | 'lobby' | 'countdown' | 'race' | 'results';
+
+interface RiderEntry {
+  id: string;
+  name: string;
+  slot: number;
+  kind: 'local' | 'ai' | 'remote';
+  isAi: boolean;
+  sim?: BikeSim;
+  ctl?: AiController;
+  view: RiderView;
+  pose: RiderPose;
+  buffer?: SnapshotBuffer;
+  finishTime: number | null;
+  score: number;
+  lastStateAt: number;
+}
+
+interface Settings {
+  name: string;
+  seed: string;
+  broker: string;
+  hq: boolean;
+  sound: boolean;
+}
+
+const STEP = 1 / 120;
+const COUNTDOWN = 3.5;
+const LANES = [-1.1, 1.1, -3.2, 3.2, -2.1, 2.1];
+
+const RIDER_NAMES = ['Rider', 'Shredder', 'Dropper', 'Flowline'];
+
+export function parseSeed(text: string): number {
+  const t = text.trim().toUpperCase();
+  if (/^\d{1,9}$/.test(t)) return Number(t);
+  return hashSeed(t || 'DOWNHILL');
+}
+
+function randomSeedText(): string {
+  const words = ['PINE', 'SCREE', 'LOAM', 'RIDGE', 'GULLY', 'CEDAR', 'GRANITE', 'FERN', 'ALDER', 'SHALE', 'TALUS', 'MOSS'];
+  const w = words[Math.floor(Math.random() * words.length)];
+  return `${w}${Math.floor(Math.random() * 90 + 10)}`;
+}
+
+/** Owns the game state machine: menu, lobby, countdown, race and results. */
+export class Game {
+  private track!: Track;
+  private world: World | null = null;
+  private cam!: ChaseCamera;
+  private speedlines: SpeedLines;
+  private riders: RiderEntry[] = [];
+  private local: RiderEntry | null = null;
+  phase: Phase = 'boot';
+  private raceTime = 0;
+  private countdown = 0;
+  private acc = 0;
+  private clock = 0;
+  private last = performance.now();
+  private paused = false;
+  private net: NetSession | null = null;
+  private hostLost = false;
+  private selfId = 'me';
+  private autopilot: AiController | null = null;
+  private autopilotOn = false;
+  private sendAcc = 0;
+  private resultsAcc = 0;
+  private hostRows: ResultRow[] | null = null;
+  private resultsFinal = false;
+  private resultsShown = false;
+  private lastPublished = '';
+  private settings: Settings;
+  private touch = isTouchDevice();
+  private projectV = new Vector3();
+  private fps = 60;
+  private lastHudTime = 0;
+
+  constructor(
+    private r: Renderer,
+    private assets: AssetLibrary,
+    private ui: UI,
+    private input: InputManager,
+    private audio: GameAudio,
+  ) {
+    this.settings = this.loadSettings();
+    this.speedlines = new SpeedLines(document.getElementById('app')!);
+    const params = new URLSearchParams(location.search);
+    if (params.get('broker')) this.settings.broker = params.get('broker')!;
+    if (params.get('seed')) this.settings.seed = params.get('seed')!;
+    this.autopilotOn = params.get('autopilot') === '1';
+  }
+
+  // ================================================================== boot
+
+  start() {
+    this.bindUi();
+    this.buildTrack(parseSeed(this.settings.seed));
+    this.phase = 'menu';
+    this.ui.show('menu');
+    this.r.renderer.setAnimationLoop(() => this.frame());
+  }
+
+  private loadSettings(): Settings {
+    let saved: Partial<Settings> = {};
+    try {
+      saved = JSON.parse(localStorage.getItem('downhill.settings') || '{}');
+    } catch {
+      /* ignore */
+    }
+    return {
+      name: saved.name || `${RIDER_NAMES[Math.floor(Math.random() * RIDER_NAMES.length)]}${Math.floor(Math.random() * 90 + 10)}`,
+      seed: saved.seed || 'PINE42',
+      broker: saved.broker || DEFAULT_BROKER,
+      hq: saved.hq ?? !this.touch,
+      sound: saved.sound ?? true,
+    };
+  }
+
+  private saveSettings() {
+    try {
+      localStorage.setItem('downhill.settings', JSON.stringify(this.settings));
+    } catch {
+      /* private mode */
+    }
+  }
+
+  private bindUi() {
+    const e = this.ui.el;
+    const s = this.settings;
+    e.name.value = s.name;
+    e.seed.value = s.seed;
+    e.broker.value = s.broker;
+    e.hq.checked = s.hq;
+    e.sound.checked = s.sound;
+    this.audio.setMuted(!s.sound);
+    this.r.setQuality({ pixelRatio: s.hq ? 1.75 : 1, shadows: s.hq });
+
+    const gesture = () => this.audio.unlock();
+    window.addEventListener('pointerdown', gesture);
+    window.addEventListener('keydown', gesture);
+
+    e.name.addEventListener('change', () => {
+      s.name = e.name.value.trim().slice(0, 16) || s.name;
+      this.saveSettings();
+    });
+    e.seed.addEventListener('change', () => {
+      s.seed = e.seed.value.trim() || 'PINE42';
+      this.saveSettings();
+      this.buildTrack(parseSeed(s.seed));
+    });
+    e.dice.addEventListener('click', () => {
+      e.seed.value = randomSeedText();
+      e.seed.dispatchEvent(new Event('change'));
+    });
+    e.broker.addEventListener('change', () => {
+      s.broker = e.broker.value.trim() || DEFAULT_BROKER;
+      this.saveSettings();
+    });
+    e.hq.addEventListener('change', () => {
+      s.hq = e.hq.checked;
+      this.r.setQuality({ pixelRatio: s.hq ? 1.75 : 1, shadows: s.hq });
+      this.saveSettings();
+    });
+    e.sound.addEventListener('change', () => {
+      s.sound = e.sound.checked;
+      this.audio.setMuted(!s.sound);
+      this.saveSettings();
+    });
+    e.solo.addEventListener('click', () => this.startSolo());
+    e.host.addEventListener('click', () => this.hostRoom());
+    e.join.addEventListener('click', () => this.joinRoom(e.code.value));
+    e.code.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') this.joinRoom(e.code.value);
+    });
+    e.copy.addEventListener('click', () => {
+      if (this.net) navigator.clipboard?.writeText(this.net.code).catch(() => {});
+    });
+    e.fillAi.addEventListener('change', () => this.net?.setFillAi(e.fillAi.checked));
+    e.lobbySeed.addEventListener('change', () => {
+      if (!this.net?.isHost) return;
+      s.seed = e.lobbySeed.value.trim() || s.seed;
+      this.net.setSeed(parseSeed(s.seed));
+    });
+    e.lobbyDice.addEventListener('click', () => {
+      e.lobbySeed.value = randomSeedText();
+      e.lobbySeed.dispatchEvent(new Event('change'));
+    });
+    e.start.addEventListener('click', () => this.hostStart());
+    e.leave.addEventListener('click', () => this.toMenu());
+    e.again.addEventListener('click', () => {
+      if (this.net?.isHost && !this.hostLost) {
+        this.net.endRace();
+        this.toLobby();
+      } else this.startSolo();
+    });
+    e.menu.addEventListener('click', () => this.toMenu());
+    e.resume.addEventListener('click', () => this.setPaused(false));
+    e.restart.addEventListener('click', () => {
+      this.setPaused(false);
+      this.startSolo();
+    });
+    e.quit.addEventListener('click', () => {
+      this.setPaused(false);
+      this.toMenu();
+    });
+    window.addEventListener('keydown', (ev) => {
+      if (ev.code === 'Escape' && (this.phase === 'race' || this.phase === 'countdown')) this.setPaused(!this.paused);
+    });
+    this.input.bindTouch(this.ui.touchRoot);
+    this.installDebugApi();
+  }
+
+  private setPaused(p: boolean) {
+    // Multiplayer cannot pause the world; the menu still opens.
+    this.paused = p && !this.net;
+    this.ui.show(p ? 'pause' : 'none');
+    this.ui.el.restart.style.display = this.net ? 'none' : '';
+    this.input.enabled = !p;
+  }
+
+  // ================================================================== track
+
+  private buildTrack(seed: number) {
+    if (this.track && this.track.seed === seed >>> 0 && this.world) return;
+    const t0 = performance.now();
+    this.world?.dispose();
+    this.track = new Track(seed);
+    this.world = new World(this.track, this.assets);
+    this.r.scene.add(this.world.group);
+    if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
+    else this.cam.setTrack(this.track);
+    console.info(`[downhill] track ${seed} built in ${Math.round(performance.now() - t0)} ms`, this.world.stats);
+  }
+
+  // ================================================================== modes
+
+  private startSolo() {
+    this.leaveNet();
+    this.buildTrack(parseSeed(this.ui.el.seed.value || this.settings.seed));
+    this.selfId = 'me';
+    const players: PlayerInfo[] = [{ id: 'me', name: this.settings.name, slot: 0 }];
+    for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
+    this.setupRace(players, true);
+  }
+
+  private async hostRoom() {
+    this.leaveNet();
+    this.ui.el.host.disabled = true;
+    try {
+      const seedText = this.ui.el.seed.value || this.settings.seed;
+      const net = await NetSession.host(this.settings.name, this.settings.broker, parseSeed(seedText));
+      this.attachNet(net);
+      this.ui.el.lobbySeed.value = seedText;
+      this.toLobby();
+    } catch (err) {
+      this.ui.error((err as Error).message);
+    } finally {
+      this.ui.el.host.disabled = false;
+    }
+  }
+
+  private async joinRoom(code: string) {
+    if (!code.trim()) {
+      this.ui.error('Enter the room code from the host.');
+      return;
+    }
+    this.leaveNet();
+    this.ui.el.join.disabled = true;
+    try {
+      const net = await NetSession.join(code, this.settings.name, this.settings.broker);
+      this.attachNet(net);
+      this.toLobby();
+      this.buildTrack(net.seed);
+    } catch (err) {
+      this.ui.error((err as Error).message);
+    } finally {
+      this.ui.el.join.disabled = false;
+    }
+  }
+
+  private attachNet(net: NetSession) {
+    this.net = net;
+    this.hostLost = false;
+    this.selfId = net.selfId;
+    net.setHandlers({
+      lobby: (_players, seed) => {
+        if (!net.isHost && (this.phase === 'race' || this.phase === 'countdown' || this.phase === 'results')) this.toLobby();
+        if (this.phase === 'lobby') {
+          this.refreshLobby();
+          if (!net.isHost) this.buildTrack(seed);
+        }
+      },
+      start: (seed, players, countdown) => {
+        net.inRace = true;
+        const t0 = performance.now();
+        this.buildTrack(seed);
+        const lost = (performance.now() - t0) / 1000;
+        this.setupRace(players, false, Math.max(0.5, countdown - lost));
+      },
+      state: (id, st) => this.onRemoteState(id, st),
+      finish: (id, time, score) => {
+        const e = this.riders.find((r) => r.id === id);
+        if (e && e.finishTime === null) {
+          e.finishTime = time;
+          e.score = score;
+        }
+      },
+      results: (rows, final) => {
+        this.hostRows = rows;
+        this.resultsFinal = final;
+        if (this.phase === 'results') this.showResults();
+      },
+      left: (id) => this.removeRider(id),
+      hostLost: () => {
+        this.hostLost = true;
+        this.ui.error('The host left. Your race goes on; results are local.');
+        if (this.phase === 'lobby') this.toMenu();
+      },
+      error: (msg) => this.ui.error(msg),
+    });
+    // Host keeps lobby state on the client side too.
+    if (!net.isHost) net.inRace = false;
+  }
+
+  private refreshLobby() {
+    const net = this.net;
+    if (!net) return;
+    this.ui.lobby(net.code, net.players, net.selfId, net.isHost, this.ui.el.lobbySeed.value || this.settings.seed, net.fillAi);
+  }
+
+  private toLobby() {
+    this.clearRace();
+    this.phase = 'lobby';
+    this.ui.show('lobby');
+    this.ui.showHud(false, false);
+    if (this.net && !this.net.isHost) this.net.inRace = false;
+    this.refreshLobby();
+  }
+
+  private hostStart() {
+    const net = this.net;
+    if (!net?.isHost) return;
+    this.buildTrack(net.seed);
+    const players = net.startRace(COUNTDOWN);
+    this.setupRace(players, true);
+  }
+
+  private leaveNet() {
+    if (this.net) {
+      this.net.close();
+      this.net = null;
+    }
+    this.hostLost = false;
+  }
+
+  private toMenu() {
+    this.leaveNet();
+    this.clearRace();
+    this.phase = 'menu';
+    this.paused = false;
+    this.input.enabled = true;
+    this.ui.show('menu');
+    this.ui.showHud(false, false);
+  }
+
+  // ================================================================== race setup
+
+  private clearRace() {
+    for (const r of this.riders) {
+      r.view.dispose();
+      this.ui.removeTag(r.id);
+    }
+    this.riders = [];
+    this.local = null;
+    this.autopilot = null;
+    this.ui.resetHud();
+  }
+
+  private setupRace(players: PlayerInfo[], simulateAi: boolean, countdown = COUNTDOWN) {
+    this.clearRace();
+    const tr = this.track;
+    const profiles = makeAiProfiles(tr.seed, 6);
+    let aiIndex = 0;
+    for (const p of players) {
+      const view = new RiderView(this.assets, p.slot);
+      view.addTo(this.r.scene);
+      view.setShadows(this.settings.hq);
+      const entry: RiderEntry = {
+        id: p.id,
+        name: p.name,
+        slot: p.slot,
+        kind: 'remote',
+        isAi: !!p.ai,
+        view,
+        pose: emptyPose(),
+        finishTime: null,
+        score: 0,
+        lastStateAt: performance.now(),
+      };
+      const lane = LANES[p.slot % LANES.length];
+      if (p.id === this.selfId || (p.ai && simulateAi)) {
+        const sim = new BikeSim(tr);
+        sim.lane = lane;
+        sim.placeAt(tr.startS, lane, 0);
+        entry.sim = sim;
+        entry.kind = p.id === this.selfId ? 'local' : 'ai';
+        if (entry.kind === 'ai') entry.ctl = new AiController(tr, sim, profiles[aiIndex++ % profiles.length]);
+        sim.pose(entry.pose);
+      } else {
+        entry.buffer = new SnapshotBuffer();
+        // Until the first state arrives, show them on the start line.
+        const pt = tr.pointXZ(tr.startS, lane);
+        Object.assign(entry.pose, emptyPose(), { x: pt.x, z: pt.z, y: tr.surface(pt.x, pt.z, 0).h, yaw: tr.yawAt(tr.startS), s: tr.startS });
+      }
+      view.update(entry.pose, 0);
+      this.riders.push(entry);
+      if (entry.kind === 'local') this.local = entry;
+    }
+    if (this.local?.sim) {
+      this.autopilot = new AiController(tr, this.local.sim, { skill: 1.0, style: 0.7, line: 0, seed: 99 });
+    }
+    this.raceTime = 0;
+    this.countdown = countdown;
+    this.acc = 0;
+    this.hostRows = null;
+    this.resultsFinal = false;
+    this.resultsShown = false;
+    this.lastPublished = '';
+    this.phase = 'countdown';
+    this.paused = false;
+    this.input.enabled = true;
+    this.ui.show('none');
+    this.ui.showHud(true, this.touch);
+    this.ui.resetHud();
+    this.audio.unlock();
+  }
+
+  private removeRider(id: string) {
+    const i = this.riders.findIndex((r) => r.id === id);
+    if (i < 0) return;
+    const r = this.riders[i];
+    r.view.dispose();
+    this.ui.removeTag(id);
+    this.riders.splice(i, 1);
+    this.ui.toast(`${r.name} left the race`);
+  }
+
+  private onRemoteState(id: string, st: NetState) {
+    const e = this.riders.find((r) => r.id === id);
+    if (!e || e.kind !== 'remote' || !e.buffer) return;
+    const now = performance.now();
+    const pose = emptyPose();
+    const d = decodePose(st, pose);
+    e.buffer.push(now, pose);
+    e.lastStateAt = now;
+    if (d.finishTime !== null && e.finishTime === null) e.finishTime = d.finishTime;
+    e.score = d.score;
+  }
+
+  // ================================================================== frame
+
+  private frame() {
+    const now = performance.now();
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    this.clock += dt;
+    this.fps = this.fps * 0.95 + (dt > 0 ? 1 / dt : 60) * 0.05;
+
+    if (this.phase === 'menu' || this.phase === 'lobby' || this.phase === 'boot') {
+      this.cam.flyover(this.clock, dt);
+      this.r.followSun(this.r.camera.position);
+      this.audio.update(0, false, true, false, false);
+      this.speedlines.draw(0, false);
+    } else if (!this.paused) {
+      this.updateRace(dt, now);
+    }
+    this.ui.tick(dt);
+    this.r.render();
+  }
+
+  private updateRace(dt: number, now: number) {
+    const input = this.input.poll();
+    const local = this.local;
+
+    if (this.phase === 'countdown') {
+      const before = Math.ceil(this.countdown);
+      this.countdown -= dt;
+      const after = Math.ceil(this.countdown);
+      if (after !== before && after > 0 && after <= 3) this.audio.play('beep', 1);
+      if (this.countdown <= 0) {
+        this.phase = 'race';
+        this.audio.play('beep', 2);
+        this.ui.countdown('GO!');
+        setTimeout(() => this.ui.countdown(''), 700);
+      } else this.ui.countdown(after <= 3 ? String(after) : '');
+    }
+    const locked = this.phase === 'countdown';
+    if (!locked) this.raceTime += dt;
+
+    // Rubber-band the AI a little around the local rider.
+    const ls = local?.sim?.s ?? local?.pose.s ?? 0;
+    for (const r of this.riders) {
+      if (r.ctl && r.sim) r.ctl.rubber = clamp((ls - r.sim.s) / 900, -0.1, 0.12);
+    }
+
+    // Fixed-step simulation for riders we own.
+    if (input.reset && local?.sim) local.sim.requestReset();
+    this.acc += dt;
+    let steps = 0;
+    while (this.acc >= STEP && steps < 10) {
+      this.acc -= STEP;
+      steps++;
+      for (const r of this.riders) {
+        if (!r.sim) continue;
+        let inp: RiderInput;
+        if (r.kind === 'ai') inp = r.ctl!.update(STEP);
+        else if (r.sim.finished) inp = this.coastInput();
+        else if (this.autopilotOn && this.autopilot) inp = this.autopilot.update(STEP);
+        else inp = input;
+        r.sim.step(inp, STEP, locked);
+        if (r.sim.events.length) this.handleEvents(r, r.sim.events);
+        r.sim.events.length = 0;
+      }
+    }
+    if (steps === 10) this.acc = 0;
+
+    // Poses: own riders from the sim, remote ones from the snapshot buffer.
+    for (const r of this.riders) {
+      if (r.sim) r.sim.pose(r.pose);
+      else if (r.buffer) r.buffer.sample(now, r.pose);
+      r.view.update(r.pose, dt);
+    }
+
+    // Camera, sun, speed effects, audio.
+    if (local) {
+      const p = local.pose;
+      if (this.phase === 'results') this.cam.orbit(p, this.clock);
+      else this.cam.update(p, dt, p.boosting);
+      this.r.followSun(new Vector3(p.x, p.y, p.z));
+      this.speedlines.draw(this.phase === 'results' ? 0 : p.speed, p.boosting);
+      this.audio.update(p.speed, p.grounded, local.sim?.onTrack ?? true, p.boosting, this.phase !== 'results');
+      const sim = local.sim!;
+      if (sim.liveTrick && !sim.grounded) this.ui.trick(sim.liveTrick, null);
+      const off = sim.offTrackTimer;
+      this.ui.warn(off > 1 && !sim.finished ? `Back to the track! ${Math.max(0, 4 - off).toFixed(1)}` : '');
+    }
+
+    // Network send at ~20 Hz.
+    if (this.net && !this.hostLost && this.phase !== 'countdown') {
+      this.sendAcc += dt;
+      if (this.sendAcc >= 0.05) {
+        this.sendAcc = 0;
+        const list: [string, NetState][] = [];
+        for (const r of this.riders) {
+          if (r.kind === 'local' || (r.kind === 'ai' && this.net.isHost)) {
+            list.push([r.id, encodePose(r.pose, r.finishTime, r.sim?.totalScore ?? 0)]);
+          }
+        }
+        this.net.sendStates(list);
+      }
+    }
+
+    this.updateHud(now);
+    this.updateResults(dt);
+  }
+
+  private coastInput(): RiderInput {
+    const i = emptyInput();
+    i.brake = 0.6;
+    if (this.autopilot) i.steer = this.autopilot.update(STEP).steer;
+    return i;
+  }
+
+  private handleEvents(r: RiderEntry, events: SimEvent[]) {
+    const isLocal = r.kind === 'local';
+    for (const ev of events) {
+      if (ev.type === 'finish') {
+        r.finishTime = this.raceTime;
+        r.score = r.sim?.totalScore ?? 0;
+        if (isLocal) {
+          this.ui.toast('FINISH!', 2.5);
+          this.audio.play('beep', 2);
+          this.net?.sendFinish(this.raceTime, r.score);
+        }
+        continue;
+      }
+      if (!isLocal) continue;
+      switch (ev.type) {
+        case 'land':
+          this.audio.play('land', ev.impact / 12);
+          this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
+          this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
+          if (ev.trick) {
+            this.ui.trick(ev.trick.perfect ? `${ev.trick.name} · Perfect!` : ev.trick.name, ev.trick.score);
+            this.audio.trick(ev.trick.score);
+          }
+          break;
+        case 'crash':
+          this.audio.play('crash');
+          this.cam.bump(1);
+          this.input.rumble(1, 1, 450);
+          this.ui.trick(ev.reason, null, true);
+          break;
+        case 'respawn':
+          this.ui.toast(ev.reason === 'offtrack' ? 'Reset to checkpoint' : ev.reason === 'manual' ? 'Reset' : 'Back on the bike', 1.2);
+          break;
+        case 'checkpoint':
+          this.ui.toast(`Checkpoint ${ev.index + 1}  ·  ${formatSplit(this.raceTime)}`);
+          this.audio.checkpoint();
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  private standings(): RiderEntry[] {
+    return [...this.riders].sort((a, b) => {
+      if (a.finishTime !== null && b.finishTime !== null) return a.finishTime - b.finishTime;
+      if (a.finishTime !== null) return -1;
+      if (b.finishTime !== null) return 1;
+      return b.pose.s - a.pose.s;
+    });
+  }
+
+  private updateHud(now: number) {
+    const local = this.local;
+    if (!local?.sim) return;
+    if (now - this.lastHudTime < 50) return;
+    this.lastHudTime = now;
+    const order = this.standings();
+    const tr = this.track;
+    const sim = local.sim;
+    this.ui.hudUpdate({
+      pos: order.indexOf(local) + 1,
+      of: order.length,
+      time: local.finishTime ?? this.raceTime,
+      speed: local.pose.speed,
+      boost: sim.boost,
+      score: sim.totalScore,
+      cp: sim.lastCheckpoint + 1,
+      cps: tr.checkpoints.length,
+      boosting: sim.boosting,
+    });
+    this.ui.progress(
+      this.riders.map((r) => ({ id: r.id, slot: r.slot, frac: r.pose.s / tr.finishS, me: r === local })),
+      tr.checkpoints.map((c) => c / tr.finishS),
+    );
+    // Name tags over other riders.
+    const cam = this.r.camera;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    for (const r of this.riders) {
+      if (r === local) continue;
+      const v = this.projectV.set(r.pose.x, r.pose.y + 2.3, r.pose.z);
+      const dist = v.distanceTo(cam.position);
+      v.project(cam);
+      const visible = v.z < 1 && dist < 220 && Math.abs(v.x) < 1.1 && Math.abs(v.y) < 1.1;
+      this.ui.tag(r.id, r.name, r.slot, visible ? ((v.x + 1) / 2) * w : null, ((1 - v.y) / 2) * h);
+    }
+    if (this.net) {
+      const stale = this.riders.filter((r) => r.kind === 'remote' && now - r.lastStateAt > 3000).length;
+      this.ui.net(
+        `room ${this.net.code} · ${this.net.isHost ? 'host' : 'client'} · peers ${this.net.connectedPeers}` +
+          (stale ? ` · ${stale} waiting` : '') +
+          (this.hostLost ? ' · host left' : '') +
+          ` · ${Math.round(this.fps)} fps`,
+      );
+    }
+  }
+
+  // ================================================================== results
+
+  private localRows(): ResultRow[] {
+    return this.standings().map((r) => ({
+      id: r.id,
+      name: r.name,
+      slot: r.slot,
+      ai: r.isAi,
+      time: r.finishTime,
+      score: r.kind === 'remote' ? r.score : r.sim?.totalScore ?? r.score,
+    }));
+  }
+
+  private isOwner() {
+    return !this.net || this.net.isHost || this.hostLost;
+  }
+
+  private updateResults(dt: number) {
+    const local = this.local;
+    if (!local) return;
+    if (local.finishTime !== null && !this.resultsShown && this.raceTime > local.finishTime + 2.5) {
+      this.resultsShown = true;
+      this.phase = 'results';
+      this.ui.showHud(false, false);
+      this.ui.show('results');
+      this.showResults();
+    }
+    if (!this.isOwner()) return;
+    // Decide when results are final.
+    const humans = this.riders.filter((r) => !r.isAi);
+    const all = this.riders.every((r) => r.finishTime !== null);
+    const humansDone = humans.every((r) => r.finishTime !== null);
+    const lastHuman = Math.max(...humans.map((r) => r.finishTime ?? 0));
+    const firstFinish = Math.min(...this.riders.map((r) => r.finishTime ?? Infinity));
+    const final =
+      all || (humansDone && this.raceTime > lastHuman + 25) || (isFinite(firstFinish) && this.raceTime > firstFinish + 120);
+    if (final !== this.resultsFinal) {
+      this.resultsFinal = final;
+      if (this.phase === 'results') this.showResults();
+    }
+    this.resultsAcc += dt;
+    if (this.resultsAcc > 1 && this.phase === 'results') {
+      this.resultsAcc = 0;
+      this.showResults();
+    }
+    if (this.net?.isHost && !this.hostLost && isFinite(firstFinish)) {
+      const rows = this.localRows();
+      const key = JSON.stringify(rows.map((r) => [r.id, r.time])) + final;
+      if (key !== this.lastPublished) {
+        this.lastPublished = key;
+        this.net.publishResults(rows, final);
+      }
+    }
+  }
+
+  private showResults() {
+    const rows = this.isOwner() || !this.hostRows ? this.localRows() : this.hostRows;
+    const canRestart = this.isOwner();
+    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart);
+  }
+
+  // ================================================================== debug / test hooks
+
+  private installDebugApi() {
+    const api = {
+      state: () => ({
+        phase: this.phase,
+        backend: this.r.backend,
+        fps: Math.round(this.fps),
+        seed: this.track?.seed,
+        raceTime: this.raceTime,
+        world: this.world?.stats,
+        local: this.local
+          ? { id: this.local.id, s: this.local.pose.s, speed: this.local.pose.speed, finishTime: this.local.finishTime, crashed: this.local.sim?.crashed }
+          : null,
+        riders: this.riders.map((r) => ({
+          id: r.id,
+          name: r.name,
+          kind: r.kind,
+          s: Math.round(r.pose.s * 10) / 10,
+          x: Math.round(r.pose.x * 10) / 10,
+          z: Math.round(r.pose.z * 10) / 10,
+          snapshots: r.buffer?.count ?? 0,
+          finishTime: r.finishTime,
+        })),
+        net: this.net
+          ? { code: this.net.code, role: this.net.role, selfId: this.net.selfId, players: this.net.players, peers: this.net.connectedPeers, stats: this.net.stats, hostLost: this.hostLost }
+          : null,
+        results: this.phase === 'results' ? { final: this.resultsFinal, rows: this.isOwner() || !this.hostRows ? this.localRows() : this.hostRows } : null,
+        assets: this.assets.log,
+      }),
+      autopilot: (on: boolean) => {
+        this.autopilotOn = on;
+      },
+      teleport: (s: number) => {
+        const sim = this.local?.sim;
+        if (!sim) return;
+        sim.placeAt(s, 0, 18);
+        sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s).length - 1;
+      },
+      solo: () => this.startSolo(),
+      host: () => this.hostRoom(),
+      join: (code: string) => this.joinRoom(code),
+      start: () => this.hostStart(),
+    };
+    (window as unknown as { __downhill: typeof api }).__downhill = api;
+  }
+}
+
+function formatSplit(t: number) {
+  const m = Math.floor(t / 60);
+  const s = t - m * 60;
+  return `${m}:${s.toFixed(2).padStart(5, '0')}`;
+}

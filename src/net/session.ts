@@ -1,0 +1,351 @@
+import { Peer, type DataConnection, type PeerOptions } from 'peerjs';
+import {
+  MAX_PLAYERS,
+  PROTOCOL_VERSION,
+  ROOM_PREFIX,
+  makeRoomCode,
+  normaliseCode,
+  type Msg,
+  type NetState,
+  type PlayerInfo,
+  type ResultRow,
+} from './protocol';
+
+export const DEFAULT_BROKER = (import.meta.env.VITE_PEER_BROKER as string | undefined) || 'https://0.peerjs.com/';
+
+/** Turn a broker URL like https://0.peerjs.com/ or http://127.0.0.1:9000/myapp into PeerJS options. */
+export function brokerOptions(url: string): PeerOptions {
+  try {
+    const u = new URL(url.includes('://') ? url : `https://${url}`);
+    const secure = u.protocol === 'https:' || u.protocol === 'wss:';
+    const port = u.port ? Number(u.port) : secure ? 443 : 80;
+    return { host: u.hostname, port, path: u.pathname || '/', secure, debug: 0 };
+  } catch {
+    return { debug: 0 };
+  }
+}
+
+export interface SessionEvents {
+  lobby(players: PlayerInfo[], seed: number, fillAi: boolean): void;
+  start(seed: number, players: PlayerInfo[], countdown: number): void;
+  state(id: string, st: NetState): void;
+  finish(id: string, time: number, score: number): void;
+  results(rows: ResultRow[], final: boolean): void;
+  left(id: string): void;
+  hostLost(): void;
+  error(message: string): void;
+}
+
+type Handlers = Partial<SessionEvents>;
+
+/**
+ * Star topology over WebRTC data channels. The host is a peer like the others;
+ * it owns the seed, countdown and results, and relays rider states.
+ * The broker is only used to find peers.
+ */
+export class NetSession {
+  readonly role: 'host' | 'client';
+  readonly code: string;
+  selfId = '';
+  players: PlayerInfo[] = [];
+  seed: number;
+  fillAi = true;
+  inRace = false;
+  private peer: Peer;
+  private conns = new Map<string, DataConnection>();
+  private hostConn: DataConnection | null = null;
+  private on: Handlers = {};
+  stats = { sent: 0, received: 0 };
+
+  private constructor(role: 'host' | 'client', code: string, peer: Peer, seed: number) {
+    this.role = role;
+    this.code = code;
+    this.peer = peer;
+    this.seed = seed;
+  }
+
+  setHandlers(h: Handlers) {
+    this.on = h;
+  }
+
+  get isHost() {
+    return this.role === 'host';
+  }
+
+  // ----------------------------------------------------------- create / join
+
+  static host(name: string, broker: string, seed: number, attempt = 0): Promise<NetSession> {
+    const code = makeRoomCode();
+    return new Promise((resolve, reject) => {
+      const peer = new Peer(ROOM_PREFIX + code, brokerOptions(broker));
+      const s = new NetSession('host', code, peer, seed);
+      const timer = setTimeout(() => {
+        peer.destroy();
+        reject(new Error('The broker did not answer. Check the network or the broker URL.'));
+      }, 12000);
+      peer.on('open', (id) => {
+        clearTimeout(timer);
+        s.selfId = id;
+        s.players = [{ id, name, slot: 0 }];
+        peer.on('connection', (c) => s.acceptClient(c));
+        resolve(s);
+      });
+      peer.on('error', (err) => {
+        if (err.type === 'unavailable-id' && attempt < 3) {
+          clearTimeout(timer);
+          peer.destroy();
+          NetSession.host(name, broker, seed, attempt + 1).then(resolve, reject);
+          return;
+        }
+        if (!s.selfId) {
+          clearTimeout(timer);
+          reject(new Error(describe(err.type)));
+        } else s.on.error?.(describe(err.type));
+      });
+    });
+  }
+
+  static join(rawCode: string, name: string, broker: string): Promise<NetSession> {
+    const code = normaliseCode(rawCode);
+    return new Promise((resolve, reject) => {
+      const peer = new Peer(brokerOptions(broker));
+      const s = new NetSession('client', code, peer, 0);
+      let done = false;
+      const fail = (msg: string) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        peer.destroy();
+        reject(new Error(msg));
+      };
+      const timer = setTimeout(() => fail('Could not reach the room. Check the code.'), 15000);
+      peer.on('open', (id) => {
+        s.selfId = id;
+        const conn = peer.connect(ROOM_PREFIX + code, { reliable: true, serialization: 'json' });
+        s.hostConn = conn;
+        conn.on('open', () => conn.send({ t: 'hello', name, v: PROTOCOL_VERSION } satisfies Msg));
+        conn.on('data', (raw) => {
+          const m = raw as Msg;
+          if (!done) {
+            if (m.t === 'welcome') {
+              done = true;
+              clearTimeout(timer);
+              s.players = m.players;
+              s.seed = m.seed;
+              s.fillAi = m.fillAi;
+              resolve(s);
+            } else if (m.t === 'reject') fail(m.reason);
+            return;
+          }
+          s.handleFromHost(m);
+        });
+        conn.on('close', () => {
+          if (!done) fail('The host closed the connection.');
+          else s.on.hostLost?.();
+        });
+        conn.on('error', () => {
+          if (!done) fail('Connection to the host failed.');
+        });
+      });
+      peer.on('error', (err) => {
+        if (!done) fail(err.type === 'peer-unavailable' ? 'Room not found. Check the code.' : describe(err.type));
+        else s.on.error?.(describe(err.type));
+      });
+    });
+  }
+
+  // ----------------------------------------------------------- host side
+
+  private acceptClient(c: DataConnection) {
+    c.on('data', (raw) => {
+      const m = raw as Msg;
+      this.stats.received++;
+      if (m.t === 'hello') {
+        if (m.v !== PROTOCOL_VERSION) return this.rejectAndClose(c, 'Different game version.');
+        if (this.inRace) return this.rejectAndClose(c, 'A race is running. Try again after it ends.');
+        const humans = this.players.filter((p) => !p.ai);
+        if (humans.length >= MAX_PLAYERS) return this.rejectAndClose(c, 'The room is full.');
+        const used = new Set(this.players.map((p) => p.slot));
+        let slot = 0;
+        while (used.has(slot)) slot++;
+        const info: PlayerInfo = { id: c.peer, name: cleanName(m.name), slot };
+        this.players.push(info);
+        this.conns.set(c.peer, c);
+        c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi } satisfies Msg);
+        this.broadcastLobby();
+        return;
+      }
+      if (!this.conns.has(c.peer)) return;
+      if (m.t === 'state') {
+        // Relay to everyone else, and use it ourselves.
+        const fwd: Msg = { t: 'state', id: c.peer, st: m.st };
+        for (const [id, other] of this.conns) if (id !== c.peer && other.open) other.send(fwd);
+        this.on.state?.(c.peer, m.st);
+      } else if (m.t === 'finish') {
+        this.on.finish?.(c.peer, m.time, m.score);
+      }
+    });
+    c.on('close', () => this.dropClient(c.peer));
+    c.on('error', () => this.dropClient(c.peer));
+  }
+
+  private rejectAndClose(c: DataConnection, reason: string) {
+    c.send({ t: 'reject', reason } satisfies Msg);
+    setTimeout(() => c.close(), 300);
+  }
+
+  private dropClient(id: string) {
+    if (!this.conns.has(id)) return;
+    this.conns.delete(id);
+    this.players = this.players.filter((p) => p.id !== id);
+    this.broadcast({ t: 'left', id });
+    this.broadcastLobby();
+    this.on.left?.(id);
+  }
+
+  setSeed(seed: number) {
+    this.seed = seed;
+    this.broadcastLobby();
+  }
+
+  setFillAi(v: boolean) {
+    this.fillAi = v;
+    this.broadcastLobby();
+  }
+
+  broadcastLobby() {
+    if (!this.isHost) return;
+    // During a race only 'left' goes out; a lobby message would end the race on clients.
+    if (!this.inRace) this.broadcast({ t: 'lobby', players: this.players.filter((p) => !p.ai), seed: this.seed, fillAi: this.fillAi });
+    this.on.lobby?.(this.players, this.seed, this.fillAi);
+  }
+
+  /** Host: start the race for everyone. AI riders fill empty slots when enabled. */
+  startRace(countdown: number): PlayerInfo[] {
+    const humans = this.players.filter((p) => !p.ai);
+    const all = [...humans];
+    if (this.fillAi) {
+      const used = new Set(humans.map((p) => p.slot));
+      let n = 1;
+      for (let slot = 0; all.length < MAX_PLAYERS; slot++) {
+        if (used.has(slot)) continue;
+        all.push({ id: `ai-${n}`, name: AI_NAMES[(n - 1) % AI_NAMES.length], slot, ai: true });
+        n++;
+      }
+    }
+    this.players = all;
+    this.inRace = true;
+    this.broadcast({ t: 'start', seed: this.seed, players: all, countdown });
+    return all;
+  }
+
+  /** Host: back to the lobby after a race. */
+  endRace() {
+    this.inRace = false;
+    this.players = this.players.filter((p) => !p.ai);
+    this.broadcastLobby();
+  }
+
+  publishResults(rows: ResultRow[], final: boolean) {
+    this.broadcast({ t: 'results', rows, final });
+  }
+
+  // ----------------------------------------------------------- client side
+
+  private handleFromHost(m: Msg) {
+    this.stats.received++;
+    switch (m.t) {
+      case 'lobby':
+        this.players = m.players;
+        this.seed = m.seed;
+        this.fillAi = m.fillAi;
+        this.on.lobby?.(m.players, m.seed, m.fillAi);
+        break;
+      case 'start':
+        this.players = m.players;
+        this.seed = m.seed;
+        this.on.start?.(m.seed, m.players, m.countdown);
+        break;
+      case 'state':
+        this.on.state?.(m.id, m.st);
+        break;
+      case 'states':
+        for (const [id, st] of m.list) this.on.state?.(id, st);
+        break;
+      case 'results':
+        this.on.results?.(m.rows, m.final);
+        break;
+      case 'left':
+        this.players = this.players.filter((p) => p.id !== m.id);
+        this.on.left?.(m.id);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // ----------------------------------------------------------- both
+
+  /** Send our own rider state (host also sends AI states in the same message). */
+  sendStates(list: [string, NetState][]) {
+    if (this.isHost) this.broadcast({ t: 'states', list });
+    else if (this.hostConn?.open && list.length) {
+      this.hostConn.send({ t: 'state', id: this.selfId, st: list[0][1] } satisfies Msg);
+      this.stats.sent++;
+    }
+  }
+
+  sendFinish(time: number, score: number) {
+    if (this.isHost) this.on.finish?.(this.selfId, time, score);
+    else this.hostConn?.send({ t: 'finish', id: this.selfId, time, score } satisfies Msg);
+  }
+
+  private broadcast(m: Msg) {
+    for (const c of this.conns.values()) {
+      if (c.open) {
+        c.send(m);
+        this.stats.sent++;
+      }
+    }
+  }
+
+  get connectedPeers(): number {
+    return this.isHost ? this.conns.size : this.hostConn?.open ? 1 : 0;
+  }
+
+  close() {
+    try {
+      this.hostConn?.close();
+      for (const c of this.conns.values()) c.close();
+      this.peer.destroy();
+    } catch {
+      /* already closed */
+    }
+  }
+}
+
+export const AI_NAMES = ['Granite', 'Switchback', 'Loam Wolf', 'Ridge Runner', 'Scree', 'Pinecone'];
+
+function cleanName(n: string): string {
+  return (n || 'Rider').replace(/[<>]/g, '').trim().slice(0, 16) || 'Rider';
+}
+
+function describe(type: string): string {
+  switch (type) {
+    case 'browser-incompatible':
+      return 'This browser does not support WebRTC.';
+    case 'network':
+    case 'server-error':
+    case 'socket-error':
+    case 'socket-closed':
+      return 'Lost the connection to the broker.';
+    case 'peer-unavailable':
+      return 'Room not found. Check the code.';
+    case 'unavailable-id':
+      return 'That room code is in use. Try again.';
+    case 'ssl-unavailable':
+      return 'The broker does not support secure connections.';
+    default:
+      return `Network error (${type}).`;
+  }
+}

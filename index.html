@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#0f141b" />
+    <meta name="description" content="Downhill: an arcade mountain-bike downhill racer in the browser." />
+    <title>Downhill</title>
+  </head>
+  <body>
+    <div id="app">
+      <div id="loading" class="screen show">
+        <div class="brand">DOWNHILL</div>
+        <div class="loading-text" id="loading-text">Loading…</div>
+      </div>
+
+      <!-- Main menu -->
+      <div id="menu" class="screen">
+        <div class="menu-card">
+          <div class="brand">DOWNHILL</div>
+          <div class="tag">Arcade mountain-bike racing. Steep lines, big air, no brakes needed.</div>
+          <label class="field"><span>Rider name</span><input id="in-name" maxlength="16" autocomplete="off" /></label>
+          <label class="field"><span>Track seed</span>
+            <div class="row"><input id="in-seed" maxlength="20" autocomplete="off" /><button id="btn-dice" class="icon" title="Random seed">⟳</button></div>
+          </label>
+          <button id="btn-solo" class="primary">Race solo vs 3 riders</button>
+          <div class="split">
+            <button id="btn-host">Host race</button>
+            <div class="join"><input id="in-code" placeholder="ROOM CODE" maxlength="8" autocomplete="off" /><button id="btn-join">Join</button></div>
+          </div>
+          <details class="settings">
+            <summary>Settings and controls</summary>
+            <label class="field"><span>Broker URL (PeerJS server)</span><input id="in-broker" autocomplete="off" /></label>
+            <div class="row opts">
+              <label><input type="checkbox" id="in-hq" /> High quality (shadows)</label>
+              <label><input type="checkbox" id="in-sound" /> Sound</label>
+            </div>
+            <div class="controls-help">
+              <div><b>Steer</b> A/D or ←/→</div><div><b>Pedal / brake</b> W/S or ↑/↓</div>
+              <div><b>Jump</b> hold Space to pre-load, release at the lip</div><div><b>Boost</b> Shift</div>
+              <div><b>Tricks in the air</b> J flip (hold S for front flip), K spin, L grab</div><div><b>Reset</b> R</div>
+              <div><b>Gamepad</b> stick steer, RT pedal, LT brake, A jump, X flip, B spin, Y grab, RB boost</div>
+            </div>
+          </details>
+        </div>
+        <div class="credit">An original game. Procedural art and synth sound.</div>
+      </div>
+
+      <!-- Multiplayer lobby -->
+      <div id="lobby" class="screen">
+        <div class="menu-card">
+          <div class="label">ROOM CODE</div>
+          <div class="room-code" id="room-code">-----</div>
+          <button id="btn-copy" class="small">Copy code</button>
+          <ul id="lobby-players" class="players"></ul>
+          <div class="host-only row opts">
+            <label><input type="checkbox" id="in-fillai" checked /> Fill empty slots with AI riders</label>
+          </div>
+          <div class="field host-only"><span>Track seed</span>
+            <div class="row"><input id="in-lobby-seed" maxlength="20" autocomplete="off" /><button id="btn-lobby-dice" class="icon" title="Random seed">⟳</button></div>
+          </div>
+          <div class="client-only waiting" id="lobby-wait">Waiting for the host to start…</div>
+          <div class="row">
+            <button id="btn-start" class="primary host-only">Start race</button>
+            <button id="btn-leave">Leave</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- HUD -->
+      <div id="hud" class="hidden">
+        <div class="hud-tl">
+          <div class="pos"><span id="hud-pos">1</span><small id="hud-of">/4</small></div>
+          <div class="time" id="hud-time">0:00.00</div>
+          <div class="cp" id="hud-cp">CP 0/0</div>
+        </div>
+        <div class="hud-tr">
+          <div class="speed"><span id="hud-speed">0</span><small>km/h</small></div>
+          <div class="score" id="hud-score">0 pts</div>
+        </div>
+        <div class="progress" id="hud-progress"></div>
+        <div class="boost"><div class="boost-label">BOOST</div><div class="boost-bar"><div id="hud-boost"></div></div></div>
+        <div class="trick" id="hud-trick"></div>
+        <div class="toast" id="hud-toast"></div>
+        <div class="warn" id="hud-warn"></div>
+        <div class="countdown" id="hud-count"></div>
+        <div id="tags"></div>
+        <div class="net" id="hud-net"></div>
+      </div>
+
+      <!-- Touch controls -->
+      <div id="touch" class="hidden">
+        <div class="tleft">
+          <button data-touch="left">◀</button><button data-touch="right">▶</button>
+        </div>
+        <div class="tright">
+          <button data-touch="brake" class="small">BRAKE</button>
+          <button data-touch="pedal">PEDAL</button>
+          <button data-touch="boost" class="boostbtn">BOOST</button>
+          <button data-touch="flip" class="small">FLIP</button>
+          <button data-touch="spin" class="small">SPIN</button>
+          <button data-touch="grab" class="small">GRAB</button>
+          <button data-touch="jump" class="jumpbtn">JUMP</button>
+        </div>
+      </div>
+
+      <!-- Results -->
+      <div id="results" class="screen">
+        <div class="menu-card wide">
+          <div class="label" id="res-title">RESULTS</div>
+          <table class="res"><thead><tr><th>#</th><th>Rider</th><th>Time</th><th>Tricks</th></tr></thead><tbody id="res-body"></tbody></table>
+          <div class="waiting" id="res-wait"></div>
+          <div class="row">
+            <button id="btn-again" class="primary">Race again</button>
+            <button id="btn-menu">Menu</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause -->
+      <div id="pause" class="screen">
+        <div class="menu-card">
+          <div class="label">PAUSED</div>
+          <button id="btn-resume" class="primary">Resume</button>
+          <button id="btn-restart">Restart race</button>
+          <button id="btn-quit">Quit to menu</button>
+        </div>
+      </div>
+
+      <div id="error" class="error hidden"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "hdri": null,
+  "textures": {
+    "dirt": null,
+    "grass": null,
+    "rock": null,
+    "wood": null
+  },
+  "models": {
+    "tree": [],
+    "rock": [],
+    "rider": null
+  },
+  "sounds": {
+    "wind": null,
+    "tyres": null,
+    "land": null,
+    "crash": null,
+    "boost": null,
+    "music": null
+  }
+}
