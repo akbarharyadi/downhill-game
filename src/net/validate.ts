@@ -1,7 +1,9 @@
-import { MAX_PLAYERS, type HitData, type Msg, type NetState, type PlayerInfo, type ResultRow } from './protocol';
+import { MAX_PLAYERS, type HitData, type HotSeatInfo, type Msg, type NetState, type PlayerInfo, type ResultRow } from './protocol';
+import type { GameMode } from '../physics/tuning';
+import { MAX_SPLITS } from '../race/course';
 
 /** Number of values in a rider state (see encodePose). */
-export const STATE_LEN = 19;
+export const STATE_LEN = 20;
 /** Longest accepted id string. */
 const MAX_ID = 64;
 /** Highest race time in seconds that is accepted. */
@@ -29,6 +31,7 @@ const RANGES: readonly (readonly [number, number])[] = [
   [0, 1], // grounded
   [-1, MAX_TIME], // finish time (-1: none)
   [0, MAX_SCORE], // score
+  [0, 1], // foot (dab)
 ];
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -93,6 +96,9 @@ export function sanitiseResults(a: unknown): ResultRow[] | null {
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const modeOk = (v: unknown): v is GameMode => v === 'race' || v === 'h2h';
+/** A time penalty: whole seconds, 0..MAX_TIME. Anything else counts as 0. */
+const penalty = (v: unknown): number => (finite(v) && v >= 0 && v <= MAX_TIME ? Math.round(v) : 0);
 const seedOk = (v: unknown): v is number => finite(v) && Math.abs(v) <= 2 ** 53;
 
 /** Largest closing speed (m/s) a hit message may claim; more is clamped. */
@@ -121,7 +127,13 @@ export function parseClientMsg(raw: unknown): Msg | null {
     case 'finish': {
       if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME) return null;
       const score = finite(raw.score) ? Math.min(MAX_SCORE, Math.max(0, raw.score)) : 0;
-      return { t: 'finish', id: '', time: raw.time, score };
+      return { t: 'finish', id: '', time: raw.time, score, pen: penalty(raw.pen) };
+    }
+    case 'split': {
+      // Any `id` in the message is ignored: the host takes the sender from the connection.
+      if (!Number.isInteger(raw.i) || (raw.i as number) < 0 || (raw.i as number) >= MAX_SPLITS) return null;
+      if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME) return null;
+      return { t: 'split', id: '', i: raw.i as number, time: raw.time, pen: penalty(raw.pen) };
     }
     case 'hit': {
       // Any `from` in the message is ignored: the host takes the sender from the connection.
@@ -140,20 +152,20 @@ export function parseHostMsg(raw: unknown): Msg | null {
   switch (raw.t) {
     case 'welcome': {
       const players = sanitisePlayers(raw.players);
-      if (!players || !isStr(raw.you, MAX_ID) || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean') return null;
-      return { t: 'welcome', you: raw.you, players, seed: raw.seed, fillAi: raw.fillAi };
+      if (!players || !isStr(raw.you, MAX_ID) || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean' || !modeOk(raw.mode)) return null;
+      return { t: 'welcome', you: raw.you, players, seed: raw.seed, fillAi: raw.fillAi, mode: raw.mode };
     }
     case 'lobby': {
       const players = sanitisePlayers(raw.players);
-      if (!players || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean') return null;
-      return { t: 'lobby', players, seed: raw.seed, fillAi: raw.fillAi };
+      if (!players || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean' || !modeOk(raw.mode)) return null;
+      return { t: 'lobby', players, seed: raw.seed, fillAi: raw.fillAi, mode: raw.mode };
     }
     case 'reject':
       return isStr(raw.reason, 200) ? { t: 'reject', reason: raw.reason } : null;
     case 'start': {
       const players = sanitisePlayers(raw.players);
-      if (!players || !players.length || !seedOk(raw.seed) || !finite(raw.countdown)) return null;
-      return { t: 'start', seed: raw.seed, players, countdown: Math.min(30, Math.max(0, raw.countdown)) };
+      if (!players || !players.length || !seedOk(raw.seed) || !finite(raw.countdown) || !modeOk(raw.mode)) return null;
+      return { t: 'start', seed: raw.seed, players, countdown: Math.min(30, Math.max(0, raw.countdown)), mode: raw.mode };
     }
     case 'state': {
       const st = sanitiseState(raw.st);
@@ -176,6 +188,18 @@ export function parseHostMsg(raw: unknown): Msg | null {
     }
     case 'left':
       return isStr(raw.id, MAX_ID) ? { t: 'left', id: raw.id } : null;
+    case 'split': {
+      if (!isStr(raw.id, MAX_ID) || !raw.id || !Number.isInteger(raw.i) || (raw.i as number) < 0 || (raw.i as number) >= MAX_SPLITS) return null;
+      if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME * 2) return null;
+      return { t: 'split', id: raw.id, i: raw.i as number, time: raw.time, pen: 0 };
+    }
+    case 'hotseat': {
+      if (raw.hot === null) return { t: 'hotseat', hot: null };
+      const h = raw.hot;
+      if (!isObj(h) || typeof h.name !== 'string' || h.name.length > 64 || !finite(h.time) || h.time <= 0 || h.time > MAX_TIME * 2) return null;
+      const hot: HotSeatInfo = { name: cleanName(h.name), time: h.time };
+      return { t: 'hotseat', hot };
+    }
     case 'hit': {
       if (!isStr(raw.to, MAX_ID) || !raw.to || !isStr(raw.from, MAX_ID) || !raw.from || raw.from === raw.to) return null;
       const h = sanitiseHit(raw);
@@ -302,4 +326,42 @@ export function checkHit(h: HitData, v: HitView): HitVerdict {
   const seen = Math.hypot(a.vx - v.victim.vx, a.vz - v.victim.vz);
   const rel = Math.min(h.rel, seen + C.relSlack, MAX_HIT_REL);
   return { ok: true, nx, nz, rel, px: bx, pz: bz };
+}
+
+// ------------------------------------------------------------------ split check (host side)
+
+/** Fastest believable progress (m/s) along the course: the Race clamp is 25 m/s on the ground. */
+export const SPLIT_MAX_SPEED = 30;
+
+export interface SplitView {
+  /** Split points (track s), from the deterministic course. */
+  splitS: readonly number[];
+  startS: number;
+  /** The most progress (track s) the host has seen and can believe from this rider. */
+  credS: number;
+  /** Seconds since the start on the host's clock. */
+  wall: number;
+  /** The last split index accepted from this rider (-1: none), its race clock time and penalty. */
+  last: number;
+  lastTime: number;
+  lastPen: number;
+}
+
+export type SplitVerdict = { ok: false; reason: string } | { ok: true; time: number };
+
+/**
+ * Host: is a split message believable? The same rules as for a finish: the clock time may not be ahead of the
+ * host's clock, the host must have seen the rider near the split, splits come in order, penalties never go down.
+ * A low time is raised to what the host can believe (a slow device runs its clock slow). The result has the
+ * penalty in it.
+ */
+export function checkSplit(i: number, time: number, pen: number, v: SplitView): SplitVerdict {
+  if (!Number.isInteger(i) || i < 0 || i >= v.splitS.length) return { ok: false, reason: 'no such split' };
+  if (i <= v.last) return { ok: false, reason: 'out of order' };
+  if (!(time >= 0) || !(time <= v.wall + 2.5)) return { ok: false, reason: 'time ahead of the host' };
+  if (!(time >= v.lastTime)) return { ok: false, reason: 'time went back' };
+  if (!(pen >= v.lastPen) || pen % 5 !== 0) return { ok: false, reason: 'bad penalty' };
+  if (!(v.credS >= v.splitS[i] - 15)) return { ok: false, reason: 'not seen there' };
+  const least = (v.splitS[i] - v.startS) / SPLIT_MAX_SPEED;
+  return { ok: true, time: Math.max(time, v.wall * 0.7, least) + pen };
 }

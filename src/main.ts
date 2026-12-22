@@ -1,4 +1,6 @@
 import './ui/style.css';
+import './ui/race.css';
+import { bindingText, loadBindings, type Action } from './input/bindings';
 import { AssetLibrary } from './assets/library';
 import { Renderer, qualityPreset } from './render/renderer';
 import { UI } from './ui/ui';
@@ -9,6 +11,14 @@ import { Game } from './game';
 async function boot() {
   const ui = new UI();
   ui.show('loading');
+  // One-line key reminder while the files load.
+  const b = loadBindings();
+  const k = (a: Action) => `<b>${bindingText(b, a, 'keyboard').split(' / ')[0]}</b>`;
+  ui.loadKeys(
+    isTouchDevice()
+      ? 'Stick: steer and weight · <b>PEDAL</b> · <b>BRAKE</b> · <b>PUMP</b> hold to pump, release to hop'
+      : `${k('pedal')} pedal · ${k('brake')} brake · ${k('steerLeft')}/${k('steerRight')} steer · ${k('weightBack')} weight back · ${k('weightForward')} forward · ${k('pump')} pump/hop · ${k('help')} all controls`,
+  );
   ui.setLoading('Starting renderer…');
   const app = document.getElementById('app')!;
   const touch = isTouchDevice();

@@ -1,4 +1,4 @@
-import { Color, Mesh, type Object3D, type Scene } from 'three/webgpu';
+import { Color, Mesh, type Material, type Object3D, type Scene } from 'three/webgpu';
 import type { AssetLibrary } from '../assets/library';
 import type { RiderRig } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
@@ -44,6 +44,46 @@ export class RiderView {
   /** Landing impact (0..1+) for the upper-body jolt. */
   impact(amount: number) {
     this.character?.impact(amount);
+  }
+
+  /** Materials before setGhost(true), to put back. */
+  private solid: Map<Mesh, Material | Material[]> | null = null;
+
+  /**
+   * Race ghosts (a personal best, the leader, other riders): translucent, no shadows. The materials are cloned,
+   * so other riders that share them stay solid.
+   */
+  setGhost(on: boolean, opacity = 0.32) {
+    if (on === !!this.solid) return;
+    if (on) {
+      this.solid = new Map();
+      this.rig.root.traverse((o) => {
+        const m = o as Mesh;
+        if (!m.isMesh) return;
+        this.solid!.set(m, m.material);
+        const ghost = (mat: Material) => {
+          const c = mat.clone();
+          c.transparent = true;
+          c.opacity = opacity;
+          c.depthWrite = false;
+          // A pale blue glow, so a ghost reads as a ghost and not as a rider in the shade.
+          const lit = c as Material & { emissive?: Color; emissiveIntensity?: number };
+          if (lit.emissive) {
+            lit.emissive.setHex(0x7fa6ff);
+            lit.emissiveIntensity = 0.55;
+          }
+          return c;
+        };
+        m.material = Array.isArray(m.material) ? m.material.map(ghost) : ghost(m.material);
+        m.castShadow = false;
+      });
+    } else {
+      for (const [m, mat] of this.solid!) {
+        for (const c of Array.isArray(m.material) ? m.material : [m.material]) c.dispose();
+        m.material = mat;
+      }
+      this.solid = null;
+    }
   }
 
   /** Fist pump after the finish line. */
@@ -111,7 +151,15 @@ export class RiderView {
       r.body.position.set(0.35 * clamp(t * 3, 0, 1), -0.75 * clamp(t * 3, 0, 1), -1.4 * clamp(t * 2, 0, 1));
       if (r.legs) r.legs.rotation.x = Math.sin(t * 9) * 0.6 * Math.max(0, 1 - t);
     }
-    r.root.visible = !p.ghost || Math.floor(this.time * 12) % 2 === 0;
+    // Dab: a foot goes down, the bike tips toward it and the rider drops onto the leg.
+    if (p.foot > 0.01 && p.crash <= 0) {
+      const f = Math.sin(Math.min(1, p.foot) * Math.PI);
+      const side = p.roll >= 0 ? 1 : -1;
+      r.root.rotation.z += side * 0.28 * f;
+      r.body.position.y -= 0.12 * f;
+      if (r.legs) r.legs.rotation.z = -side * 0.5 * f;
+    }
+    r.root.visible = !p.ghost || this.solid !== null || Math.floor(this.time * 12) % 2 === 0;
     if (this.character) {
       r.root.updateMatrixWorld(true);
       this.character.update(p, dt);
@@ -125,6 +173,7 @@ export class RiderView {
   }
 
   dispose() {
+    if (this.solid) this.setGhost(false);
     this.character?.dispose();
     this.rig.root.removeFromParent();
   }

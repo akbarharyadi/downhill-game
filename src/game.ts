@@ -9,6 +9,7 @@ import { HELMET_LAYER } from './render/character';
 import { HelmetCamera } from './render/helmetCam';
 import { RiderView } from './render/riderView';
 import { SpeedLines } from './render/speedlines';
+import { RaceProps } from './render/raceProps';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
 import { AiController, makeAiProfiles } from './ai/ai';
 import { InputManager, isTouchDevice } from './input/input';
@@ -16,8 +17,13 @@ import { emptyInput, type RiderInput } from './input/types';
 import { ContactSystem, CONTACT, bodyOf, bounce, coreNormal, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
 import { startSlot } from './physics/grid';
 import type { Neighbour } from './ai/ai';
-import { checkHit, type TrailPoint } from './net/validate';
-import type { HitData } from './net/protocol';
+import { checkHit, checkSplit, type TrailPoint } from './net/validate';
+import type { HitData, HotSeatInfo } from './net/protocol';
+import type { GameMode } from './physics/tuning';
+import { RaceRun } from './race/run';
+import { loadHotSeat } from './race/records';
+import { ACTIONS, bindKey, bindPad, bindingText, keyAllowed, keyName, resetBindings, saveBindings, type Action } from './input/bindings';
+import type { Device } from './input/input';
 import type { AssetLibrary } from './assets/library';
 import type { GameAudio } from './audio/audio';
 import { UI } from './ui/ui';
@@ -65,12 +71,20 @@ interface Settings {
   sound: boolean;
   /** Music volume 0..1. */
   music: number;
+  /** Game mode for solo and hosted races. */
+  mode: GameMode;
+  /** First-run riding tips in Race. */
+  tips: boolean;
+  /** Personal-best and leader ghosts in Race. */
+  ghosts: boolean;
 }
 
 const STEP = 1 / 120;
 /** Fastest progress along the track (m/s) that the host believes from a remote rider. The ground limit is 48. */
 const MAX_PROGRESS_SPEED = 40; // honest top speed with boost is about 33 m/s
 const COUNTDOWN = 3.5;
+/** Race start hut: five short beeps a second apart, then the long one (the clock starts on it). */
+const RACE_COUNTDOWN = 6.3;
 
 const RIDER_NAMES = ['Rider', 'Shredder', 'Dropper', 'Flowline'];
 
@@ -144,6 +158,24 @@ export class Game {
   /** Debug hook: false makes remote riders not solid here, so only hit messages can knock our rider down. */
   private debugRemoteContact = true;
   private tmpVel = { x: 0, z: 0 };
+  /** Game mode of the current race: Race (timed run, ghosts) or Head-to-head (contact). */
+  private mode: GameMode = 'race';
+  /** Race mode: splits, ghosts, hot seat, tips and commentary of the current run. */
+  private race: RaceRun | null = null;
+  /** Start hut and hot-seat board. */
+  private props: RaceProps | null = null;
+  /** The input of this frame (polled once per frame, also while paused). */
+  private frameInput: RiderInput = emptyInput();
+  private helpOpen = false;
+  /** Host: the last split accepted from each remote rider (index, race clock, penalty). */
+  private splitSeen = new Map<string, { last: number; time: number; pen: number }>();
+  /** Host: the best finisher of the room, across its races (Race). */
+  private roomHot: HotSeatInfo | null = null;
+  /** Device shown in the Settings controls table. */
+  private ctlDevice: Device = 'keyboard';
+  /** A rebinding in progress in Settings. */
+  private rebinding: { action: Action; slot: number; device: 'keyboard' | 'gamepad'; until: number } | null = null;
+  private lastCountBeep = 99;
 
   constructor(
     private r: Renderer,
@@ -186,6 +218,9 @@ export class Game {
       camera: saved.camera === 'chase' ? 'chase' : 'helmet',
       sound: saved.sound ?? true,
       music: saved.music ?? 0.5,
+      mode: saved.mode === 'h2h' ? 'h2h' : 'race',
+      tips: saved.tips ?? true,
+      ghosts: saved.ghosts ?? true,
     };
   }
 
@@ -212,6 +247,11 @@ export class Game {
     e.camera.value = s.camera;
     e.sound.checked = s.sound;
     e.music.value = String(Math.round(s.music * 100));
+    e.tips.checked = s.tips;
+    e.ghosts.checked = s.ghosts;
+    (s.mode === 'race' ? e.modeRace : e.modeH2h).checked = true;
+    this.mode = s.mode;
+    this.ui.setMode(s.mode);
     this.audio.setMuted(!s.sound);
     this.audio.setMusicVolume(s.music);
     this.r.setQuality(qualityPreset(s.quality));
@@ -263,6 +303,49 @@ export class Game {
       this.audio.setMuted(!s.sound);
       this.saveSettings();
     });
+    for (const r of [e.modeRace, e.modeH2h]) {
+      r.addEventListener('change', () => {
+        s.mode = e.modeH2h.checked ? 'h2h' : 'race';
+        this.mode = s.mode;
+        this.ui.setMode(s.mode);
+        this.saveSettings();
+      });
+    }
+    e.tips.addEventListener('change', () => {
+      s.tips = e.tips.checked;
+      this.saveSettings();
+    });
+    e.ghosts.addEventListener('change', () => {
+      s.ghosts = e.ghosts.checked;
+      this.race?.setGhostsVisible(s.ghosts);
+      this.saveSettings();
+    });
+    e.lobbyMode.addEventListener('change', () => {
+      if (!this.net?.isHost) return;
+      const m: GameMode = e.lobbyMode.value === 'h2h' ? 'h2h' : 'race';
+      this.net.setMode(m);
+    });
+    e.ctlReset.addEventListener('click', () => {
+      this.input.bindings = resetBindings();
+      this.rebinding = null;
+      this.input.capture = null;
+      this.renderControls();
+    });
+    e.ctlTabs.querySelectorAll<HTMLButtonElement>('button[data-dev]').forEach((b) =>
+      b.addEventListener('click', () => {
+        this.ctlDevice = b.dataset.dev as Device;
+        this.rebinding = null;
+        this.input.capture = null;
+        this.renderControls();
+      }),
+    );
+    e.helpClose.addEventListener('click', () => this.setHelp(false));
+    this.ctlDevice = this.input.lastDevice;
+    this.input.onDevice = (d) => {
+      if (!this.rebinding) this.ctlDevice = d;
+      this.renderControls();
+    };
+    this.renderControls();
     e.solo.addEventListener('click', () => this.startSolo());
     e.host.addEventListener('click', () => this.hostRoom());
     e.join.addEventListener('click', () => this.joinRoom(e.code.value));
@@ -292,6 +375,10 @@ export class Game {
     });
     e.menu.addEventListener('click', () => this.toMenu());
     e.resume.addEventListener('click', () => this.setPaused(false));
+    e.course.addEventListener('click', () => {
+      this.setPaused(false);
+      this.local?.sim?.requestReset();
+    });
     e.restart.addEventListener('click', () => {
       this.setPaused(false);
       this.startSolo();
@@ -300,20 +387,112 @@ export class Game {
       this.setPaused(false);
       this.toMenu();
     });
-    window.addEventListener('keydown', (ev) => {
-      if (ev.code === 'Escape' && (this.phase === 'race' || this.phase === 'countdown')) this.setPaused(!this.paused);
-    });
     this.input.bindTouch(this.ui.touchRoot);
     if (this.debug) this.installDebugApi();
     if (this.debug) this.installContactDebug();
+    if (this.debug) this.installRaceDebug();
   }
 
   private setPaused(p: boolean) {
     // Multiplayer cannot pause the world; the menu still opens.
     this.paused = p && !this.net;
+    this.helpOpen = false;
     this.ui.show(p ? 'pause' : 'none');
     this.ui.el.restart.style.display = this.net ? 'none' : '';
+    this.ui.el.course.textContent = this.mode === 'race' ? 'Back to the course (+5 s)' : 'Back to the checkpoint';
     this.input.enabled = !p;
+    if (p) this.renderControls();
+  }
+
+  /** The controls help (H): the full table for the input in use. Solo races pause under it. */
+  private setHelp(on: boolean) {
+    this.helpOpen = on;
+    this.paused = on && !this.net;
+    this.ui.show(on ? 'help' : 'none');
+    this.input.enabled = !on;
+    if (on) this.renderControls();
+  }
+
+  /** Controls tables: Settings (rebindable), the pause menu and the help (the input in use). */
+  private renderControls() {
+    const b = this.input.bindings;
+    const devName = { keyboard: 'Keyboard', gamepad: 'Gamepad (standard layout)', touch: 'Touch' };
+    const modeNote = (a: (typeof ACTIONS)[number]) => (a.only === 'h2h' ? 'Head-to-head' : '');
+    // Steer left and right share one row for gamepad and touch.
+    const rowsFor = (dev: Device, edit: boolean) =>
+      ACTIONS.filter((a) => !(dev !== 'keyboard' && a.id === 'steerRight' && !edit) && !(dev === 'touch' && (a.id === 'flip' || a.id === 'spin' || a.id === 'grab'))).map((a) => {
+        if (dev === 'keyboard' && edit) {
+          const keys = b.keys[a.id];
+          const fixedEsc = a.id === 'pause';
+          const cells = [0, 1].map((slot) => {
+            const code = keys[slot];
+            const waiting = this.rebinding?.action === a.id && this.rebinding.slot === slot && this.rebinding.device === 'keyboard';
+            if (fixedEsc && code === 'Escape') return { text: 'Esc' };
+            return { text: waiting ? 'Press a key…' : code ? keyName(code) : '+', wait: waiting, onClick: () => this.startRebind(a.id, slot, 'keyboard') };
+          });
+          return { label: a.label, mode: modeNote(a), cells };
+        }
+        if (dev === 'gamepad' && edit) {
+          const waiting = this.rebinding?.action === a.id && this.rebinding.device === 'gamepad';
+          const text = bindingText(b, a.id, 'gamepad');
+          return { label: a.label, mode: modeNote(a), cells: [{ text: waiting ? 'Press a button…' : text, wait: waiting, onClick: () => this.startRebind(a.id, 0, 'gamepad') }] };
+        }
+        const label = dev !== 'keyboard' && a.id === 'steerLeft' ? 'Steer (ground) / lean and whip (air)' : a.label;
+        const text = dev !== 'keyboard' && a.id === 'steerLeft' ? (dev === 'touch' ? 'Left virtual stick' : 'Left stick left/right') : bindingText(b, a.id, dev);
+        return { label, mode: modeNote(a), cells: [{ text }] };
+      });
+    this.ui.el.ctlTabs.querySelectorAll<HTMLButtonElement>('button[data-dev]').forEach((x) => x.classList.toggle('on', x.dataset.dev === this.ctlDevice));
+    this.ui.setText('ctl-note', this.ctlDevice === 'keyboard' ? 'Click a key to change it, then press the new key (Esc cancels). Browser keys (Ctrl, Alt, F-keys) are not allowed.' : this.ctlDevice === 'gamepad' ? 'Click a binding, then press a button or move a stick on the gamepad.' : 'Touch controls have a fixed layout.');
+    this.ui.controls('controls-menu', rowsFor(this.ctlDevice, this.ctlDevice !== 'touch'));
+    const dev = this.input.lastDevice;
+    this.ui.controls('controls-pause', rowsFor(dev, false));
+    this.ui.controls('controls-help', rowsFor(dev, false));
+    this.ui.setText('pause-dev', `Controls: ${devName[dev]}`);
+    this.ui.setText('help-dev', `${devName[dev]}. Change them in Menu > Settings and controls.`);
+    this.ui.loadKeys(this.keysLine());
+  }
+
+  private startRebind(action: Action, slot: number, device: 'keyboard' | 'gamepad') {
+    this.rebinding = { action, slot, device, until: performance.now() + 8000 };
+    if (device === 'keyboard') {
+      this.input.capture = (code) => {
+        const rb = this.rebinding;
+        this.rebinding = null;
+        if (!rb || code === 'Escape') return this.renderControls();
+        if (!keyAllowed(code)) {
+          this.ui.error('That key belongs to the browser. Choose another key.');
+          return this.renderControls();
+        }
+        bindKey(this.input.bindings, rb.action, rb.slot, code);
+        saveBindings(this.input.bindings);
+        this.renderControls();
+      };
+    } else this.input.padCapture();
+    this.renderControls();
+  }
+
+  /** Settings: a gamepad rebinding waits for a button or a stick. */
+  private pollRebind(now: number) {
+    const rb = this.rebinding;
+    if (!rb || rb.device !== 'gamepad') return;
+    const got = this.input.padCapture();
+    if (got) {
+      this.rebinding = null;
+      bindPad(this.input.bindings, rb.action, got);
+      saveBindings(this.input.bindings);
+      this.renderControls();
+    } else if (now > rb.until) {
+      this.rebinding = null;
+      this.renderControls();
+    }
+  }
+
+  /** One-line key reminder (loading screen and start hut). */
+  private keysLine(): string {
+    const dev = this.input.lastDevice === 'touch' ? 'touch' : this.input.lastDevice;
+    const k = (a: Action) => `<b>${bindingText(this.input.bindings, a, dev).split(' / ')[0]}</b>`;
+    if (dev === 'touch') return 'Stick: steer, weight · <b>PEDAL</b> · <b>BRAKE</b> · <b>PUMP</b> hold to pump, release to hop · <b>?</b> help';
+    return `${k('pedal')} pedal · ${k('brake')} brake · ${k('steerLeft')}/${k('steerRight')} steer · ${k('weightBack')} weight back · ${k('weightForward')} forward · ${k('pump')} pump/hop · ${k('reset')} back to course · ${k('help')} help`;
   }
 
   // ================================================================== track
@@ -338,6 +517,10 @@ export class Game {
     this.atmosphere?.dispose();
     this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere);
     this.r.scene.add(this.atmosphere.group);
+    this.props?.dispose();
+    this.props = new RaceProps(this.track);
+    this.r.scene.add(this.props.group);
+    this.props.setHotSeat(loadHotSeat(this.track.seed));
     if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);
@@ -352,7 +535,7 @@ export class Game {
     this.selfId = 'me';
     const players: PlayerInfo[] = [{ id: 'me', name: this.settings.name, slot: 0 }];
     for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
-    this.setupRace(players, true);
+    this.setupRace(players, true, undefined, this.settings.mode);
   }
 
   private async hostRoom() {
@@ -361,6 +544,7 @@ export class Game {
     try {
       const seedText = this.ui.el.seed.value || this.settings.seed;
       const net = await NetSession.host(this.settings.name, this.broker, parseSeed(seedText));
+      net.mode = this.settings.mode;
       this.attachNet(net);
       this.ui.el.lobbySeed.value = seedText;
       this.toLobby();
@@ -395,28 +579,39 @@ export class Game {
     this.hostLost = false;
     this.selfId = net.selfId;
     net.setHandlers({
-      lobby: (_players, seed) => {
+      lobby: (_players, seed, _fillAi, mode) => {
+        this.mode = mode;
+        this.ui.setMode(mode);
         if (!net.isHost && (this.phase === 'race' || this.phase === 'countdown' || this.phase === 'results')) this.toLobby();
         if (this.phase === 'lobby') {
           this.refreshLobby();
           if (!net.isHost) this.buildTrack(seed);
         }
       },
-      start: (seed, players, countdown) => {
+      start: (seed, players, countdown, mode) => {
         net.inRace = true;
         const t0 = performance.now();
         this.buildTrack(seed);
         const lost = (performance.now() - t0) / 1000;
-        this.setupRace(players, false, Math.max(0.5, countdown - lost));
+        this.setupRace(players, false, Math.max(0.5, countdown - lost), mode);
       },
       state: (id, st) => this.onRemoteState(id, st),
-      canFinish: (id, time) => this.acceptFinish(id, time),
+      canFinish: (id, time, pen) => this.acceptFinish(id, time, pen),
       finish: (id, time, score) => {
         const e = this.riders.find((r) => r.id === id);
         if (e && e.finishTime === null) {
           e.finishTime = time;
           e.score = score;
+          if (e.kind === 'remote') this.race?.finished(e, time);
         }
+      },
+      canSplit: (id, i, time, pen) => this.acceptSplit(id, i, time, pen),
+      split: (id, i, time) => {
+        const e = this.riders.find((r) => r.id === id);
+        if (e && e.kind === 'remote') this.race?.remoteSplit(id, e.name, i, time, this.local);
+      },
+      hotseat: (hot) => {
+        this.race?.setRoomHotSeat(hot);
       },
       results: (rows, final) => {
         this.hostRows = rows;
@@ -440,6 +635,8 @@ export class Game {
     const net = this.net;
     if (!net) return;
     this.ui.lobby(net.code, net.players, net.selfId, net.isHost, this.ui.el.lobbySeed.value || this.settings.seed, net.fillAi, brokerHost(this.broker));
+    this.ui.el.lobbyMode.value = net.mode;
+    this.ui.setText('lobby-mode', `Mode: ${net.mode === 'race' ? 'Race (timed run, ghosts)' : 'Head-to-head (contact, boost)'}`);
   }
 
   private toLobby() {
@@ -455,11 +652,17 @@ export class Game {
     const net = this.net;
     if (!net?.isHost) return;
     this.buildTrack(net.seed);
-    const players = net.startRace(COUNTDOWN);
-    this.setupRace(players, true);
+    const players = net.startRace(net.mode === 'race' ? RACE_COUNTDOWN : COUNTDOWN);
+    this.splitSeen.clear();
+    this.setupRace(players, true, undefined, net.mode);
+    if (net.mode === 'race' && this.roomHot) {
+      net.publishHotSeat(this.roomHot);
+      this.race?.setRoomHotSeat(this.roomHot);
+    }
   }
 
   private leaveNet() {
+    this.roomHot = null;
     if (this.net) {
       this.net.close();
       this.net = null;
@@ -492,11 +695,18 @@ export class Game {
     this.contact.reset();
     this.contactLog = [];
     this.debugHeld.clear();
+    this.race?.dispose();
+    this.race = null;
+    this.input.gameActive = false;
     this.ui.resetHud();
   }
 
-  private setupRace(players: PlayerInfo[], simulateAi: boolean, countdown = COUNTDOWN) {
+  private setupRace(players: PlayerInfo[], simulateAi: boolean, countdown?: number, mode: GameMode = this.mode) {
     this.clearRace();
+    this.mode = mode;
+    this.ui.setMode(mode);
+    const race = mode === 'race';
+    countdown ??= race ? RACE_COUNTDOWN : COUNTDOWN;
     const tr = this.track;
     const profiles = makeAiProfiles(tr.seed, 6);
     let aiIndex = 0;
@@ -522,10 +732,11 @@ export class Game {
         hitAt: new Map(),
       };
       entry.contact.pose = entry.pose;
-      // Start grid: two riders per row, so no two bikes overlap at the gate.
-      const slot = startSlot(tr, p.slot);
+      // Head-to-head: the start grid, two riders per row, so no two bikes overlap at the gate. Race: every rider
+      // leaves the start hut on the same line (the others are ghosts).
+      const slot = race ? { s: tr.startS, d: 0 } : startSlot(tr, p.slot);
       if (p.id === this.selfId || (p.ai && simulateAi)) {
-        const sim = new BikeSim(tr);
+        const sim = new BikeSim(tr, mode);
         sim.lane = slot.d;
         sim.placeAt(slot.s, slot.d, 0);
         entry.sim = sim;
@@ -534,7 +745,7 @@ export class Game {
         if (entry.kind === 'ai') {
           entry.ctl = new AiController(tr, sim, profiles[aiIndex++ % profiles.length]);
           entry.ctl.selfId = p.id;
-          entry.ctl.others = this.neighbours;
+          entry.ctl.others = race ? [] : this.neighbours;
         }
         sim.pose(entry.pose);
       } else {
@@ -549,10 +760,33 @@ export class Game {
     }
     this.neighbours.length = 0;
     for (const r of this.riders) this.neighbours.push(r.nb);
+    if (race) {
+      const net = this.net;
+      this.race = new RaceRun({
+        track: tr,
+        scene: this.r.scene,
+        assets: this.assets,
+        ui: this.ui,
+        audio: this.audio,
+        input: this.input,
+        selfId: this.selfId,
+        ghosts: this.settings.ghosts,
+        tips: this.settings.tips,
+        sendSplit: net ? (id, i, time, pen) => !this.hostLost && net.sendSplit(id, i, time, pen) : undefined,
+      });
+      for (const r of this.riders) {
+        this.race.addRider(r);
+        // Other riders are ghosts in Race: see-through, no contact.
+        if (r.kind !== 'local') r.view.setGhost(true, 0.3);
+      }
+    }
+    this.input.gameActive = true;
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    this.lastCountBeep = 99;
     if (this.local?.sim) {
       this.autopilot = new AiController(tr, this.local.sim, { skill: 1.0, style: 0.7, line: 0, seed: 99 });
       this.autopilot.selfId = this.local.id;
-      this.autopilot.others = this.neighbours;
+      this.autopilot.others = race ? [] : this.neighbours;
     }
     this.raceTime = 0;
     // Wall-clock countdown, so slow frames do not delay the start relative to other peers.
@@ -586,7 +820,7 @@ export class Game {
   }
 
   /** Host: is this finish message from a remote rider believable? */
-  private acceptFinish(id: string, time: number): number | null {
+  private acceptFinish(id: string, time: number, pen = 0): number | null {
     if (!this.net?.isHost || (this.phase !== 'race' && this.phase !== 'results') || this.resultsFinal) return null;
     const e = this.riders.find((r) => r.id === id);
     if (!e || e.kind !== 'remote' || e.isAi || e.finishTime !== null) return null;
@@ -597,10 +831,41 @@ export class Game {
     // The rider must have reported a position past every checkpoint and at the finish.
     const lastCp = tr.checkpoints.length ? tr.checkpoints[tr.checkpoints.length - 1] : tr.startS;
     if (!(e.credS >= lastCp && e.credS >= tr.finishS - 15)) return null;
+    // Penalties (Race resets) come in 5 s steps and never go down.
+    const seen = this.splitSeen.get(id);
+    if (pen % 5 !== 0 || (seen && pen < seen.pen)) return null;
     // A low time is not rejected (a hidden tab or a slow device runs the rider's clock slow),
     // but it is raised to what the host can believe, so it cannot beat honest riders by much.
-    return Math.max(time, wall * 0.7, (tr.finishS - tr.startS) / MAX_PROGRESS_SPEED);
+    return Math.max(time, wall * 0.7, (tr.finishS - tr.startS) / MAX_PROGRESS_SPEED) + pen;
   }
+
+  /** Host: is this split message from a remote rider believable? Returns the split time (penalty in it), or null. */
+  private acceptSplit(id: string, i: number, time: number, pen: number): number | null {
+    if (!this.net?.isHost || this.mode !== 'race' || !this.race || (this.phase !== 'race' && this.phase !== 'results')) return null;
+    const e = this.riders.find((r) => r.id === id);
+    if (!e || e.kind !== 'remote' || e.isAi || e.finishTime !== null) return null;
+    const seen = this.splitSeen.get(id) ?? { last: -1, time: 0, pen: 0 };
+    const v = checkSplit(i, time, pen, {
+      splitS: this.race.course.splits,
+      startS: this.track.startS,
+      credS: e.credS,
+      wall: (performance.now() - this.countdownEnd) / 1000,
+      last: seen.last,
+      lastTime: seen.time,
+      lastPen: seen.pen,
+    });
+    if (!v.ok) {
+      this.logContact(`split ${i} from ${id} ignored: ${v.reason}`);
+      this.splitStats.ignored++;
+      this.splitStats.lastIgnored = v.reason;
+      return null;
+    }
+    this.splitStats.accepted++;
+    this.splitSeen.set(id, { last: i, time, pen });
+    this.race.remoteSplit(id, e.name, i, v.time, this.local);
+    return v.time;
+  }
+  private splitStats = { accepted: 0, ignored: 0, lastIgnored: '' };
 
   private removeRider(id: string) {
     const i = this.riders.findIndex((r) => r.id === id);
@@ -625,7 +890,10 @@ export class Game {
     }
     e.buffer.push(now, pose);
     e.lastStateAt = now;
-    if (d.finishTime !== null && e.finishTime === null) e.finishTime = d.finishTime;
+    if (d.finishTime !== null && e.finishTime === null) {
+      e.finishTime = d.finishTime;
+      this.race?.finished(e, d.finishTime);
+    }
     e.score = d.score;
   }
 
@@ -637,6 +905,8 @@ export class Game {
     this.last = now;
     this.clock += dt;
     this.fps = this.fps * 0.95 + (dt > 0 ? 1 / dt : 60) * 0.05;
+    this.frameInput = this.input.poll(dt);
+    this.metaInput(now);
 
     if (this.phase === 'menu' || this.phase === 'lobby' || this.phase === 'boot') {
       if (this.firstPerson) {
@@ -649,7 +919,7 @@ export class Game {
       this.audio.update(0, false, true, false, false);
       this.speedlines.draw(0, false);
     } else if (!this.paused) {
-      this.updateRace(dt, now);
+      this.updateRace(dt * this.debugSpeed, now);
     }
     this.ui.tick(dt);
     if (this.debugCam) {
@@ -680,29 +950,68 @@ export class Game {
     this.r.render();
   }
 
+  /** Debug: simulation speed-up for the browser checks (1 = real time). */
+  private debugSpeed = 1;
+  /** Touch: a swipe down shows the splits for a few seconds. */
+  private splitsUntil = 0;
+
+  /** Pause, help, ghosts and the gamepad rebinding: they work on every frame, also while paused. */
+  private metaInput(now: number) {
+    this.pollRebind(now);
+    const inRace = this.phase === 'race' || this.phase === 'countdown';
+    const inp = this.input;
+    if (!inRace) return;
+    if (inp.pressed('pause')) {
+      if (this.helpOpen) this.setHelp(false);
+      else this.setPaused(!this.paused);
+    }
+    if (inp.pressed('help')) this.setHelp(!this.helpOpen);
+    if (inp.pressed('ghost') && this.mode === 'race') {
+      this.settings.ghosts = !this.settings.ghosts;
+      this.ui.el.ghosts.checked = this.settings.ghosts;
+      this.race?.setGhostsVisible(this.settings.ghosts);
+      this.ui.toast(this.settings.ghosts ? 'Ghosts on' : 'Ghosts off', 1);
+      this.saveSettings();
+    }
+    if (inp.pressed('splits') && inp.lastDevice === 'touch') this.splitsUntil = now + 3500;
+  }
+
   private updateRace(dt: number, now: number) {
-    const input = this.input.poll();
+    const input = this.frameInput;
     const local = this.local;
+    const racing = this.mode === 'race';
 
     if (this.phase === 'countdown') {
       const before = Math.ceil(this.countdown);
       this.countdown = (this.countdownEnd - now) / 1000;
       const after = Math.ceil(this.countdown);
-      if (after !== before && after > 0 && after <= 3) this.audio.play('beep', 1);
+      // Race: five short beeps, then the long one; Head-to-head: three and GO.
+      const beeps = racing ? 5 : 3;
+      if (after !== before && after > 0 && after <= beeps && after < this.lastCountBeep) {
+        this.lastCountBeep = after;
+        if (racing) this.audio.startBeep(false);
+        else this.audio.play('beep', 1);
+      }
       if (this.countdown <= 0) {
         this.phase = 'race';
         for (const r of this.riders) r.lastStateAt = now;
-        this.audio.play('beep', 2);
+        if (racing) this.audio.startBeep(true);
+        else this.audio.play('beep', 2);
+        this.race?.start(local);
         this.ui.countdown('GO!');
         setTimeout(() => this.ui.countdown(''), 700);
-      } else this.ui.countdown(after <= 3 ? String(after) : '');
+      } else {
+        this.ui.countdown(after <= beeps ? String(after) : '');
+        this.race?.countdownFrame(this.keysLine());
+      }
     }
     const locked = this.phase === 'countdown';
 
     // Rubber-band the AI a little around the local rider.
     const ls = local?.sim?.s ?? local?.pose.s ?? 0;
     for (const r of this.riders) {
-      if (r.ctl && r.sim) r.ctl.rubber = clamp((ls - r.sim.s) / 900, -0.1, 0.12);
+      // Race: AI riders are honest time references (no rubber band).
+      if (r.ctl && r.sim) r.ctl.rubber = racing ? 0 : clamp((ls - r.sim.s) / 900, -0.1, 0.12);
     }
     this.updateNeighbours(now);
 
@@ -727,8 +1036,10 @@ export class Game {
         r.sim.step(inp, STEP, locked || held);
         if (r.sim.events.length) this.handleEvents(r, r.sim.events);
         r.sim.events.length = 0;
+        if (this.race && !locked) this.race.afterStep(r, this.raceTime);
       }
-      if (!locked) this.contactStep(now);
+      // Race riders are ghosts: no contact.
+      if (!locked && !racing) this.contactStep(now);
     }
     if (steps === 10) this.acc = 0;
 
@@ -746,6 +1057,7 @@ export class Game {
       r.view.update(r.pose, dt);
     }
     this.afterContactFrame(now);
+    this.race?.frame(dt, this.phase === 'countdown' ? 0 : this.raceTime, this.riders, this.local, this.input.isHeld('splits') || now < this.splitsUntil);
 
     // Camera, sun, speed effects, audio.
     if (local) {
@@ -795,12 +1107,13 @@ export class Game {
       this.r.blurAmount.value = this.phase === 'results' ? 0 : clamp((p.speed - 14) / 26, 0, 1) * 0.35;
       this.audio.update(p.speed, p.grounded, local.sim?.onTrack ?? true, p.boosting, this.phase !== 'results', {
         pedal: (this.autopilotOn ? 0.5 : input.pedal) > 0.1,
-        crowd: this.crowdNear(p.s),
+        crowd: this.race ? this.race.crowdNear(p.s) : this.crowdNear(p.s),
+        slide: local.sim?.slide ?? 0,
       });
       const sim = local.sim!;
       if (sim.liveTrick && !sim.grounded) this.ui.trick(sim.liveTrick, null);
-      const off = sim.offTrackTimer;
-      this.ui.warn(off > 1 && !sim.finished ? `Back to the track! ${Math.max(0, 4 - off).toFixed(1)}` : '');
+      const left = sim.resetIn();
+      this.ui.warn(left !== null ? `Back to the course! ${left.toFixed(1)}${racing ? '  (+5 s)' : ''}` : '');
     }
 
     // Network send at ~20 Hz.
@@ -843,16 +1156,19 @@ export class Game {
     for (const ev of events) {
       if (ev.type === 'finish') {
         r.view.setCelebrate(true);
-        r.finishTime = this.raceTime;
+        const pen = r.sim?.penalty ?? 0;
+        r.finishTime = this.raceTime + pen;
         r.score = r.sim?.totalScore ?? 0;
         if (isLocal) {
-          this.ui.toast('FINISH!', 2.5);
+          this.ui.toast(`FINISH!  ${formatSplit(r.finishTime)}`, 2.5);
           this.audio.play('beep', 2);
-          this.net?.sendFinish(this.raceTime, r.score);
+          this.net?.sendFinish(this.raceTime, r.score, pen);
         }
+        this.race?.finished(r, r.finishTime);
         continue;
       }
       if (!isLocal) continue;
+      this.race?.localEvent(r, ev);
       switch (ev.type) {
         case 'land':
           r.view.impact(ev.impact / 12);
@@ -860,6 +1176,8 @@ export class Game {
           this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
           this.helmetCam.kick(clamp(ev.impact / 14, 0, 1));
           this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
+          if (ev.verdict === 'cased') this.ui.trick('Cased!', null, true);
+          else if (ev.verdict === 'flat' && ev.loss > 0.15) this.ui.trick('Flat landing', null, true);
           if (ev.trick) {
             this.ui.trick(ev.trick.perfect ? `${ev.trick.name} · Perfect!` : ev.trick.name, ev.trick.score);
             this.audio.trick(ev.trick.score);
@@ -872,7 +1190,21 @@ export class Game {
           this.ui.trick(ev.reason, null, true);
           break;
         case 'respawn':
-          this.ui.toast(ev.reason === 'offtrack' ? 'Reset to checkpoint' : ev.reason === 'manual' ? 'Reset' : 'Back on the bike', 1.2);
+          if (ev.reason === 'crash') this.ui.toast('Back on the bike', 1.2);
+          else if (ev.penalty > 0) this.ui.toast(`Back to the course  +${ev.penalty} s`, 1.8);
+          else this.ui.toast(ev.reason === 'offtrack' ? 'Reset to checkpoint' : 'Reset', 1.2);
+          break;
+        case 'dab':
+          this.input.rumble(0.55, 0.45, 180);
+          this.cam.bump(0.3);
+          this.helmetCam.kick(0.4);
+          this.ui.trick('Dab!', null, true);
+          break;
+        case 'roughBrake':
+          this.input.rumble(0.2, 0.75, 110);
+          break;
+        case 'style':
+          this.ui.trick(ev.name, null);
           break;
         case 'checkpoint':
           this.ui.toast(`Checkpoint ${ev.index + 1}  ·  ${formatSplit(this.raceTime)}`);
@@ -901,21 +1233,26 @@ export class Game {
     const order = this.standings();
     const tr = this.track;
     const sim = local.sim;
+    const race = this.race;
+    const splitsDone = race ? race.splitsOf(local.id).filter((x) => x !== undefined).length : 0;
     this.ui.hudUpdate({
       pos: order.indexOf(local) + 1,
       of: order.length,
-      time: local.finishTime ?? this.raceTime,
+      time: local.finishTime ?? this.raceTime + sim.penalty,
       speed: local.pose.speed,
       boost: sim.boost,
       score: sim.totalScore,
       cp: sim.lastCheckpoint + 1,
       cps: tr.checkpoints.length,
       boosting: sim.boosting,
+      cpText: race ? `SPLIT ${splitsDone}/${race.course.splits.length}` : undefined,
+      scoreText: race ? (sim.penalty > 0 ? `+${sim.penalty} s penalty` : '') : undefined,
     });
     this.ui.progress(
       this.riders.map((r) => ({ id: r.id, slot: r.slot, frac: r.pose.s / tr.finishS, me: r === local })),
-      tr.checkpoints.map((c) => c / tr.finishS),
+      (race ? race.course.splits : tr.checkpoints).map((c) => c / tr.finishS),
     );
+    if (race) this.props?.setHotSeat(race.hotSeat());
     // Name tags over other riders.
     const cam = this.r.camera;
     const w = window.innerWidth;
@@ -964,7 +1301,7 @@ export class Game {
         // A remote rider that sends nothing for a second is not solid (we do not know where it is).
         const fresh = now - r.lastStateAt < 1000;
         nb.active = fresh && p.crash <= 0 && !p.ghost && r.finishTime === null;
-        r.contact.active = nb.active && this.debugRemoteContact;
+        r.contact.active = nb.active && this.debugRemoteContact && this.mode !== 'race';
         // Velocity: the reported speed along the bike, the sideways part from the snapshots (a shove lunge).
         const v = r.buffer ? r.buffer.velocity(now, this.tmpVel) : { x: 0, z: 0 };
         const fx = Math.sin(p.yaw);
@@ -1235,6 +1572,53 @@ export class Game {
     });
   }
 
+  /** Debug and test hooks for Race mode (added to window.__downhill). */
+  private installRaceDebug() {
+    const w = window as unknown as { __downhill?: Record<string, unknown> };
+    const api = w.__downhill ?? (w.__downhill = {});
+    Object.assign(api, {
+      raceState: () => {
+        const sim = this.local?.sim;
+        const race = this.race;
+        return {
+          mode: this.mode,
+          phase: this.phase,
+          raceTime: this.raceTime,
+          course: race?.course ?? null,
+          splits: race && this.local ? race.splitsOf(this.local.id).map((x) => (x === undefined ? null : Math.round(x * 100) / 100)) : [],
+          ghosts: race ? { count: race.ghostCount, visible: race.ghostsVisible(), list: race.ghostDebug() } : null,
+          hotSeat: race?.hotSeat() ?? null,
+          splitStats: { ...this.splitStats },
+          local: sim
+            ? { s: sim.s, d: sim.d, speed: sim.speed, crashed: sim.crashed, crashTimer: sim.crashTimer, penalty: sim.penalty, finished: sim.finished, finishTime: this.local!.finishTime, stats: { ...sim.stats }, x: sim.pos.x, z: sim.pos.z }
+            : null,
+          riders: this.riders.map((r) => ({ id: r.id, kind: r.kind, s: Math.round(r.pose.s), finishTime: r.finishTime, splits: race ? race.splitsOf(r.id).map((x) => x ?? null) : [] })),
+          hud: {
+            split: document.getElementById('hud-split')?.textContent ?? '',
+            splitClass: [...(document.querySelectorAll('#hud-split .chip') as NodeListOf<HTMLElement>)].map((c) => c.className),
+            comm: document.getElementById('hud-comm')?.textContent ?? '',
+            trap: document.getElementById('hud-trap')?.textContent ?? '',
+          },
+        };
+      },
+      /** Simulation speed-up for the browser checks (1..6). */
+      speed: (k: number) => {
+        this.debugSpeed = clamp(k, 0.25, 6);
+      },
+      /** Knock the local rider down (to check the tumble and the remount). */
+      crashLocal: () => this.local?.sim?.knockDown('Test crash') ?? false,
+      setMode: (m: GameMode) => {
+        this.settings.mode = m;
+        this.mode = m;
+        (m === 'race' ? this.ui.el.modeRace : this.ui.el.modeH2h).checked = true;
+        this.ui.setMode(m);
+        if (this.net?.isHost) this.net.setMode(m);
+      },
+      help: (on: boolean) => this.setHelp(on),
+      pause: (on: boolean) => this.setPaused(on),
+    });
+  }
+
   // ================================================================== results
 
   private localRows(): ResultRow[] {
@@ -1280,6 +1664,15 @@ export class Game {
       this.resultsAcc = 0;
       this.showResults();
     }
+    if (this.net?.isHost && !this.hostLost && this.mode === 'race') {
+      // The room's hot seat: the best finisher across the room's races.
+      for (const r of this.riders) {
+        if (r.finishTime === null || (this.roomHot && this.roomHot.time <= r.finishTime)) continue;
+        this.roomHot = { name: r.name, time: r.finishTime };
+        this.net.publishHotSeat(this.roomHot);
+        this.race?.setRoomHotSeat(this.roomHot);
+      }
+    }
     if (this.net?.isHost && !this.hostLost && isFinite(firstFinish)) {
       const rows = this.localRows();
       const key = JSON.stringify(rows.map((r) => [r.id, r.time])) + final;
@@ -1293,7 +1686,8 @@ export class Game {
   private showResults() {
     const rows = this.isOwner() || !this.hostRows ? this.localRows() : this.hostRows;
     const canRestart = this.isOwner();
-    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart);
+    this.race?.updateResultHot();
+    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, this.race ? { hot: this.race.resultHot, pb: this.race.resultPb } : undefined);
   }
 
   // ================================================================== debug / test hooks
