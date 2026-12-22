@@ -49,7 +49,7 @@ export const ACTIONS: ActionInfo[] = [
   { id: 'shoveRight', label: 'Shove right', only: 'h2h' },
   { id: 'boost', label: 'Boost', only: 'h2h' },
   { id: 'reset', label: 'Back to the course (5 s penalty in Race)' },
-  { id: 'camera', label: 'Camera: helmet / chase' },
+  { id: 'camera', label: 'Camera (next view)' },
   { id: 'splits', label: 'Splits and standings (hold)' },
   { id: 'ghost', label: 'Ghost on/off' },
   { id: 'pause', label: 'Pause' },
