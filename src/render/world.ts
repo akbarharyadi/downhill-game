@@ -17,7 +17,7 @@ import {
   Vector3,
   type Material,
 } from 'three/webgpu';
-import { attribute, cameraPosition, float, fract, hash, instanceIndex, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, uv, vec3, vec4 } from 'three/tsl';
+import { attribute, cameraPosition, float, fract, hash, instanceIndex, mix, mx_noise_float, normalWorld, output, positionWorld, smoothstep as smoothstepNode, step, texture, uv, vec2, vec3, vec4 } from 'three/tsl';
 import { COLLISION_REACH, TRACK_STEP, type Track } from '../track/track';
 import type { AssetLibrary } from '../assets/library';
 import type { ScatterGroup } from '../assets/manifest';
@@ -451,7 +451,7 @@ export class World {
         { set: a.surface('rock'), height: 1.6 },
         { set: a.surface('mud'), height: 0.6, wet: 0.5 },
       ],
-      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB', canopy: attribute('canopy', 'float') },
+      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB', canopy: attribute('canopy', 'float'), floor: [1] },
     );
   }
 
@@ -481,7 +481,7 @@ export class World {
         { set: a.surface('leaves'), height: 1.1, tint: new Color(0.8, 0.74, 0.66), sat: 0.7 },
         { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
         slab.real
-          ? { set: slab, height: 1.8, tint: new Color(0.92, 0.84, 0.74), sat: 0.5 }
+          ? { set: slab, height: 1.8, tint: new Color(0.78, 0.7, 0.62), sat: 0.5 }
           : { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7) },
       ],
       {
@@ -491,6 +491,7 @@ export class World {
         // WebGPU allows 8 vertex buffers: the canopy and the wear ride in the trail UV attribute.
         canopy: attribute('trailUV', 'vec4').w,
         wear: attribute('trailUV', 'vec4').z,
+        floor: [2, 3],
       },
     );
     // Lanes of the bench mesh, left to right: f is the side (or the bench fraction when e is 0), e the metres outside.
@@ -1019,7 +1020,8 @@ export class World {
       const scale = (2 * st.r) / size;
       const sy = 0.75;
       const p = tr.pointXZ(st.s, st.d);
-      const y = this.meshY(st.s, st.d) + st.h - b.max.y * scale * sy;
+      // Sunk a little deeper than the physics height says: the stone sits in the soil, not on it.
+      const y = this.meshY(st.s, st.d) + st.h - b.max.y * scale * sy - 0.1 * st.r;
       list.push({ x: p.x, y, z: p.z, scale, rot: st.rot, variant: v, sy });
     }
     this.stats.stones = this.instance(variants, list, { cast: true, far: this.quality.propDistance });
@@ -1032,8 +1034,8 @@ export class World {
   private buildRoots() {
     const tr = this.track;
     if (!tr.roots.length) return;
-    // Worn, exposed roots are lighter and redder than the bark on a trunk.
-    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(1.45, 1.05, 0.75) });
+    // Exposed roots: dark, damp bark, only a little lighter where the wheels wore it.
+    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.64, 0.5, 0.4) });
     const RAD = 7;
     const chunk = 300;
     const byChunk = new Map<number, typeof tr.roots>();
@@ -1059,17 +1061,22 @@ export class World {
         const K = Math.max(8, Math.round(r.len / 0.18));
         path.length = 0;
         const radii: number[] = [];
+        const ph = r.s * 1.7 + r.d * 2.3;
         for (let k = 0; k <= K; k++) {
           const u = (k / K - 0.5) * r.len;
           // Along the root: ds = u sin a, dd = u cos a (see Track.obstacleDetail).
-          const wig = 0.04 * Math.sin(u * 3.1 + r.s);
+          // Bend: two slow wiggles with their own phase per root, growing toward the thin end.
+                    const wig = (0.05 + 0.05 * Math.abs((2 * u) / r.len)) * Math.sin(u * 2.3 + ph) + 0.025 * Math.sin(u * 6.1 + ph * 2.1);
           const s = r.s + u * sa + wig * ca;
           const d = r.d + u * ca - wig * sa;
           const p = tr.pointXZ(s, d);
           const end = Math.abs((2 * u) / r.len);
-          const rad = r.r * (1 - 0.35 * end);
-          // Centre 0.15 r below the ground (85 % sticks out), diving into the ground at the ends.
-          const y = this.meshY(s, d) - r.r * 0.15 - r.r * 2.2 * smoothstep(0.75, 1, end);
+          // Thickness: a taper to a thin tip, knots and pinches along the length (smooth noise of two frequencies).
+          const lump = 0.82 + 0.2 * Math.sin(u * 5.3 + ph * 1.3) + 0.12 * Math.sin(u * 11.7 + ph * 0.7);
+          const rad = Math.max(r.r * 0.22, r.r * (1 - 0.7 * end ** 1.4) * lump);
+          // Partly buried: the centre is 0.1 to 0.7 r below the ground along the length, and the ends dive in.
+          const bury = 0.05 + 0.25 * (0.5 + 0.5 * Math.sin(u * 3.7 + ph * 0.9)) + 0.3 * end;
+          const y = this.meshY(s, d) - r.r * bury - r.r * 2.2 * smoothstep(0.7, 1, end);
           path.push(new Vector3(p.x, y, p.z));
           radii.push(rad);
         }
@@ -1152,7 +1159,7 @@ export class World {
       // Root clusters coming out of the cut bank and the edges.
       if (rng.chance(0.07)) put('root', s, side() * (hw + rng.range(1.0, 2.2)), rng.range(0.5, 0.85), 0.08, 0, yaw + rng.range(-0.6, 0.6));
       // Loose stones and leaf-covered rocks on the edges.
-      if (rng.chance(0.4)) put('pebble', s, side() * (hw + rng.range(0.35, 1.8)), rng.range(0.07, 0.22), 0.3);
+      if (rng.chance(0.4)) put('pebble', s, side() * (hw + rng.range(0.35, 1.8)), rng.range(0.07, 0.22), 0.42);
       // Branches and twigs, some right at the edge.
       if (rng.chance(0.3 * ug)) put('branch', s, side() * (hw + rng.range(0.7, 1.5) + Math.pow(rng.next(), 2) * 20), rng.range(0.6, 1.2), 0.02);
       // Logs lying along the edge of the bench, like on a built trail, outside the corridor the riders use.
@@ -1175,7 +1182,7 @@ export class World {
           for (let k = 0; k < n; k++) put('fern', s + rng.range(-3, 3), d + rng.range(-3, 3), rng.range(0.6, 1.4), 0.05, rng.range(-0.15, 0.15), undefined, rng.range(0.7, 1.25));
         }
         // Boulders on the hillside.
-        if (rng.chance(0.015)) put('rock', s, sd * (hw + 8 + rng.next() * 40), rng.range(0.6, 2.0), 0.3);
+        if (rng.chance(0.015)) put('rock', s, sd * (hw + 8 + rng.next() * 40), rng.range(0.6, 2.0), 0.38);
       }
     }
     const a = this.assets;
@@ -1216,8 +1223,12 @@ export class World {
     leafMat.opacityNode = mix(leafShape.mul(4).clamp(0, 1), needles.mul(3).clamp(0, 1), isNeedle);
     leafMat.alphaTest = 0.5;
     const rib = smoothstepNode(0.03, 0.0, lu.x.abs()).mul(0.25);
-    const leafCol = mix(mix(vec3(0.2, 0.12, 0.06), vec3(0.36, 0.24, 0.1), ih2), vec3(0.17, 0.15, 0.12), step(0.8, ih2)).mul(float(1).sub(rib));
-    leafMat.colorNode = mix(leafCol, vec3(0.32, 0.25, 0.16), isNeedle);
+    // Colours from the forest leaves texture (brown and ochre, low saturation): one sample per card, darkened and greyed.
+    const leafSet = this.assets.surface('leaves');
+    const sampled = texture(leafSet.albedo, vec2(ih, ih2)).rgb;
+    const sl = sampled.dot(vec3(0.2126, 0.7152, 0.0722));
+    const leafCol = mix(vec3(sl, sl, sl), sampled, 0.7).mul(mix(float(0.55), float(0.95), ih2)).mul(float(1).sub(rib));
+    leafMat.colorNode = mix(leafCol, vec3(0.2, 0.15, 0.1).mul(mix(float(0.7), float(1.1), ih2)), isNeedle);
     registerCutout(leafMat);
     // Twigs: thin sticks.
     const twigGeo = new BoxGeometry(1, 1, 1);

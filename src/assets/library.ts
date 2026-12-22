@@ -18,11 +18,12 @@ import {
   type AnimationClip,
   type BufferGeometry,
   type Material,
+  type Node,
   type MeshStandardMaterial,
   type Texture,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { cameraViewMatrix, mix, mrt, normalViewGeometry, vec3 } from 'three/tsl';
+import { clamp, cameraViewMatrix, dot, float, materialColor, mix, mrt, mx_noise_float, normalMap, normalViewGeometry, positionGeometry, positionLocal, smoothstep, sqrt, texture, uv, vec2, vec3, vec4 } from 'three/tsl';
 import type { GLTF, GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
@@ -518,13 +519,14 @@ export class AssetLibrary {
           sm.roughnessMap = null;
           sm.roughness = 0.88;
         }
+        if (group === 'rock' && sm.isMeshStandardMaterial) p.material = rockMaterial(sm);
         const m = p.material as Material & { alphaTest?: number; transparent?: boolean };
         if (m.transparent) {
           // Instanced foliage cards: alpha test instead of blending so sorting does not matter.
           m.transparent = false;
           m.alphaTest = Math.max(m.alphaTest ?? 0, 0.5);
         }
-        if (group === 'fern' && (m.alphaTest ?? 0) > 0) p.material = foliageMaterial(p.material as MeshStandardMaterial, new Color(0.8, 0.95, 0.7), 0.55);
+        if (group === 'fern' && (m.alphaTest ?? 0) > 0) p.material = foliageMaterial(p.material as MeshStandardMaterial, new Color(0.55, 0.66, 0.48), 0.55, 0.65);
       }
     return out;
   }
@@ -554,10 +556,10 @@ export class AssetLibrary {
         for (const p of parts) {
           const src = p.material as MeshStandardMaterial;
           const leaf = src.alphaTest > 0 || src.transparent;
-          shadeCrown(p.geometry, leaf, height, style.crown);
+          shadeCrown(p.geometry, leaf, height, style.crown, style.shade);
           let m = mats.get(src);
           if (!m) {
-            m = leaf ? foliageMaterial(src, style.leaf, 0) : barkMaterial(src, style.bark);
+            m = leaf ? foliageMaterial(src, style.leaf, 0, style.sat) : barkMaterial(src, style.bark, this.surface('bark'), !!style.birch);
             mats.set(src, m);
           }
           p.material = m;
@@ -696,12 +698,15 @@ export class AssetLibrary {
   }
 }
 
-/** Colours and crown shape per species (the file textures are tinted so the forest reads as one family of greens). */
-const TREE_STYLE: Record<string, { leaf: Color; bark: Color; crown: number }> = {
-  conifer_sereib: { leaf: new Color(0.58, 0.72, 0.5), bark: new Color(0.55, 0.5, 0.46), crown: 0.55 },
-  pine_wenedi: { leaf: new Color(0.8, 0.95, 0.75), bark: new Color(0.62, 0.55, 0.5), crown: 0.5 },
-  birch_evolveduk: { leaf: new Color(0.85, 0.98, 0.7), bark: new Color(1, 1, 1), crown: 0.62 },
-  default: { leaf: new Color(1, 1, 1), bark: new Color(1, 1, 1), crown: 0.55 },
+/**
+ * Colours and crown shape per species. The file textures are saturated: `sat` pulls them toward grey, `leaf` tints them
+ * (olive and blue-green conifers, a little warmer birch leaves), `shade` is the darkest value inside the crown.
+ */
+const TREE_STYLE: Record<string, { leaf: Color; bark: Color; crown: number; sat: number; shade: number; birch?: boolean }> = {
+  conifer_sereib: { leaf: new Color(0.43, 0.5, 0.37), bark: new Color(0.42, 0.32, 0.25), crown: 0.55, sat: 0.62, shade: 0.2 },
+  pine_wenedi: { leaf: new Color(0.5, 0.58, 0.46), bark: new Color(0.46, 0.36, 0.29), crown: 0.5, sat: 0.62, shade: 0.24 },
+  birch_evolveduk: { leaf: new Color(0.62, 0.68, 0.42), bark: new Color(0.44, 0.42, 0.4), crown: 0.62, sat: 0.62, shade: 0.24, birch: true },
+  default: { leaf: new Color(0.6, 0.66, 0.52), bark: new Color(0.5, 0.45, 0.4), crown: 0.55, sat: 0.65, shade: 0.28 },
 };
 
 /** Bounding box that keeps a model that is already in metres, with its origin at the base, unchanged by bake(). */
@@ -715,7 +720,7 @@ function nativeBox(root: Object3D): Box3 {
  * same soft normal (no flip on the back face), and zero motion vectors (the forest instances are re-sorted every frame).
  * `up` blends the normal towards the sky (0 keeps the crown normals from shadeCrown()).
  */
-function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number): MeshStandardNodeMaterial {
+function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number, sat: number): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({
     map: src.map,
     color: tint,
@@ -728,6 +733,9 @@ function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number): Me
   });
   m.transparent = false;
   registerCutout(m, true);
+  // Less saturated than the file texture: pull the colour toward its grey (the alpha stays the texture alpha).
+  const lum = materialColor.rgb.dot(vec3(0.2126, 0.7152, 0.0722));
+  m.colorNode = vec4(mix(vec3(lum, lum, lum), materialColor.rgb, sat), (materialColor as unknown as Node<'vec4'>).a);
   const skyUp = vec3(0, 1, 0).transformDirection(cameraViewMatrix);
   m.normalNode = up > 0 ? mix(normalViewGeometry, skyUp, up).normalize() : normalViewGeometry;
   // Trees (up = 0): sway of the crown and flutter; ferns: a smaller sway. Both glow when backlit.
@@ -736,8 +744,48 @@ function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number): Me
   return m;
 }
 
-function barkMaterial(src: MeshStandardMaterial, tint: Color): MeshStandardNodeMaterial {
+/**
+ * Rock: the scanned albedo, pulled toward grey and darkened (the file colours read yellow under the warm sun), with
+ * darker grain in the crevices from the same texture and a wet-dark base. Cache per source material.
+ */
+const rockCache = new Map<Material, MeshStandardNodeMaterial>();
+function rockMaterial(src: MeshStandardMaterial): MeshStandardNodeMaterial {
+  const hit = rockCache.get(src);
+  if (hit) return hit;
+  const m = new MeshStandardNodeMaterial({ map: src.map, normalMap: src.normalMap, roughness: 0.9, metalness: 0 });
+  if (src.normalScale) m.normalScale.copy(src.normalScale);
+  const base = materialColor.rgb;
+  const lum = base.dot(vec3(0.2126, 0.7152, 0.0722));
+  // Grey-brown: the luminance of the scan, a touch of its own hue, and a cool grey-brown tint; darker overall.
+  const grey = mix(vec3(lum, lum, lum), base, 0.28).mul(vec3(0.82, 0.8, 0.77));
+  const lowY = smoothstep(0.35, 0.0, positionGeometry.y);
+  m.colorNode = vec4(grey.mul(mix(float(0.62), float(0.42), lowY)), 1);
+  rockCache.set(src, m);
+  return m;
+}
+
+function barkMaterial(src: MeshStandardMaterial, tint: Color, rough: SurfaceSet, birch: boolean): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ map: src.map, color: tint, roughness: 0.95, metalness: 0, side: src.side === DoubleSide ? DoubleSide : 0, vertexColors: true });
+  // The trunk files have no normal map: lay the Poly Haven bark normal over them (ridges along the trunk).
+  const st = uv().mul(vec2(3, 1.4));
+  const d = texture(rough.nra, st);
+  const nxy = d.rg.mul(2).sub(1).mul(1.15);
+  const nz = sqrt(clamp(float(1).sub(dot(nxy, nxy)), 0, 1));
+  m.normalNode = normalMap(vec3(nxy.mul(0.5).add(0.5), nz.mul(0.5).add(0.5)));
+  m.roughnessNode = d.b.mul(0.25).add(0.75);
+  const base = materialColor.rgb;
+  const lum = base.dot(vec3(0.2126, 0.7152, 0.0722));
+  const grain = mix(float(0.7), float(1.15), d.a);
+  if (birch) {
+    // Birch: off-white bark that goes grey in shade, with dark horizontal marks (lenticels) and darker patches.
+    const marks = smoothstep(0.25, 0.6, mx_noise_float(vec3(positionLocal.x.mul(14), positionLocal.y.mul(3.2), positionLocal.z.mul(14))));
+    const patches = smoothstep(0.1, 0.5, mx_noise_float(vec3(positionLocal.x.mul(2.2), positionLocal.y.mul(0.7), positionLocal.z.mul(2.2))));
+    const col = mix(vec3(lum, lum, lum).mul(vec3(1.02, 1, 0.95)), base, 0.5).mul(float(1).sub(marks.mul(0.72))).mul(float(1).sub(patches.mul(0.35)));
+    m.colorNode = vec4(col.mul(grain), 1);
+  } else {
+    // Conifer bark: dark, desaturated brown-grey with a rough grain.
+    m.colorNode = vec4(mix(vec3(lum, lum, lum), base, 0.85).mul(grain), 1);
+  }
   m.mrtNode = mrt({ velocity: cameraVelocity() });
   return m;
 }
@@ -747,7 +795,7 @@ function barkMaterial(src: MeshStandardMaterial, tint: Color): MeshStandardNodeM
  * cards shade like one volume instead of flat shards. A baked occlusion value in the vertex colour darkens cards deep inside
  * and low in the crown. Bark keeps its normals. `height` is the tree height; `crown` is the height fraction of the crown centre.
  */
-function shadeCrown(g: BufferGeometry, leaf: boolean, height: number, crown: number) {
+function shadeCrown(g: BufferGeometry, leaf: boolean, height: number, crown: number, shade: number) {
   const pos = g.getAttribute('position');
   const nrm = g.getAttribute('normal');
   const col = new Float32Array(pos.count * 3);
@@ -762,7 +810,8 @@ function shadeCrown(g: BufferGeometry, leaf: boolean, height: number, crown: num
     if (leaf) {
       const outer = Math.min(1, Math.hypot(x, z) / (rMax * 0.8));
       const high = Math.min(1, Math.max(0, y / height));
-      occ = Math.min(1, 0.5 + 0.38 * outer * outer + 0.22 * high);
+      // Deep shade next to the trunk and low in the crown; only the outer tips of the upper crown are fully lit.
+      occ = Math.min(1, shade + (1 - shade) * (0.78 * outer ** 1.6 + 0.3 * high * (0.4 + 0.6 * outer)));
       if (nrm) {
         v.set(x, (y - cy) * 0.7 + height * 0.14, z).normalize();
         nrm.setXYZ(i, v.x, v.y, v.z);

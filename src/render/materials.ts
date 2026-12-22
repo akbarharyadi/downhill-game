@@ -90,6 +90,11 @@ export interface SplatOptions {
    * dark, damp loam. Without it, only the slow brightness variation applies.
    */
   wear?: Node<'float'>;
+  /**
+   * Indices of the layers that are forest floor (leaf litter, needles). Their weight breaks the uniform mulch up with
+   * patches of moss, needles and darker or lighter litter.
+   */
+  floor?: number[];
 }
 
 const ROT = 0.83;
@@ -202,7 +207,26 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     const loam = smoothstep(0.05, 0.6, pn2.negate().add(pn.mul(0.3))).mul(float(1).sub(dust));
     const l = col.dot(vec3(0.2126, 0.7152, 0.0722));
     col = mix(col, mix(vec3(l, l, l), col, 0.45).mul(1.45).add(vec3(0.02, 0.018, 0.012)), dust.mul(0.7));
-    col = mix(col, col.mul(vec3(0.5, 0.47, 0.45)), loam.mul(0.75));
+    col = mix(col, col.mul(vec3(0.62, 0.59, 0.57)), loam.mul(0.55));
+  }
+  if (opts.floor?.length) {
+    // Forest floor: patches of moss, tan needle drifts, and slow darker and lighter litter, each at its own scale.
+    let fw: N = weightOf(opts.floor[0]);
+    for (let i = 1; i < opts.floor.length; i++) fw = fw.add(weightOf(opts.floor[i]));
+    const mask = clamp(fw, 0, 1).mul(opts.wear ? float(1).sub(opts.wear.mul(0.9)) : float(1));
+    const q = p.mul(1);
+    const nA = mx_noise_float(vec3(q.mul(0.21), 19.7));
+    const nB = mx_noise_float(vec3(q.mul(0.52), 23.1));
+    const nC = mx_noise_float(vec3(q.mul(1.7), 29.3));
+    const moss = smoothstep(0.22, 0.6, nA.mul(0.8).add(nB.mul(0.35))).mul(mask);
+    const needle = smoothstep(0.2, 0.55, nB.negate().mul(0.7).add(nC.mul(0.5)).add(nA.mul(0.2))).mul(mask).mul(float(1).sub(moss));
+    const light = mix(float(0.55), float(1.55), smoothstep(-0.45, 0.45, nA.negate().add(nB.mul(0.4)))); // litter albedo, darker to lighter
+    col = mix(col, col.mul(light), mask);
+    const lm = col.dot(vec3(0.2126, 0.7152, 0.0722));
+    // Moss: olive-green, low albedo, with the grain of the litter showing through.
+    col = mix(col, vec3(0.04, 0.056, 0.026).mul(mix(float(0.7), float(1.5), lm.mul(7).clamp(0, 1))), moss.mul(0.55));
+    // Needle drifts: tan-brown, a little lighter than the litter.
+    col = mix(col, vec3(0.17, 0.125, 0.075).mul(mix(float(0.7), float(1.2), nC.mul(0.5).add(0.5))), needle.mul(0.8));
   }
   n = n.div(sum).mul(float(1).sub(far.mul(0.4)));
   m.colorNode = col;
@@ -269,7 +293,7 @@ export function leafShading(m: MeshStandardNodeMaterial, opts: { sway: number; r
   const viewDir = positionWorld.sub(cameraPosition).normalize();
   const back = max(viewDir.dot(sunUniforms.dir), 0).pow(5);
   // The leaf colour: the colour node when there is one, else the material's colour times its map.
-  const base = (m.colorNode ?? materialColor.rgb) as Node<'vec3'>;
+  const base = (m.colorNode ? (m.colorNode as unknown as Node<'vec4'>).rgb : materialColor.rgb) as Node<'vec3'>;
   m.emissiveNode = base.mul(sunUniforms.color).mul(back.mul(opts.glow));
   // The height comes from the geometry (model metres); positionLocal already holds the instance transform here, so
   // its x and z give each tree its own phase.

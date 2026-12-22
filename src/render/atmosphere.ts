@@ -168,10 +168,11 @@ export class Atmosphere {
     const edge = smoothstep(0.0, 0.35, u.x).mul(smoothstep(1.0, 0.65, u.x)).mul(smoothstep(0.0, 0.25, u.y)).mul(smoothstep(1.0, 0.4, u.y));
     const rnd = hash(instanceIndex);
     const dist = length(cameraPosition.sub(base));
-    const camFade = smoothstep(6, 18, dist).mul(smoothstep(160, 90, dist));
+    // Not near the camera: the sheets fade in from 14 m and are strongest at 35 to 90 m, where the trunk layers recede.
+    const camFade = smoothstep(14, 38, dist).mul(smoothstep(170, 105, dist));
     // The air under the canopy is lit far less than the open sky: the haze has a fraction of the fog colour.
-    m.colorNode = vec3(color.r, color.g, color.b).mul(0.18);
-    m.opacityNode = float(0.22).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
+    m.colorNode = vec3(color.r, color.g, color.b).mul(0.3);
+    m.opacityNode = float(0.6).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
     m.mrtNode = mrt({ velocity: cameraVelocity() });
     const mesh = new InstancedMesh(geo as BufferGeometry, m, n);
     mesh.frustumCulled = false;

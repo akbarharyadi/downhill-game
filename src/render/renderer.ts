@@ -382,13 +382,13 @@ export class Renderer {
     }
     if (p.grade) {
       // Film-like grade in linear light: more contrast around mid grey (applied to the luminance, so hues stay),
-      // a little more saturation, slightly warm highlights and cool shadows.
+      // a little less saturation (forest footage from an action camera), slightly warm highlights and cool shadows.
       const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(1e-4);
-      const lum2 = lum.div(0.18).pow(1.1).mul(0.18);
+      const lum2 = lum.div(0.18).pow(1.22).mul(0.18);
       rgb = rgb.mul(lum2.div(lum));
       const warm = mix(vec3(0.96, 0.99, 1.04), vec3(1.04, 1.0, 0.95), lum2.div(lum2.add(0.5)));
       rgb = rgb.mul(warm);
-      rgb = mix(vec3(lum2, lum2, lum2), rgb, 1.12);
+      rgb = mix(vec3(lum2, lum2, lum2), rgb, 0.9);
     }
     if (cam) {
       // Action-camera tone curve (a fitted filmic curve, per channel): a firm toe and a short shoulder, so the

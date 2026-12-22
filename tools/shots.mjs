@@ -3,7 +3,7 @@
 // and the debug hooks of the game (?debug=1).
 //
 //   npm run preview                     (serves dist/ on http://127.0.0.1:4173/)
-//   node tools/shots.mjs --out=shots/after [--quality=high] [--size=1600x900] [--seed=PINE42] [--count=10]
+//   node tools/shots.mjs --out=shots/after [--quality=high] [--size=1600x900] [--seed=PINE42] [--count=10] [--plan=s1,s2,...]
 //                        [--webgl] [--headless] [--url=http://127.0.0.1:4173/] [--cams=chase,helmet,chest] [--params=traa=0]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -48,7 +48,7 @@ page.on('console', (m) => {
 });
 await page.goto(`${url}?debug=1&seed=${encodeURIComponent(seed)}${webgl ? '&renderer=webgl' : ''}${extra}`);
 await page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
-const plan = await page.evaluate((n) => window.__downhill.shotPlan(n), count);
+const plan = args.plan ? String(args.plan).split(',').map(Number) : await page.evaluate((n) => window.__downhill.shotPlan(n), count);
 const rows = [];
 for (let i = 0; i < plan.length; i++) {
   for (const cam of cams) {
