@@ -139,3 +139,4 @@ dialog.credits ul { padding-left: 18px; margin: 8px 0; }
 dialog.credits li { margin: 6px 0; }
 dialog.credits a { color: var(--accent2, #ffb13c); }
 dialog.credits form { text-align: right; margin-top: 10px; }
+body.debug-shot #app > :not(#game-canvas) { display: none !important; }

@@ -19,7 +19,7 @@ import { UI } from './ui/ui';
 import { NetSession, AI_NAMES, DEFAULT_BROKER } from './net/session';
 import { SnapshotBuffer } from './net/interp';
 import { decodePose, encodePose, type NetState, type PlayerInfo, type ResultRow } from './net/protocol';
-import { hashSeed } from './util/rng';
+import { Rng, hashSeed } from './util/rng';
 import { clamp } from './util/math';
 
 type Phase = 'boot' | 'menu' | 'lobby' | 'countdown' | 'race' | 'results';
@@ -84,6 +84,8 @@ export class Game {
   private debugCam: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null = null;
   /** Debug and screenshot hook: camera beside the local rider (metres to the right, up, ahead). */
   private sideCam: { right: number; up: number; ahead: number } | null = null;
+  /** Debug screenshot tool: the simulation stops, the cameras and the rendering go on. */
+  private shotFreeze = false;
   private cam!: ChaseCamera;
   private helmetCam!: HelmetCamera;
   private firstPerson = false;
@@ -661,6 +663,7 @@ export class Game {
     // Fixed-step simulation for riders we own.
     if (input.reset && local?.sim) local.sim.requestReset();
     this.acc += dt;
+    if (this.shotFreeze) this.acc = 0;
     let steps = 0;
     while (this.acc >= STEP && steps < 10) {
       this.acc -= STEP;
@@ -950,6 +953,58 @@ export class Game {
 
   // ================================================================== debug / test hooks
 
+  /** Debug screenshot tool: `n` seeded random track positions (s), the same for every build of a track. */
+  private shotPlan(n: number, seed: number): number[] {
+    const tr = this.track;
+    const rng = new Rng(seed ^ tr.seed);
+    const out: number[] = [];
+    // One random position in each of n equal parts of the course, so the shots spread over the whole course.
+    const a = tr.startS + 60;
+    const len = (tr.finishS - 40 - a) / n;
+    for (let i = 0; i < n; i++) out.push(Math.round(a + len * (i + rng.next())));
+    return out;
+  }
+
+  /**
+   * Debug screenshot tool: put the local rider 16 m before `s` at `speed` m/s on the autopilot, let it ride for
+   * 1 s, then stop the simulation and let the camera settle. The HUD is hidden. The caller takes the screenshot,
+   * then calls shot() again or shotEnd().
+   */
+  private async shot(s: number, camera: 'chase' | 'helmet', speed: number) {
+    if (this.phase !== 'race') {
+      this.startSolo();
+      this.countdownEnd = performance.now();
+      await frames(3);
+    }
+    const sim = this.local?.sim;
+    if (!sim) return null;
+    document.body.classList.add('debug-shot');
+    this.settings.camera = camera;
+    this.shotFreeze = false;
+    const s0 = Math.max(this.track.startS + 2, s - 16);
+    sim.placeAt(s0, this.track.lineAt(s0), speed);
+    sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s0).length - 1;
+    this.autopilotOn = true;
+    this.helmetCam.reset();
+    this.cam.setTrack(this.track);
+    const t0 = performance.now();
+    while (performance.now() - t0 < 1000) await frames(1);
+    this.shotFreeze = true;
+    await frames(30);
+    const p = this.local!.pose;
+    const info = this.r.renderer.info.render;
+    return {
+      s: Math.round(p.s * 10) / 10,
+      kmh: Math.round(p.speed * 3.6),
+      camera: this.firstPerson ? 'helmet' : 'chase',
+      backend: this.r.backend,
+      quality: this.r.quality.level,
+      drawCalls: info.drawCalls,
+      triangles: info.triangles,
+      fps: Math.round(this.fps),
+    };
+  }
+
   private installDebugApi() {
     const api = {
       state: () => ({
@@ -1001,12 +1056,26 @@ export class Game {
       camera: (v: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null) => {
         this.debugCam = v;
       },
+      shotPlan: (n = 10, seed = 2026) => this.shotPlan(n, seed),
+      shot: (s: number, camera: 'chase' | 'helmet', speed = 11) => this.shot(s, camera, speed),
+      shotEnd: () => {
+        this.shotFreeze = false;
+        document.body.classList.remove('debug-shot');
+      },
       host: () => this.hostRoom(),
       join: (code: string) => this.joinRoom(code),
       start: () => this.hostStart(),
     };
     (window as unknown as { __downhill: typeof api }).__downhill = api;
   }
+}
+
+/** Wait for `n` rendered frames. */
+function frames(n: number): Promise<void> {
+  return new Promise((resolve) => {
+    const tick = () => (n-- <= 0 ? resolve() : requestAnimationFrame(tick));
+    requestAnimationFrame(tick);
+  });
 }
 
 /** Host name of a broker URL, for the lobby. */

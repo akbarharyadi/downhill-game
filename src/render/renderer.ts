@@ -89,7 +89,9 @@ export class Renderer {
   private snap = new Vector3();
 
   constructor(canvasParent: HTMLElement, public quality: Quality) {
-    this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance' });
+    // ?renderer=webgl forces the WebGL2 backend (for checks of the fallback path).
+    const forceWebGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
+    this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance', forceWebGL });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality.pixelRatio));
     // AgX by default; ?tonemap=aces switches to ACES Filmic for comparison.
     const aces = new URLSearchParams(location.search).get('tonemap') === 'aces';
