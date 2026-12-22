@@ -1,6 +1,7 @@
 import {
   AdditiveBlending,
   BufferGeometry,
+  Color,
   DynamicDrawUsage,
   Group,
   InstancedBufferAttribute,
@@ -38,6 +39,7 @@ import {
   vec3,
 } from 'three/tsl';
 import type { Track } from '../track/track';
+import { cameraVelocity } from './materials';
 import type { RiderPose } from '../physics/bike';
 import { Rng } from '../util/rng';
 
@@ -70,8 +72,9 @@ export class Atmosphere {
   private emitAcc = new Map<string, number>();
   private rng = new Rng(9001);
 
-  constructor(track: Track, sunDir: Vector3, q: AtmosphereQuality) {
+  constructor(track: Track, sunDir: Vector3, q: AtmosphereQuality, haze: Color = new Color(0.62, 0.66, 0.66)) {
     this.sunAxis.value.copy(sunDir).normalize();
+    if (q.haze > 0) this.buildHaze(track, q.haze, haze);
     if (q.shafts > 0) this.buildShafts(track, q.shafts);
     if (q.dust > 0) this.buildDust(q.dust);
     if (q.leaves > 0) this.buildLeaves(q.leaves);
@@ -128,6 +131,51 @@ export class Atmosphere {
     mesh.frustumCulled = false;
     mesh.renderOrder = 10;
     mesh.name = 'lightShafts';
+    this.group.add(mesh);
+  }
+
+  /**
+   * Haze between the trunks: large, faint, soft-edged sheets standing in the forest on both sides of the trail. Each
+   * turns around its vertical axis toward the camera. Layered one behind the other they give the depth of a forest
+   * with moist air (the scene fog alone is too even). They fade out near the camera and far away.
+   */
+  private buildHaze(track: Track, density: number, color: Color) {
+    const rng = new Rng(track.seed ^ 0x4a2e);
+    const data: number[] = [];
+    for (let s = 20; s < track.length; s += rng.range(5, 10) / density) {
+      const hw = track.halfWidthAt(s);
+      const side = rng.chance(0.5) ? -1 : 1;
+      const d = side * (hw + rng.range(7, 45));
+      const p = track.pointXZ(s, d);
+      if (track.isClearing(p.x, p.z) && rng.chance(0.7)) continue;
+      const y = track.heightSD(s, d, false, false);
+      // x, y (ground), z, width; the height is 0.45 of the width.
+      data.push(p.x, y, p.z, rng.range(9, 18));
+    }
+    const n = data.length / 4;
+    if (!n) return;
+    const geo = new PlaneGeometry(1, 1, 1, 1);
+    geo.translate(0, 0.5, 0);
+    const inst = new InstancedBufferAttribute(new Float32Array(data), 4);
+    const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, fog: false });
+    const a = instancedBufferAttribute(inst, 'vec4') as unknown as Node<'vec4'>;
+    const base = a.xyz;
+    const width = a.w;
+    const toCam = normalize(vec3(cameraPosition.x.sub(base.x), 0, cameraPosition.z.sub(base.z)));
+    const side = vec3(toCam.z, 0, toCam.x.negate());
+    m.positionNode = base.add(side.mul(positionLocal.x.mul(width))).add(vec3(0, positionLocal.y.mul(width.mul(0.45)).sub(1), 0));
+    const u = uv();
+    const edge = smoothstep(0.0, 0.35, u.x).mul(smoothstep(1.0, 0.65, u.x)).mul(smoothstep(0.0, 0.25, u.y)).mul(smoothstep(1.0, 0.4, u.y));
+    const rnd = hash(instanceIndex);
+    const dist = length(cameraPosition.sub(base));
+    const camFade = smoothstep(6, 18, dist).mul(smoothstep(160, 90, dist));
+    m.colorNode = vec3(color.r, color.g, color.b).mul(1.25);
+    m.opacityNode = float(0.16).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
+    m.mrtNode = mrt({ velocity: cameraVelocity() });
+    const mesh = new InstancedMesh(geo as BufferGeometry, m, n);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 9;
+    mesh.name = 'haze';
     this.group.add(mesh);
   }
 

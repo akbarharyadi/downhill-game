@@ -312,7 +312,7 @@ export class Game {
     this.world = new World(this.track, this.assets, this.r.quality.world, this.impostors);
     this.r.scene.add(this.world.group);
     this.atmosphere?.dispose();
-    this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere);
+    this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere, this.r.haze);
     this.r.scene.add(this.atmosphere.group);
     if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);

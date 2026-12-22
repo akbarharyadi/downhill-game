@@ -371,7 +371,7 @@ export class Renderer {
       rgb = rgb.add(bloomRgb.mul(spots).mul(this.backlight).mul(2.5));
     }
     if (cam) {
-      const ae = new AutoExposure(scenePass.getTexture('output'), { key: 0.16, strength: 0.78, min: 0.25, max: 6 });
+      const ae = new AutoExposure(scenePass.getTexture('output'), { key: 0.15, strength: 0.8, min: 0.25, max: 5 });
       this.exposure = ae;
       rgb = rgb.mul(ae.value);
     }

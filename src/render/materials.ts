@@ -59,6 +59,15 @@ export interface SplatLayer {
   wet?: number;
   /** How much the layer's AO (used as a height map) pushes through its neighbours at the blend edges. */
   height?: number;
+  /** Saturation multiplier (below 1: greyer). */
+  sat?: number;
+  /**
+   * The layer is mapped along the trail: a vec4 attribute with (s, d) in metres (along, across) in x and y, and a vec4 attribute
+   * with the along and across directions in the world X/Z plane (for the normal). Ruts and bumps then follow the trail.
+   */
+  trail?: { uv: string; frame: string };
+  /** A fine detail set laid over a coarse layer (scan tiles): its brightness and normal are added. */
+  detail?: SurfaceSet;
 }
 
 export interface SplatOptions {
@@ -67,6 +76,13 @@ export interface SplatOptions {
   /** Vertex attributes with the layer weights: a vec4 for layers 0..3 and an optional float for layer 4. */
   weightsA: string;
   weightB?: string;
+  /** 0..1: how closed the canopy is above the ground (the sky light is cut, the sun is not). */
+  canopy?: Node<'float'>;
+  /**
+   * 0..1: wear of the riding line. Worn ground gets patches of dry, lighter dust; the rest patches of
+   * dark, damp loam. Without it, only the slow brightness variation applies.
+   */
+  wear?: Node<'float'>;
 }
 
 const ROT = 0.83;
@@ -102,14 +118,27 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
   const t: N[] = [];
   layers.forEach((L, i) => {
     const s = L.set.scale;
-    const uvA = p.div(s);
+    const tuv = L.trail ? attribute(L.trail.uv, 'vec4').xy : null;
+    const frame = L.trail ? attribute(L.trail.frame, 'vec4') : null;
+    const uvA = tuv ? tuv.div(s) : p.div(s);
     const a0 = texture(L.set.albedo, uvA);
     const d0 = texture(L.set.nra, uvA);
     let col: V3 = a0.rgb;
     let n: V2 = d0.rg.mul(2).sub(1);
+    // Trail-mapped layer: turn the tile normal (along, across) into the X/Z frame of the mesh UVs.
+    if (frame) n = frame.xy.mul(n.x).add(frame.zw.mul(n.y));
     let r: N = d0.b;
     let o: N = d0.a;
-    if (opts.antiTile) {
+    if (L.detail) {
+      // Fine detail over the coarse scan: brightness ratio of the detail texture and its normal, in world UVs.
+      const dd = texture(L.detail.albedo, p.div(L.detail.scale));
+      const dn = texture(L.detail.nra, p.div(L.detail.scale));
+      const dl = dd.rgb.dot(vec3(0.2126, 0.7152, 0.0722));
+      col = col.mul(clamp(dl.div(0.22), 0.45, 1.7).pow(0.8));
+      n = n.add(dn.rg.mul(2).sub(1).mul(0.75));
+      o = o.mul(0.7).add(dn.a.mul(0.3));
+    }
+    if (opts.antiTile && !tuv) {
       const uvB = pr.div(s * 1.9).add(vec2(0.37 * (i + 1), 0.21 * (i + 1)));
       const a1 = texture(L.set.albedo, uvB);
       const d1 = texture(L.set.nra, uvB);
@@ -124,6 +153,10 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     const tint = L.tint ?? new Color(1, 1, 1);
     const wet = L.wet ?? 0;
     col = col.mul(vec3(tint.r, tint.g, tint.b)).mul(1 - wet * 0.35);
+    if (L.sat !== undefined && L.sat !== 1) {
+      const l = col.dot(vec3(0.2126, 0.7152, 0.0722));
+      col = mix(vec3(l, l, l), col, L.sat);
+    }
     r = r.mul(1 - wet * 0.55);
     cols.push(col);
     nxy.push(n);
@@ -153,11 +186,22 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     o = o.add(ao[i].mul(b[i]));
   }
   col = col.div(sum).mul(mix(0.8, 1.12, macro));
+  if (opts.wear) {
+    // Patches: dry dust on the worn line (lighter, greyer), damp dark loam elsewhere.
+    const wear = opts.wear;
+    const pn = mx_noise_float(vec3(p.mul(0.35), 11.3));
+    const pn2 = mx_noise_float(vec3(p.mul(0.09), 5.9));
+    const dust = smoothstep(0.0, 0.55, pn.add(pn2.mul(0.5))).mul(wear);
+    const loam = smoothstep(0.05, 0.6, pn2.negate().add(pn.mul(0.3))).mul(float(1).sub(dust));
+    const l = col.dot(vec3(0.2126, 0.7152, 0.0722));
+    col = mix(col, mix(vec3(l, l, l), col, 0.45).mul(1.45).add(vec3(0.02, 0.018, 0.012)), dust.mul(0.7));
+    col = mix(col, col.mul(vec3(0.5, 0.47, 0.45)), loam.mul(0.75));
+  }
   n = n.div(sum).mul(float(1).sub(far.mul(0.4)));
   m.colorNode = col;
   m.normalNode = normalMap(encodeNormal(n));
   m.roughnessNode = clamp(r.div(sum), 0.25, 1);
-  m.aoNode = o.div(sum);
+  m.aoNode = opts.canopy ? o.div(sum).mul(mix(float(1), float(0.45), opts.canopy)) : o.div(sum);
   return m;
 }
 

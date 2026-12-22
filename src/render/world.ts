@@ -92,7 +92,7 @@ export class World {
   private gPos = new Float32Array(0);
   private gGrass = new Float32Array(0);
   private gForest = new Float32Array(0);
-  /** Trees: x, z, y (NaN: from the terrain), scale, rotation, kind (0 near, 1 far decoration, 2 at the trail edge). */
+  /** Trees: x, z, y (NaN: from the terrain), scale, rotation, kind (0 near, 1 far decoration, 2 at the trail edge, 3 canopy). */
   private treeXZ: number[] = [];
   private forestCells = new Map<number, number>();
 
@@ -244,10 +244,49 @@ export class World {
         }
       }
     }
+    this.planCanopy();
     for (let t = 0; t < this.treeXZ.length; t += 6) {
       const key = this.cellKey(this.treeXZ[t], this.treeXZ[t + 1]);
       this.forestCells.set(key, (this.forestCells.get(key) ?? 0) + 1);
     }
+  }
+
+  /**
+   * Canopy trees: tall decorative trees 4 to 16 m from the trail edge (outside the tape, the props and the riding
+   * corridor), so the crowns close over the trail and the sun reaches it only in patches. In clearings the trail
+   * stays open. They have no collision (the collision trees come from the track and are unchanged).
+   */
+  private planCanopy() {
+    const tr = this.track;
+    const k = this.quality.canopy;
+    // ?canopy=0 leaves the canopy trees out (for comparisons).
+    if (k <= 0 || new URLSearchParams(location.search).get("canopy") === "0") return;
+    const rng = new Rng(tr.seed ^ 0xca70);
+    const gates = [tr.startS + 6, ...tr.checkpoints, tr.finishS];
+    for (let s = 30; s < tr.length - 10; s += 4) {
+      const hw = tr.halfWidthAt(s);
+      const i = Math.floor(s / TRACK_STEP);
+      for (const side of [-1, 1]) {
+        // Stretches of closed canopy and gaps where the sun comes through (noise along the trail, per side).
+        const gap = smoothstep(-0.25, 0.35, noise2(s / 45, side * 3.1, tr.seed + 61));
+        if (!rng.chance(0.6 * k * gap)) continue;
+        const e = 4 + Math.pow(rng.next(), 1.3) * 12;
+        const p = tr.pointXZ(s + rng.range(-1, 1), side * (hw + e));
+        if (gates.some((g) => Math.abs(g - s) < 10)) continue;
+        // A few trees still stand in the clearings.
+        if (tr.isClearing(p.x, p.z) && !rng.chance(0.15)) continue;
+        // Corners: the offset point can fold back toward the trail.
+        const nr = tr.nearestScan(p.x, p.z, i, 140);
+        if (Math.abs(nr.d) < tr.halfWidthAt(nr.s) + 3.6) continue;
+        this.treeXZ.push(p.x, p.z, NaN, rng.range(0.95, 1.45), rng.range(0, 6.28), 3);
+      }
+    }
+  }
+
+  /** 0..1: how closed the canopy is over a ground point (from the tree count around it), 0 in clearings. */
+  private canopyAt(x: number, z: number): number {
+    if (this.track.isClearing(x, z)) return 0;
+    return smoothstep(0.4, 2.2, this.forestDensityAt(x, z));
   }
 
   /** Trees per 10 m cell around (x, z), smoothed over the neighbours. */
@@ -356,6 +395,7 @@ export class World {
     const wB = new Float32Array(count);
     const grassW = new Float32Array(count);
     const forestW = new Float32Array(count);
+    const shadeW = new Float32Array(count);
     const w = [0, 0, 0, 0, 0];
     for (let r = 0; r < rows; r++)
       for (let c = 0; c < nc; c++) {
@@ -377,9 +417,11 @@ export class World {
         wB[k] = w[4];
         grassW[k] = w[2];
         forestW[k] = w[1];
+        shadeW[k] = this.canopyAt(x, z);
       }
     g.setAttribute('splatA', new BufferAttribute(wA, 4));
     g.setAttribute('splatB', new BufferAttribute(wB, 1));
+    g.setAttribute('canopy', new BufferAttribute(shadeW, 1));
     g.computeBoundingSphere();
     this.terrainMat = this.terrainMaterial();
     const m = new Mesh(g, this.terrainMat);
@@ -402,13 +444,13 @@ export class World {
     const a = this.assets;
     return splatMaterial(
       [
-        { set: a.surface('dirt'), height: 1.4, tint: new Color(0.78, 0.7, 0.62) },
-        { set: a.surface('forest'), height: 1.0, tint: new Color(0.8, 0.74, 0.68) },
+        { set: a.surface('dirt'), height: 1.4, tint: new Color(0.7, 0.64, 0.58), sat: 0.7 },
+        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
         { set: a.surface('grass'), height: 0.9, tint: new Color(0.72, 0.84, 0.6) },
         { set: a.surface('rock'), height: 1.6 },
         { set: a.surface('mud'), height: 0.6, wet: 0.5 },
       ],
-      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB' },
+      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB', canopy: attribute('canopy', 'float') },
     );
   }
 
@@ -422,15 +464,33 @@ export class World {
   private buildCorridor() {
     const tr = this.track;
     const a = this.assets;
+    // At most 6 surface sets: with the shadow map and the sky map that is 14 sampled textures (WebGPU allows 16).
+    // The packed tread is the photogrammetry tile of a real trail (ruts, braking bumps, embedded stones), mapped along
+    // the trail and laid over the fine Poly Haven dirt; the rock gardens use the scanned rock slab. Without the scan
+    // files the procedural fallback keeps the old CC0 layers.
+    const tread = a.surface('tread');
+    const slab = a.surface('slab');
+    const trailFrame = { uv: 'trailUV', frame: 'trailFrame' };
     const trailMat = splatMaterial(
       [
-        { set: a.surface('dirt'), height: 1.2, tint: new Color(0.66, 0.56, 0.47) },
-        { set: a.surface('mud'), height: 0.7, wet: 0.35, tint: new Color(0.8, 0.72, 0.64) },
-        { set: a.surface('leaves'), height: 1.1, tint: new Color(0.9, 0.82, 0.74) },
-        { set: a.surface('forest'), height: 1.0, tint: new Color(0.8, 0.74, 0.68) },
-        { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7) },
+        tread.real
+          ? { set: tread, detail: a.surface('dirt'), trail: trailFrame, height: 1.5, tint: new Color(0.74, 0.71, 0.68), sat: 0.6 }
+          : { set: a.surface('dirt'), height: 1.2, tint: new Color(0.66, 0.56, 0.47), sat: 0.8 },
+        { set: a.surface('mud'), height: 0.7, wet: 0.35, tint: new Color(0.72, 0.66, 0.6), sat: 0.75 },
+        { set: a.surface('leaves'), height: 1.1, tint: new Color(0.8, 0.74, 0.66), sat: 0.7 },
+        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
+        slab.real
+          ? { set: slab, height: 1.8, tint: new Color(0.92, 0.84, 0.74), sat: 0.5 }
+          : { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7) },
       ],
-      { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB' },
+      {
+        antiTile: this.quality.antiTile,
+        weightsA: 'splatA',
+        weightB: 'splatB',
+        // WebGPU allows 8 vertex buffers: the canopy and the wear ride in the trail UV attribute.
+        canopy: attribute('trailUV', 'vec4').w,
+        wear: attribute('trailUV', 'vec4').z,
+      },
     );
     // Lanes of the bench mesh, left to right: f is the side (or the bench fraction when e is 0), e the metres outside.
     const inner: { f: number; e: number }[] = [];
@@ -511,6 +571,12 @@ export class World {
     const nrm = g.attributes.normal;
     const wA = new Float32Array(count * 4);
     const wB = new Float32Array(count);
+    const shade = new Float32Array(count);
+    // (s, d from the riding line, wear, canopy) for the bench; the hillside strip has its own canopy attribute.
+    const tUV = new Float32Array(count * 4);
+    const tFrame = new Float32Array(count * 4);
+    const fp0 = { x: 0, z: 0 };
+    const fp1 = { x: 0, z: 0 };
     const w = [0, 0, 0, 0, 0];
     const tr2 = this.track;
     for (let k = 0; k < count; k++) {
@@ -521,6 +587,7 @@ export class World {
       const ny = nrm.getY(k);
       const hw = tr2.halfWidthAt(s);
       const ad = Math.abs(d);
+      shade[k] = this.canopyAt(x, z);
       if (bench) {
         // [packed dirt, mud, leaf litter, forest floor] + rocky trail
         let wd = 1;
@@ -540,9 +607,26 @@ export class World {
         const n1 = noise2(x * 0.3, z * 0.3, tr2.seed + 33);
         const n2 = fbm2(s * 0.05, d * 0.4, tr2.seed + 31, 2);
         const e = ad - hw;
+        // Trail-mapped UVs and frame: along the trail, across it from the riding line.
+        const ln = tr2.lineAt(s);
+        tUV[k * 4] = s;
+        tUV[k * 4 + 1] = d - ln;
+        tUV[k * 4 + 3] = shade[k];
+        tr2.pointXZ(s - 0.5, d, fp0);
+        tr2.pointXZ(s + 0.5, d, fp1);
+        let ax = fp1.x - fp0.x;
+        let az = fp1.z - fp0.z;
+        const al = Math.hypot(ax, az) || 1;
+        ax /= al;
+        az /= al;
+        tr2.pointXZ(s, d + 0.5, fp1);
+        tr2.pointXZ(s, d - 0.5, fp0);
+        const sideSign = Math.sign((fp1.x - fp0.x) * -az + (fp1.z - fp0.z) * ax) || 1;
+        tFrame.set([ax, az, -az * sideSign, ax * sideSign], k * 4);
         if (e <= 0.001) {
-          const dl = d - tr2.lineAt(s);
+          const dl = d - ln;
           const line = Math.exp(-(dl * dl) / 0.3);
+          tUV[k * 4 + 2] = clamp(Math.exp(-(dl * dl) / 0.6) * (0.6 + 0.5 * n2), 0, 1);
           const dip = tr2.centreY(Math.max(0, s - 6)) * 0.5 + tr2.centreY(Math.min(tr2.length, s + 6)) * 0.5 - tr2.centreY(s);
           mixIn(clamp(gardenAt(s) * (0.4 + 0.25 * n1) + smoothstep(0.6, 0.9, n1) * 0.25, 0, 1), (v) => (wr += v));
           mixIn(clamp(smoothstep(0.04, 0.3, dip) * 0.7 + smoothstep(0.3, 0.75, n2) * 0.5, 0, 1) * (0.35 + 0.65 * line), (v) => (wm += v));
@@ -580,6 +664,10 @@ export class World {
     }
     g.setAttribute('splatA', new BufferAttribute(wA, 4));
     g.setAttribute('splatB', new BufferAttribute(wB, 1));
+    if (bench) {
+      g.setAttribute('trailUV', new BufferAttribute(tUV, 4));
+      g.setAttribute('trailFrame', new BufferAttribute(tFrame, 4));
+    } else g.setAttribute('canopy', new BufferAttribute(shade, 1));
     g.computeBoundingSphere();
     const m = new Mesh(g, mat);
     m.receiveShadow = true;
@@ -598,7 +686,7 @@ export class World {
       // Species: the near trees (collision trees along the trail) and the far forest use different mixes.
       // At the trail edge only species with a high crown stand (the rider passes under the branches, not through them).
       const far = t[i + 5] === 1;
-      const edge = t[i + 5] === 2;
+      const edge = t[i + 5] === 2 || t[i + 5] === 3;
       const w = (k: number) => (edge && species.length > 1 && LOW_CROWN.has(species[k].id) ? 0 : far ? species[k].weight.far : species[k].weight.near);
       let total = 0;
       for (let k = 0; k < species.length; k++) total += w(k);

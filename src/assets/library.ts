@@ -698,8 +698,8 @@ export class AssetLibrary {
 
 /** Colours and crown shape per species (the file textures are tinted so the forest reads as one family of greens). */
 const TREE_STYLE: Record<string, { leaf: Color; bark: Color; crown: number }> = {
-  conifer_sereib: { leaf: new Color(0.58, 0.72, 0.5), bark: new Color(0.85, 0.8, 0.75), crown: 0.55 },
-  pine_wenedi: { leaf: new Color(0.8, 0.95, 0.75), bark: new Color(0.9, 0.85, 0.8), crown: 0.5 },
+  conifer_sereib: { leaf: new Color(0.58, 0.72, 0.5), bark: new Color(0.55, 0.5, 0.46), crown: 0.55 },
+  pine_wenedi: { leaf: new Color(0.8, 0.95, 0.75), bark: new Color(0.62, 0.55, 0.5), crown: 0.5 },
   birch_evolveduk: { leaf: new Color(0.85, 0.98, 0.7), bark: new Color(1, 1, 1), crown: 0.62 },
   default: { leaf: new Color(1, 1, 1), bark: new Color(1, 1, 1), crown: 0.55 },
 };
