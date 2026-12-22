@@ -51,7 +51,43 @@ function encodeNormal(xy: V2): V3 {
 export function surfaceTexture(set: SurfaceSet, which: 'albedo' | 'nra', coord: Node<'vec2'>) {
   const n = texture(set[which], coord);
   (set.nodes ??= { albedo: [], nra: [] })[which].push(n);
+  nodeRecord?.push({ set, which, node: n });
   return n;
+}
+
+/** The nodes that `surfaceTexture` registered since `recordSurfaceNodes`, or null when nobody records. */
+let nodeRecord: { set: SurfaceSet; which: 'albedo' | 'nra'; node: { value: unknown } }[] | null = null;
+
+/**
+ * Start to record the texture nodes that are made (a world build). The returned function stops the record and gives a
+ * release function: call that when the world is disposed, so the sets do not keep the nodes of old worlds.
+ */
+export function recordSurfaceNodes(): () => () => void {
+  const mine: NonNullable<typeof nodeRecord> = [];
+  const prev = nodeRecord;
+  nodeRecord = mine;
+  return () => {
+    nodeRecord = prev;
+    return () => {
+      for (const r of mine) {
+        const list = r.set.nodes?.[r.which];
+        const i = list ? list.indexOf(r.node as never) : -1;
+        if (list && i >= 0) list.splice(i, 1);
+      }
+      mine.length = 0;
+    };
+  };
+}
+
+/** Run `f` with the record paused: what it makes (a library-owned material) lives as long as the library. */
+export function withoutNodeRecord<T>(f: () => T): T {
+  const prev = nodeRecord;
+  nodeRecord = null;
+  try {
+    return f();
+  } finally {
+    nodeRecord = prev;
+  }
 }
 
 export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Side } = {}): MeshStandardNodeMaterial {

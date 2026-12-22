@@ -1,6 +1,6 @@
 import type { Track } from '../track/track';
 import { PRESETS, presetOf, type Assists, type Preset } from '../race/assist';
-import { dailyStatus, formatCountdown, msToNextDaily, type DailyOutcome } from '../race/daily';
+import { dailyStatus, seedLabel, formatCountdown, msToNextDaily, type DailyOutcome } from '../race/daily';
 import {
   ChallengeError,
   challengeFromHash,
@@ -239,7 +239,7 @@ export class DailyHub {
       time: run.time,
       splits: run.splits,
       trapKmh: run.trap * 3.6,
-      label: info.dailyKey ? `DAILY ${info.dailyKey}` : `SEED ${info.seedText.toUpperCase().slice(0, 14)}`,
+      label: info.dailyKey ? `DAILY ${info.dailyKey}` : seedLabel(info.seedText),
       status: info.dailyKey && o ? (o.ranked ? 'RANKED' : 'PRACTICE') : '',
       assisted: info.race.assisted,
       map,
@@ -264,8 +264,11 @@ export class DailyHub {
     }
   }
 
+  /** A share note on the results screen. The results refresh (once a second) leaves it for a few seconds. */
   private note(text: string) {
-    $('res-wait').textContent = text;
+    const w = $('res-wait');
+    w.textContent = text;
+    w.dataset.until = String(Date.now() + 6000);
   }
 
   private challengeOf(): Challenge | null {
@@ -289,7 +292,7 @@ export class DailyHub {
       $('btn-challenge-share').classList.toggle('hidden', !enc || typeof navigator.share !== 'function');
       $('btn-challenge-file').classList.remove('hidden');
       if (enc) {
-        url.value = challengeUrl(location.href, enc.fragment);
+        url.value = challengeUrl(location.origin + location.pathname, enc.fragment);
         url.classList.remove('hidden');
         $('btn-challenge-copy').classList.remove('hidden');
         $('challenge-msg').textContent = `Send this link. It holds the seed${ch.day ? ' (the daily)' : ''}, your time and your ghost${enc.thin > 1 ? ` (sampled, ${(10 / enc.thin).toFixed(1)} points a second)` : ''}. The part after # never goes to a server.`;

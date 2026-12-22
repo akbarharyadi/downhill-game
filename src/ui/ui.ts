@@ -519,7 +519,9 @@ export class UI {
       });
       body.appendChild(tr);
     });
-    $('res-wait').textContent = canRestart ? '' : final ? 'Waiting for the host…' : '';
+    // A share note (see DailyHub.note) stays for a few seconds.
+    const wait = $('res-wait');
+    if (Number(wait.dataset.until ?? 0) <= Date.now()) wait.textContent = canRestart ? '' : final ? 'Waiting for the host…' : '';
     this.el.again.style.display = canRestart ? '' : 'none';
   }
 }

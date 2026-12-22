@@ -106,6 +106,11 @@ Rules:
 - Brake assist brakes before a corner that is faster than the grip allows. Auto-pump holds pump on the back side of rollers and landings. Steering assist adds a small steer toward the line (the rider's own steering has priority). The wash-out warning rumbles, vibrates and flashes the screen edge when the grip budget is almost used up.
 - A run with brake assist, auto-pump or steering assist is an assisted run. The HUD and the results screen show an assist icon. The wash-out warning only informs: it does not mark a run.
 - Records are separate. An assisted run saves its own personal best (`downhill.pba.<seed>`, with its ghost and an assist code such as `BPS`). It never replaces the unassisted best. It never takes the hot seat. On the daily it has its own ranked slot, so it never replaces the unassisted ranked result. The assists are fixed when a run starts.
+- Defaults: a new player starts on Normal. A player whose saved settings come from before assists existed keeps the old behaviour (every assist off, no warning) until they choose a preset.
+- Rooms: a client sends an assist flag with its split and finish messages (protocol version 4). The host passes the flag to the other clients with the split, and puts it in the result rows. An assisted rider never takes the room hot seat. Results and the standings panel (Tab) show the assist icon. The flag is the rider's own word, like the finish time before the host check.
+- Auto-pump starts to hold at the same slope where the simulation counts a pump (more than 0.05 rad). It never releases a hold within 2.5 m of a jump lip, so it does not cause a take-off.
+- The download starts in the background (the game does not wait) when more than about 10 MB is still missing, so a first visit that ended early does not make the next visit wait.
+- The challenge link is the page address without its query string, plus the fragment.
 - The colour-blind option changes the split colours to blue (ahead) and orange (behind). The delta text keeps its sign, with a real minus sign.
 
 ### Juice

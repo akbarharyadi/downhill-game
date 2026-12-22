@@ -76,11 +76,23 @@ export class Juice {
 
   setQuality(q: JuiceQuality) {
     this.q = q;
-    if (q.particles > 0 && !this.pos) this.build(q.particles);
+    // A bigger pool is built again (Ultra after Medium); a smaller one keeps the pool it has.
+    if (q.particles > this.capacity) this.build(q.particles);
     if (this.pos) this.group.visible = q.particles > 0;
   }
 
+  /** Particles in the pool now (0: none built). */
+  private capacity = 0;
+  private sprite: Sprite | null = null;
+
   private build(count: number) {
+    if (this.sprite) {
+      this.group.remove(this.sprite);
+      (this.sprite.material as SpriteNodeMaterial).dispose();
+      this.sprite = null;
+    }
+    this.capacity = count;
+    this.next = 0;
     this.pos = new InstancedBufferAttribute(new Float32Array(count * 3), 3);
     this.pos.setUsage(DynamicDrawUsage);
     // x: opacity, y: size, z: kind (0 dust, 1 roost).
@@ -106,6 +118,7 @@ export class Juice {
     sp.renderOrder = 12;
     sp.name = 'juice-particles';
     this.group.add(sp);
+    this.sprite = sp;
   }
 
   private spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number, kind: 0 | 1, size: number) {
@@ -127,7 +140,7 @@ export class Juice {
 
   /** A landing: a ring of dust from the wheels, more for a harder landing. */
   landing(p: RiderPose, impact: number) {
-    if (!this.pos || impact < 4) return;
+    if (!this.pos || this.q.particles <= 0 || impact < 4) return;
     const n = Math.min(26, Math.round(6 + impact * 1.6));
     for (let k = 0; k < n; k++) {
       const a = (k / n) * Math.PI * 2 + this.rng.range(-0.2, 0.2);
@@ -169,7 +182,8 @@ export class Juice {
     if (p) foliagePush.value.set(p.x, p.y, p.z, this.bendNow);
     else foliagePush.value.w = 0;
 
-    if (!this.pos) return;
+    // Hidden (Low and Mobile): nothing is simulated.
+    if (!this.pos || this.q.particles <= 0) return;
     if (rider && p && p.grounded && p.crash <= 0 && p.speed > 4) {
       const fx = Math.sin(p.yaw);
       const fz = -Math.cos(p.yaw);

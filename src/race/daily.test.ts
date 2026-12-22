@@ -28,6 +28,7 @@ check('seed differs per day', D.dailySeed('2026-12-23') !== D.dailySeed('2026-12
 check('seed is the same all day', D.dailySeed(D.dayKey(Date.UTC(2026, 11, 23, 0, 0, 0))) === D.dailySeed(D.dayKey(Date.UTC(2026, 11, 23, 23, 59, 59))));
 check('the seed text parses to the daily seed', parseSeedText(D.dailySeedText('2026-12-23')) === D.dailySeed('2026-12-23'));
 check('dailyKeyOfText', D.dailyKeyOfText('daily-2026-12-23') === '2026-12-23' && D.dailyKeyOfText('DAILY-2026-13-40') === null && D.dailyKeyOfText('PINE42') === null);
+check('seed label of an old daily is whole', D.seedLabel('DAILY-2026-12-22') === 'DAILY 2026-12-22' && D.seedLabel('pine42') === 'SEED PINE42' && D.seedLabel('a-very-long-seed-text-here') === 'SEED A-VERY-LONG-S…');
 check('validDayKey rejects Feb 30', !D.validDayKey('2026-02-30') && D.validDayKey('2028-02-29'));
 check('countdown to the next UTC midnight', D.msToNextDaily(t) === 1000 && D.msToNextDaily(Date.UTC(2026, 11, 23)) === 86400000);
 check('formatCountdown', D.formatCountdown(5 * 3600000 + 7 * 60000 + 3000) === '5h 07m 03s');

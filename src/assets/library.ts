@@ -35,7 +35,7 @@ import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedu
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
 import { AssetStore, assetHref } from './store';
 import { verifyAsset } from './verify';
-import { cameraVelocity, leafShading, registerCutout, surfaceMaterial } from '../render/materials';
+import { cameraVelocity, leafShading, registerCutout, surfaceMaterial, withoutNodeRecord } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const ATTEMPTS = 3;
@@ -294,8 +294,26 @@ export class AssetLibrary {
     return true;
   }
 
+  /** Parts that model files replaced (procedural trees and rocks). */
+  private retired: InstancePart[] = [];
+
+  /** Free the parts that `applyDeferred` replaced. Call it after the world was built again from the new parts. */
+  releaseRetired() {
+    const live = new Set<unknown>();
+    for (const t of this.treeSpecies ?? []) for (const l of t.lods) for (const p of l) live.add(p.geometry), live.add(p.material);
+    for (const parts of this.scatterParts.values()) for (const l of parts) for (const p of l) live.add(p.geometry), live.add(p.material);
+    for (const p of this.retired) {
+      if (!live.has(p.geometry)) p.geometry.dispose();
+      if (!live.has(p.material) && !([...this.materials.values()] as unknown[]).includes(p.material)) p.material.dispose();
+    }
+    this.retired = [];
+  }
+
   /** Build the parts that come from model files and the sky again (the surfaces are swapped live). */
   private refreshModels() {
+    // The world that is on screen still uses the old parts: they are freed by `releaseRetired`, after the world is built again.
+    for (const t of this.treeSpecies ?? []) if (!t.real) for (const l of t.lods) this.retired.push(...l);
+    for (const parts of this.scatterParts.values()) for (const l of parts) this.retired.push(...l);
     this.scatterParts.clear();
     this.treeSpecies = this.buildTrees();
     this.bikeTemplate = this.buildBikeTemplate();
@@ -742,8 +760,9 @@ export class AssetLibrary {
     const albedo = entry?.albedo ? (this.files.get(entry.albedo) as Texture | undefined) : undefined;
     const nra = entry?.nra ? (this.files.get(entry.nra) as Texture | undefined) : undefined;
     if (albedo && nra) return { albedo, nra, scale: entry?.scale ?? FALLBACK[s].scale, real: true };
-    // The Lite set has the colour map only: flat normal, mid roughness and no occlusion.
-    if (albedo) return { albedo, nra: flatNra(), scale: entry?.scale ?? FALLBACK[s].scale, real: true };
+    // The Lite set has the colour map only: flat normal, mid roughness and no occlusion. When the manifest has a detail
+    // map that did not arrive yet (background mode), the set is not real: `swapSurface` puts both maps in when it does.
+    if (albedo) return { albedo, nra: flatNra(), scale: entry?.scale ?? FALLBACK[s].scale, real: !entry?.nra };
     // The scale of the manifest also applies to the fallback, so a later swap of the real files does not change the mapping.
     const p = this.procedural(FALLBACK[s].kind);
     return { albedo: p.albedo!, nra: p.nra, scale: entry?.scale ?? FALLBACK[s].scale, real: false };
@@ -759,7 +778,7 @@ export class AssetLibrary {
   material(s: Surface): Material {
     const cached = this.materials.get(s);
     if (cached) return cached;
-    const m = surfaceMaterial(this.surface(s));
+    const m = withoutNodeRecord(() => surfaceMaterial(this.surface(s)));
     m.userData.shared = true;
     this.materials.set(s, m);
     return m;

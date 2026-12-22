@@ -40,6 +40,14 @@ export function dailyKeyOfText(text: string): string | null {
   return m && validDayKey(m[1]) ? m[1] : null;
 }
 
+/** The label of a seed on the result card: a daily seed of any day is shown whole, other text is cut to 14 characters. */
+export function seedLabel(text: string): string {
+  const k = dailyKeyOfText(text);
+  if (k) return `DAILY ${k}`;
+  const t = text.trim().toUpperCase();
+  return `SEED ${t.length > 14 ? `${t.slice(0, 13)}…` : t}`;
+}
+
 /** Milliseconds until the next UTC midnight. */
 export function msToNextDaily(now: number): number {
   const d = new Date(now);

@@ -1,6 +1,7 @@
 import { Vector3 } from 'three/webgpu';
 import { Track, TRACK_STEP } from './track/track';
 import { World } from './render/world';
+import { recordSurfaceNodes } from './render/materials';
 import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
@@ -123,6 +124,7 @@ export class Game {
   private world: World | null = null;
   private atmosphere: Atmosphere | null = null;
   private impostors: (Impostor | null)[] | undefined = undefined;
+  private impostorTrees: unknown = null;
   /** Debug and screenshot hook: a fixed camera in track coordinates (s, d, height) looking at another point. */
   private debugCam: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null = null;
   /** Debug and screenshot hook: camera beside the local rider (metres to the right, up, ahead). */
@@ -211,6 +213,10 @@ export class Game {
   private roughUntil = 0;
   /** Background assets: the models are being applied (decoded, then the world is built again). */
   private upgrading: Promise<void> | null = null;
+  /** The models changed while a room or a race was on: the world is built again at the next menu or results screen. */
+  private worldPending = false;
+  /** Frees the texture nodes of the current world (see recordSurfaceNodes). */
+  private releaseNodes: (() => void) | null = null;
 
   constructor(
     private r: Renderer,
@@ -276,7 +282,9 @@ export class Game {
       mode: saved.mode === 'h2h' ? 'h2h' : 'race',
       tips: saved.tips ?? true,
       ghosts: saved.ghosts ?? true,
-      assists: parseAssists(saved.assists),
+      // A new player starts on Normal (the wash-out warning on). A player with saved settings from before assists existed keeps
+      // the old behaviour: every assist off, no warning, until they choose a preset.
+      assists: saved.assists === undefined && Object.keys(saved).length > 0 ? { ...PRESETS.pro } : saved.assists === undefined ? { ...PRESETS.normal } : parseAssists(saved.assists),
       colorBlind: saved.colorBlind === true,
     };
   }
@@ -587,8 +595,15 @@ export class Game {
     if (!force && this.track && this.track.seed === seed >>> 0 && this.world) return;
     const t0 = performance.now();
     this.world?.dispose();
+    this.releaseNodes?.();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
+    // The far-tree pictures belong to the tree species they were made from: new species need new pictures.
+    if (this.impostors !== undefined && this.impostorTrees !== this.assets.trees()) {
+      for (const i of this.impostors) i?.dispose();
+      this.impostors = undefined;
+    }
     if (this.impostors === undefined) {
+      this.impostorTrees = this.assets.trees();
       this.impostors = this.assets.trees().map((sp) => {
         try {
           return bakeImpostor(this.r.renderer, sp);
@@ -598,7 +613,12 @@ export class Game {
         }
       });
     }
+    const stopRecord = recordSurfaceNodes();
     this.world = new World(this.track, this.assets, this.r.quality.world, this.impostors);
+    this.releaseNodes = stopRecord();
+    // Models that arrived in background mode are in this world now: the parts they replaced can go.
+    this.worldPending = false;
+    this.assets.releaseRetired();
     this.r.scene.add(this.world.group);
     this.atmosphere?.dispose();
     this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere, this.r.haze);
@@ -680,13 +700,27 @@ export class Game {
     return this.upgrading;
   }
 
+  /** True when no run is on and no room is open: the world may be built again. */
+  private canRebuildWorld() {
+    return this.phase === 'menu' || this.phase === 'results';
+  }
+
+  /** Build the world again from the new models, and free what they replaced. */
+  private rebuildWorld() {
+    this.buildTrack(this.track.seed, true);
+  }
+
+  /** Counts the solo starts that wait for a model upgrade: a newer one, or a room, cancels the older. */
+  private soloToken = 0;
+
   private async upgradeWorld() {
     this.ui.downloadChip('Loading the new models…', 1);
     try {
       await this.assets.applyDeferred();
       this.r.setEnvironment(this.assets);
-      this.impostors = undefined;
-      this.buildTrack(this.track.seed, true);
+      // The player may have started a room or a race while the files decoded: then the world waits for the next menu.
+      if (this.canRebuildWorld()) this.rebuildWorld();
+      else this.worldPending = true;
     } catch (err) {
       console.warn('[downhill] applying the downloaded models failed', err);
     }
@@ -698,9 +732,15 @@ export class Game {
     const up = this.maybeUpgradeWorld();
     if (up) {
       this.ui.toast('Loading the new models…', 2);
-      void up.then(() => this.startSolo());
+      // The solo start goes on only when the player is still where they were (not in a room or a race meanwhile).
+      const phase = this.phase;
+      const token = ++this.soloToken;
+      void up.then(() => {
+        if (token === this.soloToken && this.phase === phase && !this.net) this.startSolo();
+      });
       return;
     }
+    this.soloToken++;
     this.leaveNet();
     const seedText = (this.ui.el.seed.value || this.settings.seed).trim();
     const seed = parseSeed(seedText);
@@ -890,6 +930,8 @@ export class Game {
 
   private setupRace(players: PlayerInfo[], simulateAi: boolean, countdown?: number, mode: GameMode = this.mode) {
     this.clearRace();
+    // A room race is not a solo run: the daily, the challenge and the seed text of the last solo run do not apply.
+    if (this.net) this.soloRun = null;
     this.mode = mode;
     this.ui.setMode(mode);
     const race = mode === 'race';
@@ -1155,7 +1197,8 @@ export class Game {
     }
     // First visit: real textures swap in one surface per frame, and only when the frame is not slow.
     if (dt < 0.03) this.assets.tickUpgrades();
-    if (this.phase === 'menu') this.maybeUpgradeWorld();
+    if (this.canRebuildWorld() && this.worldPending) this.rebuildWorld();
+    else if (this.phase === 'menu') this.maybeUpgradeWorld();
     this.ui.tick(dt);
     if (this.debugCam) {
       const c = this.debugCam;
@@ -1992,7 +2035,8 @@ export class Game {
     this.race?.updateResultHot();
     const race = this.race;
     const dk = this.soloRun?.daily ?? null;
-    const seedText = this.soloRun?.seedText ?? (this.ui.el.seed.value || this.settings.seed);
+    // In a room the seed is the room's: the host's own text, or the number for a guest.
+    const seedText = this.soloRun?.seedText ?? (this.net && !this.net.isHost ? String(this.track.seed) : this.ui.el.seed.value || this.settings.seed);
     if (race) this.hub.setRun(race.lastRun ? race : null, this.track.seed, seedText, this.net ? null : dk);
     this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, race ? { hot: race.resultHot, pb: race.resultPb, challenge: race.resultChallenge, assisted: race.assisted, daily: race.lastRun && !this.net ? this.hub.dailyLine(race.daily, dk, race.assisted) : '', canShare: !!race.lastRun } : undefined);
   }
