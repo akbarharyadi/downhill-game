@@ -27,8 +27,9 @@ export class ChaseCamera {
     const fx = Math.sin(p.yaw);
     const fz = -Math.cos(p.yaw);
     const speed = p.speed;
-    const dist = 4.4 + speed * 0.06;
-    const height = 1.7 + speed * 0.025;
+    // Close behind the rider: the singletrack is narrow and lined with trees.
+    const dist = 2.9 + speed * 0.03;
+    const height = 1.55 + speed * 0.018;
     const target = this.tmp.set(p.x - fx * dist, p.y + height, p.z - fz * dist);
     if (p.crash > 0) {
       // Hold back and watch.
@@ -39,7 +40,7 @@ export class ChaseCamera {
       this.look.set(p.x + fx * 6, p.y + 1, p.z + fz * 6);
       this.initialised = true;
     }
-    this.pos.lerp(target, damp(p.grounded ? 7 : 4, dt));
+    this.pos.lerp(target, damp(p.grounded ? 12 : 5, dt));
     // Keep above the ground.
     const sf = this.track.surface(this.pos.x, this.pos.z, p.s / 2, false);
     if (this.pos.y < sf.h + 0.9) this.pos.y = sf.h + 0.9;
@@ -55,7 +56,7 @@ export class ChaseCamera {
       this.pos.z + (Math.random() - 0.5) * s,
     );
     this.cam.lookAt(this.look);
-    const fovTarget = 66 + clamp((speed - 8) * 0.8, 0, 22) + (boosting ? 8 : 0);
+    const fovTarget = 64 + clamp((speed - 8) * 0.6, 0, 16) + (boosting ? 6 : 0);
     this.fov = lerp(this.fov, fovTarget, damp(3, dt));
     if (Math.abs(this.cam.fov - this.fov) > 0.05) {
       this.cam.fov = this.fov;
@@ -67,8 +68,8 @@ export class ChaseCamera {
   flyover(t: number, dt: number) {
     const tr = this.track;
     const s = (t * 16) % (tr.length - 120) + 20;
-    const p = tr.pointXZ(s, 9 * Math.sin(t * 0.13));
-    const y = tr.centreY(s) + 7 + 3 * Math.sin(t * 0.21);
+    const p = tr.pointXZ(s, 1.2 * Math.sin(t * 0.13));
+    const y = tr.centreY(s) + 3.2 + 1.2 * Math.sin(t * 0.21);
     const l = tr.pointXZ(s + 40, 0);
     const ly = tr.centreY(s + 40) + 1;
     this.pos.set(p.x, y, p.z);

@@ -240,7 +240,7 @@ export class Atmosphere {
       const u = age / life;
       const k = 0.7 + 0.6 * ((i * 0.618) % 1);
       dat[i * 2] = 0.15 * Math.min(1, u * 5) * (1 - u) * (1 - u);
-      dat[i * 2 + 1] = (0.2 + 1.3 * Math.sqrt(u)) * k;
+      dat[i * 2 + 1] = (0.15 + 0.95 * Math.sqrt(u)) * k;
     }
     this.dustPos.needsUpdate = true;
     this.dustData.needsUpdate = true;
