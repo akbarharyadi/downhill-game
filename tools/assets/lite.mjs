@@ -16,6 +16,12 @@ const lite = structuredClone(full); // (carries the `files` hash map of manifest
 for (const e of Object.values(lite.textures ?? {})) if (e) delete e.nra;
 // The new rider model is the largest model file: the old rider body is the fallback.
 if (lite.models?.rider) delete lite.models.rider.mtb;
+// The crowd is not drawn on the Mobile preset (and the Lite set is for slow links): leave its files out. The venue structures stay.
+if (lite.venue) {
+  delete lite.venue.crowd;
+  delete lite.venue.impostorAlbedo;
+  delete lite.venue.impostorNormal;
+}
 
 /** The files the game downloads for a manifest (the same list as AssetLibrary.planTasks; sounds: the first format). */
 function files(m) {
@@ -26,6 +32,7 @@ function files(m) {
   for (const list of Object.values(m.models ?? {})) {
     for (const e of Array.isArray(list) ? list : list ? [list] : []) (add(e.url), add(e.anims), add(e.mtb));
   }
+  for (const p of Object.values(m.venue ?? {})) add(p);
   for (const v of Object.values(m.sounds ?? {})) add(Array.isArray(v) ? v[0] : v);
   return [...set];
 }

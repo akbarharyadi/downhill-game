@@ -81,6 +81,16 @@ export interface TreeLods {
 }
 
 /** A skinned character to put on the bike, plus its animation clips. */
+/** The loaded race-venue files. Each one is missing when it is not in the manifest or did not load. */
+export interface VenueFiles {
+  start?: GLTF;
+  finish?: GLTF;
+  dressing?: GLTF;
+  crowd?: GLTF;
+  impostorAlbedo?: Texture;
+  impostorNormal?: Texture;
+}
+
 export interface RiderCharacter {
   template: Object3D;
   clips: AnimationClip[];
@@ -163,6 +173,8 @@ export class AssetLibrary {
   manifestUrl = 'manifest.json';
   /** KTX2 mip levels to drop after loading (phones: smaller textures in memory). */
   mipSkip = 0;
+  /** True when the saved quality draws no crowd: the crowd files are left out of the download and the decode. */
+  skipCrowd = false;
   private files = new Map<string, unknown>();
   private failed: Task[] = [];
   private manifestFailed = false;
@@ -375,6 +387,16 @@ export class AssetLibrary {
     add(m.models?.rider?.url, 'gltf', 'Rider');
     add(m.models?.rider?.anims, 'gltf', 'Rider animations');
     add(m.models?.rider?.mtb, 'gltf', 'Rider model');
+    const v = m.venue;
+    add(v?.start, 'gltf', 'Race start');
+    add(v?.finish, 'gltf', 'Race finish');
+    add(v?.dressing, 'gltf', 'Course dressing');
+    // Quality Low and Mobile draw no crowd: its files are not downloaded or decoded (a higher quality applies on the next load).
+    if (!this.skipCrowd) {
+      add(v?.crowd, 'gltf', 'Crowd');
+      add(v?.impostorAlbedo, 'texture', 'Crowd colour');
+      add(v?.impostorNormal, 'texture-linear', 'Crowd normals');
+    }
     for (const [name, v] of Object.entries(m.sounds ?? {})) add(this.pickSound(v), 'sound', `Sound ${name}`);
     return tasks;
   }
@@ -782,6 +804,14 @@ export class AssetLibrary {
     const box = new Box3().setFromObject(g.scene);
     const h = box.max.y - box.min.y;
     return { template: g.scene, clips: anims?.animations ?? [], scale: (e.height ?? 1.78) / Math.max(h, 1e-3) };
+  }
+
+  /** The race-venue files that loaded (start, finish, course dressing, crowd and its impostor atlas). */
+  venue(): VenueFiles {
+    const v = this.manifest.venue;
+    const g = (p?: string) => (p ? (this.files.get(p) as GLTF | undefined) : undefined);
+    const t = (p?: string) => (p ? (this.files.get(p) as Texture | undefined) : undefined);
+    return { start: g(v?.start), finish: g(v?.finish), dressing: g(v?.dressing), crowd: g(v?.crowd), impostorAlbedo: t(v?.impostorAlbedo), impostorNormal: t(v?.impostorNormal) };
   }
 
   /** The skinned rider character, or null to use the procedural rider. */

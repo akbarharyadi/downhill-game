@@ -111,7 +111,7 @@ export async function chooseAssetSet(mobile: boolean, inspect: Inspect): Promise
   $('load-gate-text').textContent = update
     ? `An update needs ${updateText}. The files you have stay in the browser.`
     : liteText
-      ? `The game downloads ${fullText} the first time. The Lite set is ${liteText}, with simpler ground textures and a simpler rider.`
+      ? `The game downloads ${fullText} the first time. The Lite set is ${liteText}, with simpler ground textures, a simpler rider and no crowd.`
       : `The game downloads ${fullText} the first time. There is no smaller set.`;
   const note = $('load-gate-note');
   if (net.cellular || net.saveData || net.slow) {

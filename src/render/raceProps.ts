@@ -22,9 +22,13 @@ export class RaceProps {
   private materials: Material[] = [];
   private lastText = '';
 
-  constructor(private track: Track) {
-    this.buildHut();
-    this.buildBoard();
+  /** `parts`: build the code-made hut and board only where the venue files do not replace them. */
+  constructor(
+    private track: Track,
+    parts = { hut: true, board: true },
+  ) {
+    if (parts.hut) this.buildHut();
+    if (parts.board) this.buildBoard();
   }
 
   private mat(color: number, roughness = 0.85): MeshStandardNodeMaterial {

@@ -10,6 +10,9 @@ import { HelmetCamera, type CameraMount } from './render/helmetCam';
 import { RiderView } from './render/riderView';
 import { SpeedLines } from './render/speedlines';
 import { RaceProps } from './render/raceProps';
+import { Venue, venueDebug } from './render/venue';
+import { crowdBudget } from './render/crowd';
+import { raceCourse } from './race/course';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
 import { AiController, makeAiProfiles } from './ai/ai';
 import { InputManager, isTouchDevice } from './input/input';
@@ -172,6 +175,8 @@ export class Game {
   private race: RaceRun | null = null;
   /** Start hut and hot-seat board. */
   private props: RaceProps | null = null;
+  /** The Blender race venue (start gate, finish arena, course dressing, crowd); null when its files did not load. */
+  private venue: Venue | null = null;
   /** The input of this frame (polled once per frame, also while paused). */
   private frameInput: RiderInput = emptyInput();
   private helpOpen = false;
@@ -297,7 +302,9 @@ export class Game {
       s.quality = (e.quality.value as QualityLevel) || 'medium';
       this.r.setQuality(qualityPreset(s.quality));
       // The textures are decoded already: a different texture detail (mip skip) applies on the next load.
-      document.getElementById('quality-note')?.classList.toggle('hidden', (this.r.quality.textureMipSkip ?? 0) === this.assets.mipSkip);
+      // The crowd files are not loaded when the quality at load time had no crowd: a quality with a crowd needs a reload.
+      const needsCrowdFiles = this.assets.skipCrowd && crowdBudget(this.r.quality) !== null;
+      document.getElementById('quality-note')?.classList.toggle('hidden', (this.r.quality.textureMipSkip ?? 0) === this.assets.mipSkip && !needsCrowdFiles);
       this.saveSettings();
       // The world density depends on the quality: rebuild it.
       this.buildTrack(this.track.seed, true);
@@ -552,9 +559,36 @@ export class Game {
     this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere, this.r.haze);
     this.r.scene.add(this.atmosphere.group);
     this.props?.dispose();
-    this.props = new RaceProps(this.track);
+    const vf = this.assets.venue();
+    this.props = new RaceProps(this.track, { hut: !vf.start, board: !vf.finish });
     this.r.scene.add(this.props.group);
     this.props.setHotSeat(loadHotSeat(this.track.seed));
+    // A rebuild for the same track (a quality change in a race) keeps the start gate and the board as they are.
+    const keep = this.venue && this.venue.trackSeed === this.track.seed ? this.venue.keepState() : null;
+    this.venue?.dispose();
+    this.venue = null;
+    if (vf.start || vf.finish || vf.dressing || vf.crowd) {
+      try {
+        if (venueDebug.fail) throw new Error('venue failure forced by the debug switch');
+        this.venue = new Venue(this.track, this.assets, this.world, this.r.quality, raceCourse(this.track));
+        this.r.scene.add(this.venue.group);
+        this.venue.setHotSeat(loadHotSeat(this.track.seed));
+        if (keep) this.venue.restoreState(keep);
+        // Compile the venue pipelines now, so the first countdown does not stall on them.
+        // (`?debug=1&precompile=0` leaves it out, to measure the stall it removes.)
+        if (!(this.debug && new URLSearchParams(location.search).get('precompile') === '0'))
+          void this.r.renderer.compileAsync(this.venue.group, this.r.camera, this.r.scene).catch((err) => console.warn('[downhill] venue precompile failed', err));
+      } catch (err) {
+        console.warn('[downhill] the race venue failed, the code-made props take its place', err);
+        this.venue = null;
+        // The code-made hut, board, tape and gates stand in for the venue files.
+        this.props.dispose();
+        this.props = new RaceProps(this.track);
+        this.r.scene.add(this.props.group);
+        this.props.setHotSeat(loadHotSeat(this.track.seed));
+        this.world.useCodeMadeProps();
+      }
+    }
     if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);
@@ -846,6 +880,7 @@ export class Game {
     this.resultsShown = false;
     this.lastPublished = '';
     this.phase = 'countdown';
+    this.venue?.resetStart();
     this.paused = false;
     this.input.enabled = true;
     this.ui.show('none');
@@ -1025,6 +1060,7 @@ export class Game {
     if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
     this.lastCamPos.copy(this.r.camera.position);
     this.world?.update(this.r.camera);
+    this.venue?.update(dt, this.r.camera, this.local?.pose.s ?? -1e9, this.phase === 'race');
     this.atmosphere?.update(this.r.camera, this.riders, this.phase === 'race' || this.phase === 'results' ? dt : 0);
     this.r.render();
   }
@@ -1070,6 +1106,7 @@ export class Game {
         this.lastCountBeep = after;
         if (racing) this.audio.startBeep(false);
         else this.audio.play('beep', 1);
+        this.venue?.startBeep(beeps - after + 1, beeps, String(after));
       }
       if (this.countdown <= 0) {
         this.phase = 'race';
@@ -1077,6 +1114,7 @@ export class Game {
         for (const r of this.riders) r.lastStateAt = now;
         if (racing) this.audio.startBeep(true);
         else this.audio.play('beep', 2);
+        this.venue?.startBeep(beeps + 1, beeps, 'GO');
         this.race?.start(local);
         this.ui.countdown('GO!');
         setTimeout(() => this.ui.countdown(''), 700);
@@ -1201,7 +1239,7 @@ export class Game {
       this.r.blurAmount.value = this.phase === 'results' ? 0 : clamp((p.speed - 14) / 26, 0, 1) * 0.35;
       this.audio.update(p.speed, p.grounded, local.sim?.onTrack ?? true, p.boosting, this.phase !== 'results', {
         pedal: (this.autopilotOn ? 0.5 : input.pedal) > 0.1,
-        crowd: this.race ? this.race.crowdNear(p.s) : this.crowdNear(p.s),
+        crowd: this.venue ? this.venue.crowdLevel(p.s) : this.race ? this.race.crowdNear(p.s) : this.crowdNear(p.s),
         slide: local.sim?.slide ?? 0,
       });
       const sim = local.sim!;
@@ -1346,7 +1384,11 @@ export class Game {
       this.riders.map((r) => ({ id: r.id, slot: r.slot, frac: r.pose.s / tr.finishS, me: r === local })),
       (race ? race.course.splits : tr.checkpoints).map((c) => c / tr.finishS),
     );
-    if (race) this.props?.setHotSeat(race.hotSeat());
+    if (race) {
+      this.props?.setHotSeat(race.hotSeat());
+      this.venue?.setHotSeat(race.hotSeat());
+      this.venue?.setResults(race.finishers());
+    }
     // Name tags over other riders.
     const cam = this.r.camera;
     const w = window.innerWidth;
@@ -1887,6 +1929,15 @@ export class Game {
       solo: () => this.startSolo(),
       debugObjects: () => ({ camera: this.r.camera, view: this.local?.view, scene: this.r.scene }),
       assetInfo: () => this.assets.debugInfo(),
+      venue: () => this.venue?.debugInfo() ?? null,
+      /** Force the next track build to fail in the Venue constructor (tests the code-made fallback), then rebuild now. */
+      venueFail: (on: boolean) => {
+        venueDebug.fail = on;
+        this.buildTrack(this.track.seed, true);
+        return this.venue === null;
+      },
+      venueSkinned: (n: number) => this.venue?.debugSkinned(n),
+      venueGround: () => this.venue?.groundReport() ?? null,
       sideCamera: (v: { right: number; up: number; ahead: number } | null) => {
         this.sideCam = v;
       },

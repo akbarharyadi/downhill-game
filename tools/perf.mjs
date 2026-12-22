@@ -5,7 +5,7 @@
 //   npm run preview
 //   node tools/perf.mjs [--quality=high] [--size=1600x900] [--seed=PINE42] [--seconds=20] [--webgl] [--cam=chase|helmet|chest]
 //                       [--url=http://127.0.0.1:4173/] [--params=traa=0,canopy=0]
-//   --static  measures a frozen shot (track position 1210) instead of the autopilot ride: the same picture every frame.
+//   --static  measures a frozen shot (track position 1210, or --at=<s>) instead of the autopilot ride: the same picture every frame.
 //   node tools/perf.mjs --sweep [--seconds=8] ...   times each post step: one run with everything on, then one run per
 //                       step with only that step off (?off=<step>); the cost of a step is the GPU time it saves
 //                       (GPU timestamps, ?gputime=1) and the frame time. It
@@ -46,7 +46,7 @@ async function run(params) {
   await page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
   if (args.static) {
     // A frozen shot (the simulation stops, the picture stays the same): no scene noise between runs.
-    await page.evaluate((c) => window.__downhill.shot(1210, c, 11), cam);
+    await page.evaluate(([c, at]) => window.__downhill.shot(at, c, 11), [cam, Number(args.at ?? 1210)]);
     await page.waitForTimeout(4000);
   } else {
     await page.evaluate(() => window.__downhill.solo());

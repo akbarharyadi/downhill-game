@@ -3,6 +3,7 @@ import './ui/race.css';
 import './ui/mobile.css';
 import { bindingText, loadBindings, type Action } from './input/bindings';
 import { AssetLibrary } from './assets/library';
+import { crowdBudget } from './render/crowd';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { UI } from './ui/ui';
 import { InputManager, isTouchDevice } from './input/input';
@@ -64,7 +65,10 @@ async function boot() {
       l = new AssetLibrary();
       l.manifestUrl = MANIFEST_OF[set];
       // The textures load before the game reads its settings, so the saved quality is read here (the boot preset is only the default).
-      l.mipSkip = qualityPreset(savedQuality() ?? renderer.quality.level).textureMipSkip ?? 0;
+      const q = qualityPreset(savedQuality() ?? renderer.quality.level);
+      l.mipSkip = q.textureMipSkip ?? 0;
+      // Low and Mobile draw no crowd: its files (about 20 MB) are not downloaded.
+      l.skipCrowd = crowdBudget(q) === null;
       libs.set(set, l);
     }
     return l;

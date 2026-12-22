@@ -54,6 +54,26 @@ export const RIDER_MTB = {
   src: 'manual/rider-mtb/rider_mtb.glb',
 };
 
+/**
+ * The race venue (our own Blender work on CC0 inputs; see assets-raw/manual/venue/SOURCES.md): start, finish, course dressing,
+ * the crowd and its impostor atlas. All textures become KTX2 (UASTC for the packed maps, because the blue channel of the ORM map is the
+ * team-colour mask) and the meshes get meshopt. The impostor atlas is not square, so it has its own encoder step.
+ */
+export const VENUE = {
+  dir: 'manual/venue',
+  models: [
+    { id: 'venue_start', file: 'venue_start.glb', size: 2048 },
+    { id: 'venue_finish', file: 'venue_finish.glb', size: 2048 },
+    { id: 'course_dressing', file: 'course_dressing.glb', size: 2048 },
+    { id: 'crowd_spectators', file: 'crowd_spectators.glb', size: 1024 },
+  ],
+  impostor: {
+    albedo: { id: 'crowd_impostor_albedo', file: 'crowd_impostor_albedo.png', mode: 'etc1s-srgb' },
+    // RGB: view-space normal; A: team-colour mask (linear data).
+    normal: { id: 'crowd_impostor_normal', file: 'crowd_impostor_normal.png', mode: 'uastc-linear' },
+  },
+};
+
 /** Sky. The 2K file is always used; `--hdri-4k` also copies the 4K file and uses it instead. */
 export const HDRI = {
   id: 'kloofendal_48d_partly_cloudy_puresky',

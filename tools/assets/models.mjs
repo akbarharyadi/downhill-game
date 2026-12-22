@@ -32,7 +32,7 @@ function simplifyTo(doc, target, error = 0.05) {
 }
 
 /** Re-encode every texture as KTX2: colour ETC1S sRGB, normals UASTC, other data ETC1S linear. */
-async function texturesToKtx2(doc, maxSize, dataMode = 'etc1s-linear') {
+export async function texturesToKtx2(doc, maxSize, dataMode = 'etc1s-linear') {
   const textures = doc.getRoot().listTextures();
   for (const tex of textures) {
     const img = tex.getImage();
@@ -40,7 +40,9 @@ async function texturesToKtx2(doc, maxSize, dataMode = 'etc1s-linear') {
     const slots = listTextureSlots(tex);
     const meta = await sharp(img).metadata();
     const size = Math.min(maxSize, meta.width ?? maxSize);
-    const { data, info } = await sharp(img).resize(size, size, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    // Keep the aspect ratio of a non-square map (the venue mesh fence is 1:2); the size stays a multiple of 4.
+    const h = Math.max(4, Math.round(((meta.height ?? size) * size) / (meta.width ?? size) / 4) * 4);
+    const { data, info } = await sharp(img).resize(size, h, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     const mode = slots.some((s) => /normal/i.test(s)) ? 'uastc-linear' : slots.some((s) => /baseColor|emissive/i.test(s)) ? 'etc1s-srgb' : dataMode;
     const ktx = await encodeRgba(rgba, info.width, info.height, mode);

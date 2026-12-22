@@ -1,5 +1,9 @@
 # Free assets plan (researched 2026-12-22)
 
+## Race venue (2026-12-23, branch feat/venue)
+
+Start gate, finish arena, course dressing, ten spectators and the impostor atlas: our own Blender work on CC0 inputs (MakeHuman / MPFB, Quaternius skeleton, Poly Haven and ambientCG textures). The pipeline step is `tools/assets/venue.mjs`; the credits are in `public/assets/CREDITS.md`. The files add about 40 MB to `public/assets` (start 7.2 MB, finish 6.8 MB, course dressing 6.6 MB, crowd 15.5 MB, impostor atlases 1.4 and 2.9 MB).
+
 ## Status (2026-12-22, branch feat/real-assets)
 
 Used, CC0: Poly Haven `rocky_trail`, `forest_ground_04`, `rocks_ground_01`, `forest_leaves_04`, `rock_face_03`, `brown_mud_02`, `brown_mud_leaves_01` (leaf litter at the trail edges); ambientCG `Ground037`; Poly Haven models `rock_07`, `rock_09`, `rock_moss_set_01`, `tree_stump_01`, `tree_stump_02`, `dead_tree_trunk` (also the bark texture), `pine_roots`, `dry_branches_medium_01`, `fern_02`; HDRI `kloofendal_48d_partly_cloudy_puresky` (2K); Quaternius Universal Base Characters and Universal Animation Library; Freesound 321851, 156996, 267899, 504626, 678544; OpenGameArt "Super Wreck Roadway".

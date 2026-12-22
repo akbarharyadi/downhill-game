@@ -51,6 +51,10 @@ export function writeManifest(args = parseArgs()) {
   }
   // The new rider (a second entry: the game uses it when the file loads and falls back to `rider` otherwise).
   if (models.rider && exists(`models/${RIDER_MTB.id}.glb`)) models.rider.mtb = `models/${RIDER_MTB.id}.glb`;
+  // The race venue (venue.mjs). Each entry is optional.
+  const venue = {};
+  for (const [key, file] of [['start', 'models/venue_start.glb'], ['finish', 'models/venue_finish.glb'], ['dressing', 'models/course_dressing.glb'], ['crowd', 'models/crowd_spectators.glb'], ['impostorAlbedo', 'models/crowd_impostor_albedo.ktx2'], ['impostorNormal', 'models/crowd_impostor_normal.ktx2']])
+    if (exists(file)) venue[key] = file;
   const sounds = {};
   for (const s of SOUNDS) {
     const alts = [`sounds/${s.id}.ogg`, `sounds/${s.id}.mp3`].filter(exists);
@@ -61,6 +65,7 @@ export function writeManifest(args = parseArgs()) {
     hdri: exists(hdri4k) && args['hdri-4k'] ? hdri4k : exists(hdri2k) ? hdri2k : null,
     textures,
     models,
+    ...(Object.keys(venue).length ? { venue } : {}),
     sounds,
   };
   fs.writeFileSync(path.join(OUT, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
@@ -97,6 +102,7 @@ async function main() {
   if (steps.has('models')) {
     await (await import('./models.mjs')).buildModels(args);
     await (await import('./models-ccby.mjs')).buildCcbyModels(args);
+    await (await import('./venue.mjs')).buildVenue(args);
   }
   if (steps.has('hdri')) (await import('./hdri.mjs')).buildHdri(args);
   if (steps.has('audio')) (await import('./audio.mjs')).buildAudio(args);

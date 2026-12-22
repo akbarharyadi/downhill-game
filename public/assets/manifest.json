@@ -158,6 +158,14 @@
       }
     ]
   },
+  "venue": {
+    "start": "models/venue_start.glb",
+    "finish": "models/venue_finish.glb",
+    "dressing": "models/course_dressing.glb",
+    "crowd": "models/crowd_spectators.glb",
+    "impostorAlbedo": "models/crowd_impostor_albedo.ktx2",
+    "impostorNormal": "models/crowd_impostor_normal.ktx2"
+  },
   "sounds": {
     "tyres": [
       "sounds/tyres.ogg",
@@ -208,6 +216,22 @@
     "models/conifer_sereib.glb": {
       "hash": "14780d824fb3",
       "bytes": 2201268
+    },
+    "models/course_dressing.glb": {
+      "hash": "346b78df9a3b",
+      "bytes": 6873652
+    },
+    "models/crowd_impostor_albedo.ktx2": {
+      "hash": "9a6dc0b0424c",
+      "bytes": 1494095
+    },
+    "models/crowd_impostor_normal.ktx2": {
+      "hash": "19bd17f7229a",
+      "bytes": 3052307
+    },
+    "models/crowd_spectators.glb": {
+      "hash": "cf87511c3baf",
+      "bytes": 16223648
     },
     "models/dead_tree_trunk.glb": {
       "hash": "4bda41296ad9",
@@ -264,6 +288,14 @@
     "models/tree_stump_02.glb": {
       "hash": "f9d55575c2dd",
       "bytes": 1845196
+    },
+    "models/venue_finish.glb": {
+      "hash": "1bbf5728f3cc",
+      "bytes": 7088756
+    },
+    "models/venue_start.glb": {
+      "hash": "362fe6716f26",
+      "bytes": 7578968
     },
     "sounds/.gitkeep": {
       "hash": "e3b0c44298fc",
