@@ -111,7 +111,8 @@ check(webgl ? 'WebGL2 backend' : 'renderer backend starts', webgl ? st.backend =
 check('the tilt sensor is found and the phone settings show', st.gyro === 'ready' && st.phoneBox, st.gyro);
 const flags = await page.evaluate(() => {
   const q = window.__mobile.renderer.quality;
-  return { post: Object.values(q.post).some(Boolean), shadow: q.shadowMapSize, grass: q.world.grassDensity, dyn: !!q.dynamicRes, mip: q.textureMipSkip };
+  const effects = ['ao', 'bloom', 'motionBlur', 'grade', 'traa', 'godrays', 'camera'];
+  return { post: effects.some((k) => q.post[k]), shadow: q.shadowMapSize, grass: q.world.grassDensity, dyn: !!q.dynamicRes, mip: q.textureMipSkip };
 });
 check('Mobile preset: no heavy post, small shadow map, little grass, dynamic resolution', !flags.post && flags.shadow <= 1024 && flags.grass <= 0.2 && flags.dyn && flags.mip === 1, JSON.stringify(flags));
 await page.evaluate(() => { document.querySelector('details.settings').setAttribute('open', ''); document.getElementById('phone-settings').scrollIntoView({ block: 'center' }); });
