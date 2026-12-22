@@ -100,6 +100,7 @@ export class Game {
   private settings: Settings;
   private touch = isTouchDevice();
   private projectV = new Vector3();
+  private lastCamPos = new Vector3();
   private fps = 60;
   private lastHudTime = 0;
 
@@ -557,6 +558,9 @@ export class Game {
       this.r.camera.lookAt(p.x, p.y + 0.9, p.z);
     }
     this.r.camera.updateMatrixWorld();
+    // A camera jump (respawn, reset) gives one frame of huge motion vectors: no blur on that frame.
+    if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
+    this.lastCamPos.copy(this.r.camera.position);
     this.world?.update(this.r.camera);
     this.r.render();
   }
@@ -622,7 +626,7 @@ export class Game {
       else this.cam.update(p, dt, p.boosting);
       this.r.followSun(new Vector3(p.x, p.y, p.z));
       this.speedlines.draw(this.phase === 'results' ? 0 : p.speed, p.boosting);
-      this.r.blurAmount.value = this.phase === 'results' ? 0 : clamp((p.speed - 10) / 25, 0, 1) * 0.55;
+      this.r.blurAmount.value = this.phase === 'results' ? 0 : clamp((p.speed - 14) / 26, 0, 1) * 0.35;
       this.audio.update(p.speed, p.grounded, local.sim?.onTrack ?? true, p.boosting, this.phase !== 'results', {
         pedal: (this.autopilotOn ? 0.5 : input.pedal) > 0.1,
         crowd: this.crowdNear(p.s),

@@ -13,7 +13,7 @@ import {
   WebGPURenderer,
   type Node,
 } from 'three/webgpu';
-import { float, int, mix, mrt, output, pass, screenUV, uniform, vec3, vec4, velocity } from 'three/tsl';
+import { float, int, mix, mrt, output, pass, screenUV, step, uniform, vec3, vec4, velocity } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { motionBlur } from 'three/addons/tsl/display/MotionBlur.js';
@@ -197,7 +197,9 @@ export class Renderer {
     let rgb = color.rgb;
     if (p.motionBlur) {
       // Motion blur samples a texture, so it runs on the scene pass output directly.
-      const vel = scenePass.getTextureNode('velocity').mul(this.blurAmount);
+      // No blur on the sky (depth at the far plane): its velocity is not meaningful.
+      const notSky = float(1).sub(step(0.99995, scenePass.getTextureNode('depth').r));
+      const vel = scenePass.getTextureNode('velocity').mul(this.blurAmount).mul(notSky);
       rgb = motionBlur(color, vel, int(12)).rgb;
     }
     if (p.ao) {

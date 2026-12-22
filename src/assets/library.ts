@@ -1,6 +1,7 @@
 import {
   Box3,
   BufferAttribute,
+  MeshStandardNodeMaterial,
   Color,
   DataUtils,
   EquirectangularReflectionMapping,
@@ -19,6 +20,7 @@ import {
   type Texture,
   type WebGPURenderer,
 } from 'three/webgpu';
+import { mrt, vec2 } from 'three/tsl';
 import type { GLTF, GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { proceduralRider, proceduralRocks, proceduralTrees, type InstancePart, type RiderRig } from './models';
@@ -490,17 +492,29 @@ export class AssetLibrary {
           }
         height *= 1 + crown * (stretch - 1);
         // The source needles are glossy and grey-blue; make them matte and greener, and shade the crown as one volume.
+        // Node materials, so the forest can opt out of motion vectors (its instances are re-sorted every frame).
+        const mats = new Map<Material, MeshStandardNodeMaterial>();
         for (const parts of lods)
           for (const p of parts) {
             foliageNormals(p.geometry);
-            const m = p.material as MeshStandardMaterial;
-            nonMetal(m);
-            m.normalMap = null;
-            m.roughnessMap = null;
-            m.roughness = 0.92;
-            m.color.setRGB(0.78, 0.95, 0.62);
-            m.envMapIntensity = 0.6;
-            m.needsUpdate = true;
+            const src = p.material as MeshStandardMaterial;
+            let m = mats.get(src);
+            if (!m) {
+              m = new MeshStandardNodeMaterial({
+                map: src.map,
+                aoMap: src.aoMap,
+                color: new Color(0.78, 0.95, 0.62),
+                roughness: 0.92,
+                metalness: 0,
+                side: src.side,
+                alphaTest: src.alphaTest,
+                envMapIntensity: 0.6,
+                vertexColors: true,
+              });
+              m.mrtNode = mrt({ velocity: vec2(0, 0) });
+              mats.set(src, m);
+            }
+            p.material = m;
           }
         return { lods, height, real: true };
       }
@@ -587,16 +601,25 @@ function foliageNormals(g: BufferGeometry) {
   const nrm = g.getAttribute('normal');
   if (!nrm) return;
   const v = new Vector3();
+  // Crown occlusion in vertex colours: needles deep inside and low in the crown get less sky light.
+  const col = new Float32Array(pos.count * 3);
+  const rMax = Math.max(b.max.x - b.min.x, b.max.z - b.min.z) * 0.5;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i) - cx;
     const y = pos.getY(i);
     const z = pos.getZ(i) - cz;
     const r = Math.hypot(x, z);
-    if (r < h * 0.035 && y < b.min.y + h * 0.75) continue;
+    const trunk = r < h * 0.035 && y < b.min.y + h * 0.75;
+    const outer = Math.min(1, r / (rMax * 0.75));
+    const high = Math.min(1, Math.max(0, (y - b.min.y) / h));
+    const occ = trunk ? 0.8 : 0.42 + 0.4 * outer * outer + 0.25 * high;
+    col[i * 3] = col[i * 3 + 1] = col[i * 3 + 2] = Math.min(1, occ);
+    if (trunk) continue;
     v.set(x, (y - cy) * 0.7 + h * 0.12, z).normalize();
     nrm.setXYZ(i, v.x, v.y, v.z);
   }
   nrm.needsUpdate = true;
+  g.setAttribute('color', new BufferAttribute(col, 3));
 }
 
 /** Scanned props have no metal; ETC1S noise in the ORM blue channel must not make them shiny. */

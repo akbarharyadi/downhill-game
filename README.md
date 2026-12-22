@@ -2,7 +2,9 @@
 
 Downhill is an arcade mountain-bike downhill racer that runs in the browser. You race down a seeded mountain course against three AI riders, or against up to three friends over a peer-to-peer connection. The game, its names, its art and its sound are original.
 
-![Mid-air trick](docs/screenshots/jump-trick.png)
+![Racing down the trail](docs/screenshots/real-race-trail.png)
+
+`docs/screenshots/compare-before-after.png` compares v1 (procedural art) with the real assets.
 
 - Engine: Vite, TypeScript and Three.js `WebGPURenderer` (from `three/webgpu`). The renderer uses WebGL2 when WebGPU is not available.
 - The output is a static site in `dist/`. There is no game server.
@@ -136,13 +138,47 @@ Peers behind strict NATs can need a TURN server. PeerJS uses its default STUN an
 
 ## Assets
 
-All art and sound in v1 is procedural (geometry, canvas textures and WebAudio synth). The asset layer is ready for real files:
+The game uses CC0 art and sound from Poly Haven, ambientCG, Sketchfab (one Scots pine), Quaternius, Freesound and OpenGameArt. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 75 MB.
 
-- `public/assets/manifest.json` lists optional files: an HDRI sky, PBR texture sets (albedo, normal, roughness, AO) for dirt, grass, rock and wood, glTF models (trees, rocks, rider with bike) and sound files. A `null` entry uses the procedural fallback.
-- glTF files can use Draco, meshopt or KTX2 (Basis) compression. The decoders come with the build.
-- On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue with the procedural fallback. The menu opens only after loading ends.
+- `public/assets/manifest.json` lists the files: the HDRI sky, eight surface texture sets, the models (pine, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
+- Surface sets are two KTX2 files each: the colour map (ETC1S) and one packed map with normal XY, roughness and ambient occlusion (UASTC with Zstandard).
+- Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
+- On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
+- Every entry has a procedural fallback: canvas textures, low-poly trees and rocks, the procedural rider, a procedural sky and the WebAudio synth. A missing file never stops the game.
 - Files load through `fetch` with the default cache mode, so the browser HTTP cache keeps them for the next visit. For large assets, configure long cache headers for `assets/` on your host.
-- Put each file in `public/assets/` and add its source, author and licence to `public/assets/CREDITS.md`. Use CC0 or CC-BY files only.
+
+### Asset pipeline
+
+`tools/assets/` converts the raw downloads into `public/assets/`. It needs only the npm dev dependencies (gltf-transform, meshoptimizer, sharp, ktx2-encoder, ffmpeg-static and fflate); no native tools.
+
+```sh
+node tools/assets/build.mjs                          # all steps, raw files from ../assets-raw
+node tools/assets/build.mjs --raw=D:/assets-raw      # or set ASSETS_RAW
+node tools/assets/build.mjs --steps=models,manifest  # only some steps
+node tools/assets/build.mjs --hdri-4k                # also copy the 4K sky and use it
+```
+
+| Step | Script | What it does |
+| --- | --- | --- |
+| textures | `textures.mjs` | 2K colour map to KTX2 ETC1S (sRGB). Normal, roughness and AO packed into one map, KTX2 UASTC (linear). |
+| models | `models.mjs` | Simplifies the Poly Haven scans to 2k to 6k triangles per mesh, re-encodes textures as KTX2, compresses with meshopt. Makes three pine LODs. Keeps only the rider body mesh and five animation clips. |
+| hdri | `hdri.mjs` | Copies the 2K Radiance HDR sky (and the 4K one with `--hdri-4k`). |
+| audio | `audio.mjs` | Cuts the loops, normalises the loudness, crossfades the loop points, writes Ogg Opus and MP3. |
+| manifest | `build.mjs` | Writes `manifest.json` for the files that exist, then checks that no file is over 50 MB and the total is under 250 MB. |
+
+`tools/assets/catalog.mjs` holds the list of sources and settings. The files in `assets-raw/manual/` (Scots pine, Quaternius characters and animations) are optional: without them the game keeps the procedural pine and rider. The `inspect*.mjs` scripts print model, material, bone and animation data.
+
+### Graphics quality
+
+Menu > Settings and controls > Quality has three levels.
+
+| Level | Shadows | Post-processing | World |
+| --- | --- | --- | --- |
+| Low | Off | None | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest |
+| Medium | 2048 px | Bloom and colour grade | Grass to 55 m, anti-tiling terrain |
+| High | 4096 px | GTAO, motion blur at speed, bloom and colour grade | Dense grass to 75 m, longest LOD distances |
+
+The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare with ACES Filmic.
 
 ## Project layout
 
@@ -151,13 +187,13 @@ All art and sound in v1 is procedural (geometry, canvas textures and WebAudio sy
 | `src/track` | Seeded track: spline, height profile, kickers, tabletops, rollers, berms, checkpoints, trees and rocks, surface queries |
 | `src/physics` | Arcade bike physics, tricks, crashes, checkpoints and tuning numbers |
 | `src/ai` | AI rider controller |
-| `src/render` | Renderer setup, terrain and track meshes, rider view, chase camera, speed lines |
+| `src/render` | Renderer and post-processing, splat terrain and track materials, forest LODs and impostors, grass, character rider, chase camera, speed lines |
 | `src/assets` | Asset manifest, loader with progress and retry, procedural textures, sky and models |
 | `src/net` | PeerJS session, message protocol, snapshot interpolation |
 | `src/input` | Keyboard, gamepad and touch |
 | `src/ui` | Menus, lobby, HUD, results, loading screen |
-| `src/audio` | WebAudio synth and optional sound files |
-| `tools` | Headless balance checks |
+| `src/audio` | Sound files (tyres, freehub, wind, crowd, landing, music) with a WebAudio synth fallback |
+| `tools` | Headless balance checks; `tools/assets` asset pipeline |
 
 ## Balance check
 
@@ -165,4 +201,4 @@ All art and sound in v1 is procedural (geometry, canvas textures and WebAudio sy
 
 ## Debug hooks
 
-`window.__downhill.state()` returns the game phase, renderer backend, FPS, riders and network state. `?autopilot=1` lets the AI ride the local bike. The automated browser checks use these hooks.
+`window.__downhill.state()` returns the game phase, renderer backend, FPS, riders and network state. `?autopilot=1` lets the AI ride the local bike. `__downhill.camera({ s, d, h, ls, ld, lh })` fixes the camera at a track position, `__downhill.sideCamera({ right, up, ahead })` follows the local rider from the side, and `__downhill.assetInfo()` lists the loaded model sizes. Call either camera function with `null` to go back to the chase camera. The automated browser checks use these hooks.
