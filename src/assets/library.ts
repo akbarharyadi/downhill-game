@@ -716,9 +716,9 @@ export class AssetLibrary {
  * (olive and blue-green conifers, a little warmer birch leaves), `shade` is the darkest value inside the crown.
  */
 const TREE_STYLE: Record<string, { leaf: Color; bark: Color; crown: number; sat: number; shade: number; birch?: boolean }> = {
-  conifer_sereib: { leaf: new Color(0.43, 0.5, 0.37), bark: new Color(0.42, 0.32, 0.25), crown: 0.55, sat: 0.62, shade: 0.2 },
-  pine_wenedi: { leaf: new Color(0.5, 0.58, 0.46), bark: new Color(0.46, 0.36, 0.29), crown: 0.5, sat: 0.62, shade: 0.24 },
-  birch_evolveduk: { leaf: new Color(0.62, 0.68, 0.42), bark: new Color(0.44, 0.42, 0.4), crown: 0.62, sat: 0.62, shade: 0.24, birch: true },
+  conifer_sereib: { leaf: new Color(0.42, 0.51, 0.33), bark: new Color(0.42, 0.32, 0.25), crown: 0.55, sat: 0.84, shade: 0.2 },
+  pine_wenedi: { leaf: new Color(0.53, 0.61, 0.43), bark: new Color(0.46, 0.36, 0.29), crown: 0.5, sat: 0.84, shade: 0.24 },
+  birch_evolveduk: { leaf: new Color(0.58, 0.71, 0.34), bark: new Color(0.44, 0.42, 0.4), crown: 0.62, sat: 0.9, shade: 0.24, birch: true },
   default: { leaf: new Color(0.6, 0.66, 0.52), bark: new Color(0.5, 0.45, 0.4), crown: 0.55, sat: 0.65, shade: 0.28 },
 };
 

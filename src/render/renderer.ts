@@ -382,21 +382,26 @@ export class Renderer {
     }
     if (p.grade) {
       // Film-like grade in linear light: more contrast around mid grey (applied to the luminance, so hues stay),
-      // a little less saturation (forest footage from an action camera), slightly warm highlights and cool shadows.
+      // a vivid action-camera colour profile (saturation 1.06 plus a vibrance boost on dull colours, so the already
+      // saturated orange kit does not clip), golden sunlight and neutral-cool shade.
       const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722)).max(1e-4);
       const lum2 = lum.div(0.18).pow(1.22).mul(0.18);
       rgb = rgb.mul(lum2.div(lum));
-      const warm = mix(vec3(0.96, 0.99, 1.04), vec3(1.04, 1.0, 0.95), lum2.div(lum2.add(0.5)));
+      const warm = mix(vec3(0.985, 1.0, 1.015), vec3(1.07, 1.0, 0.92), lum2.div(lum2.add(0.5)));
       rgb = rgb.mul(warm);
-      rgb = mix(vec3(lum2, lum2, lum2), rgb, 0.9);
+      const mx = rgb.x.max(rgb.y).max(rgb.z);
+      const mn = rgb.x.min(rgb.y).min(rgb.z);
+      const chroma = mx.sub(mn).div(mx.max(1e-4)).clamp(0, 1);
+      const sat = float(1.06).add(float(0.14).mul(float(1).sub(chroma)));
+      rgb = mix(vec3(lum2, lum2, lum2), rgb, sat).max(0);
     }
     if (cam) {
       // Action-camera tone curve (a fitted filmic curve, per channel): a firm toe and a short shoulder, so the
       // sky and sun patches clip to white early, as on a small sensor.
       const c = rgb.max(0).mul(1.35);
       rgb = c.mul(c.mul(2.51).add(0.03)).div(c.mul(c.mul(2.43).add(0.59)).add(0.14)).clamp(0, 1);
-      // A slightly crushed black.
-      rgb = rgb.sub(0.008).max(0).div(0.992);
+      // A true black point: no milky shadows.
+      rgb = rgb.sub(0.014).max(0).div(0.986);
     }
     if (p.grade) {
       const vig = screenUV.distance(vec2(0.5, 0.5)).remapClamp(0.45, 0.95, 1, 0.82);

@@ -59,6 +59,7 @@ export function addFirstPersonValues(template: Object3D) {
     const wt = g.getAttribute('skinWeight');
     const out = new Float32Array(g.getAttribute('position').count);
     const shorts = /Shorts/.test(sm.name);
+    const jersey = /Jersey/.test(sm.name);
     for (let i = 0; i < out.length; i++) {
       let best = 0;
       let bi = 0;
@@ -71,6 +72,9 @@ export function addFirstPersonValues(template: Object3D) {
       }
       const name = sm.skeleton.bones[bi]?.name ?? '';
       out[i] = shorts && /^thigh/i.test(name) ? 1 : fpValue(name);
+      // Both cameras sit close to the arms and the wide lens makes the sleeves huge, with a ragged cut: the sleeve is
+      // not drawn at all (a partial cut looks ragged from inside); the gloves stay. Shadows keep them.
+      if (jersey && /^(upperarm|lowerarm)/i.test(name)) out[i] = 1;
     }
     g.setAttribute('fpHide', new BufferAttribute(out, 1));
   });

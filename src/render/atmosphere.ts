@@ -171,8 +171,9 @@ export class Atmosphere {
     // Not near the camera: the sheets fade in from 14 m and are strongest at 35 to 90 m, where the trunk layers recede.
     const camFade = smoothstep(14, 38, dist).mul(smoothstep(170, 105, dist));
     // The air under the canopy is lit far less than the open sky: the haze has a fraction of the fog colour.
-    m.colorNode = vec3(color.r, color.g, color.b).mul(0.3);
-    m.opacityNode = float(0.6).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
+    // Warm green, not grey, and thin enough to leave the mid-ground clear: the haze only layers the distance.
+    m.colorNode = vec3(color.r * 0.98, color.g * 1.04, color.b * 0.82).mul(0.3);
+    m.opacityNode = float(0.4).mul(edge).mul(camFade).mul(rnd.mul(0.6).add(0.4));
     m.mrtNode = mrt({ velocity: cameraVelocity() });
     const mesh = new InstancedMesh(geo as BufferGeometry, m, n);
     mesh.frustumCulled = false;
