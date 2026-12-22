@@ -123,7 +123,43 @@ All of these follow the quality level. Mobile and Low have no particles and no f
 | Ferns bend away from the rider (vertex offset, `foliagePush`) | on | 80% | off |
 | Camera shake and a deep audio thump on a landing harder than 9 m/s | full | 80% | 50% (shake) |
 
+## Tracks worth learning (milestone 2)
+
+Players learn a real course: named sections, lines to choose, and a condition that changes the grip. Research: players complain about procedural sameness and love courses they can learn. Real downhill tracks are made of named sections with A-lines (faster, riskier) and B-lines (slower, safer).
+
+### Sections
+
+- The track is a sequence of sections (`src/track/sections/`): start ramp, fast and open (rollers, tables, kickers), woods tech (dense roots, off-camber turns), rock garden, steep chute, berm series, flat turns, drop, road gap, wooden bridge with a ladder drop, compression, finish jump.
+- Each section has a length range, a gradient range, its turns (amplitude and wavelength), a bank factor (1 berms, about 0 flat turns, negative off-camber) and a density of roots and stones. An off-camber turn costs up to 30% of the grip.
+- The seed picks 13 to 15 sections. Fast and technical sections take turns. Every track has a fast open part, a berm series, woods tech, a rock garden and at least two A/B forks. The course is 2.15 to 2.55 km with 450 to 490 m of drop.
+- Determinism: each part of the generator (plan, names, features, detail, obstacles, condition) has its own Rng stream. Nothing depends on the frame time. A test hashes the sampled track (sections, features, heights in millimetres, positions, obstacles) for 46 seeds twice and in a second process, and checks that Math.sin and Math.cos one ULP off give the same track.
+- Names: each section gets a name from an original word list. The HUD shows it for 2.4 s when the rider enters the section. The splits panel shows the section name of each split.
+
+### A-lines and B-lines
+
+- A drop, a chute or a road gap is a fork: the corridor splits into two lanes over 26 m, runs apart for 60 to 110 m, and joins over 26 m.
+- A-line: a step-down drop of 2.6 to 3.1 m with a steep landing, a straight chute 4 to 5 m below the B-line, or a kicker over a forest road. B-line: a ride-around that stays higher, swings out three times and is loose (more rolling resistance). The A-line saves about 2.5 s for a good rider. Risks on the A-line: a case or a flat landing at the road gap, a flat landing or a nose-heavy landing at the drop, over the bars on the chute.
+- Each lane has its own surface height. The divider between the lanes is a steep bank with tape on it. A rider who rides into the divider stops at the tape, loses 10% of the speed and is held in the lane. Riding beside a lane counts as off the trail (grass grip and drag).
+- A yellow sign at the split shows which side is A and which is B. Splits, the speed trap and checkpoints are never in a fork, on a bridge or on a road. The crowd at a fork stands outside both lanes, on the A-line side.
+- AI riders pick a line per fork from their skill and a taste for risk (a hash, no random draw at run time). Fewer AI riders take the A-line on a damp day or on the chute. They follow the lane, plan their speed with the curvature of the lane, and never aim across the tape.
+
+### Conditions
+
+- Dry or damp. The seed gives the track's own condition (about one track in three is damp). The menu offers "the track's own", dry or damp. The daily and challenge links always use the track's own condition.
+- Grip factor by surface (times the dry grip): dry loam 1.0, roots 0.9, rock 0.94, wood 0.92, gravel 0.86; damp loam 1.07, roots 0.66, rock 0.74, wood 0.6, gravel 0.88. A wheel within 0.6 m of a root is on roots.
+- Rough ground costs speed: rock 1.3 m/s², roots 0.5 m/s², the loose B-line 0.9 m/s² of extra rolling resistance.
+- The AI plans with the expected grip along its line, keeps more margin on a damp day, and does not brake hard or steer hard on slick ground.
+- Look: damp ground is darker, rock, roots and planks have a wet sheen, the sun is weaker and the mist thicker. Dry landings throw dust, damp landings throw wet clumps.
+- A run on another condition than the track's own is practice: no personal best, hot seat or daily result is saved.
+- Rooms: the host chooses the condition. The welcome, lobby and start messages carry it (`cond`, protocol version 5). A client drops a message without a valid condition.
+
+### Realism (flat tyres and arm pump)
+
+- A "Realism" switch in Settings turns on flat tyres and arm pump. It is off by default. With it off (the default), the daily and the ranked results are the same for every player. With it on, a run can only get slower, so records stay fair.
+- Flat tyre: a hard hit on a rock at more than 36 km/h, or a landing on rock, can let a tyre go flat (about one run in 20 on a rough track). The rider rides on to the finish on the rim: 26% less grip on a flat front, 20% on a flat rear, 1.6 m/s² more rolling resistance and a lower top speed. A hiss and a clank of the rim play. The HUD shows "FLAT FRONT" or "FLAT REAR".
+- Arm pump: a meter that builds on rough ground (more when braking) and recovers on smooth ground. Above 45% it takes up to half of the brake power. The HUD shows the meter. At 75% a message says "Arm pump!".
+- Mechanicals use their own Rng stream per rider and run, so they never change the track or the AI choices.
+
 ## Later rounds
 
-- Section-based track generator (start straight, fast open with rollers and doubles, woods tech with roots and off-camber, rock garden, steep chute, berm series, flat turns, drops and step-downs, road gap, wooden features, compression, finish jump) with A-lines and B-lines, still seeded and deterministic.
-- Weather (dry, damp, wet), flat tyres, Jam mode, replays, a qualifying and final weekend.
+- Wet condition (mud, standing water), Jam mode, replays, a qualifying and final weekend.

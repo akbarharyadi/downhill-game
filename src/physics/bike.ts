@@ -159,7 +159,7 @@ export class BikeSim {
   /** Mechanicals: an Rng stream of its own, so they never change the other random choices. */
   private mech = new Rng(0x6d656368);
   /** Chance of a flat for a hard rock hit at speed (scaled by the hit, see rockHit). */
-  static flatChance = 0.0085;
+  static flatChance = 0.0032;
   /** The surface under the bike at the last ground step. */
   surface: SurfaceKind = 'loam';
   /** The line taken in the fork the rider is in (null outside a fork). */
@@ -634,7 +634,8 @@ export class BikeSim {
     const gripK = tr.gripFor(surface) * (this.flatTyre === 'front' ? FEEL.flatGrip : this.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1);
     const avail = availableGrip({ grip: C.grip, bank, steer: input.steer, rough, grass, weight, surface: gripK });
     // The steering asks for at most the grip the rider expects (dry, berm, grass): full lock is at the limit.
-    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0 });
+    // A rider on a flat tyre knows it: the steering asks for the grip that tyre has.
+    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0, surface: flat ? gripK / tr.gripFor(surface) : 1 });
     const steer = input.steer * (this.dabTimer > 0 ? 0.5 : 1);
     let rate = Math.min(T.turnRate / (1 + v / T.turnFalloff), expect / Math.max(v, 1)) * steer;
     if (v < 2) rate *= v / 2;

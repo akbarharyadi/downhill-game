@@ -217,7 +217,7 @@ for (const mode of modes) {
           const dtF = r.forkOut[fi] - r.forkIn[fi];
           if (Number.isFinite(dtF)) (lineTimes[f.kind] ??= { A: [], B: [] })[l].push(dtF);
         });
-        if (run === 0 || runs <= 3) {
+        if (run === 0 || runs <= 3 || r.finish < 0 || r.crashes > 4) {
           const pl = r.ai.stats;
           console.log(
             `  ${r.cr.id} skill ${r.ai.profile.skill.toFixed(2)} risk ${(r.ai.profile.risk ?? 0).toFixed(2)}: finish ${r.finish >= 0 ? r.finish.toFixed(1) + 's' : 'DNF'} avg ${kmh(avg)} km/h top ${kmh(r.maxV)} km/h ` +

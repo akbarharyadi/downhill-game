@@ -1,6 +1,6 @@
 import type { Track } from '../track/track';
 import { BikeSim } from '../physics/bike';
-import { FEEL } from '../physics/feel';
+import { FEEL, armPumpBrake } from '../physics/feel';
 import { emptyInput, type RiderInput } from '../input/types';
 import { clamp, wrapAngle } from '../util/math';
 import { noise1 } from '../util/noise';
@@ -191,8 +191,9 @@ export class AiController {
     const sim = this.sim;
     const C = sim.cfg;
     const damp = tr.condition === 'damp';
-    // The grip of the conditions: a damp day keeps a little more margin.
-    const grip = C.grip * FEEL.g * (damp ? 0.97 : 1);
+    // The grip of the conditions: a damp day keeps a little more margin. A flat tyre (realism) has less grip.
+    const flatK = sim.flatTyre === 'front' ? FEEL.flatGrip : sim.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1;
+    const grip = C.grip * FEEL.g * (damp ? 0.97 : 1) * flatK;
     // Braking in a straight line before the corner, with some margin for bumps.
     let target = C.arcade ? 30 : C.softCap + 1;
     for (let a = 4; a <= 96; a += 4) {
@@ -203,7 +204,8 @@ export class AiController {
       const g2 = grip * tr.plannedGrip(s2);
       // A berm helps; an off-camber turn costs grip.
       const mu = tr.isBerm(s2) ? g2 * (1 + FEEL.bermExtra * Math.min(1, Math.abs(bank) / 0.46)) : g2 * (1 - FEEL.offCamber * Math.min(1, Math.abs(bank) / 0.46));
-      const dec = g2 * 0.64;
+      // Arm pump (realism) takes brake power away: brake earlier.
+      const dec = g2 * 0.64 * (sim.realism ? armPumpBrake(sim.armPump) : 1);
       const vc = Math.sqrt((mu * 0.82) / k);
       const allowed = Math.sqrt(vc * vc + 2 * dec * Math.max(0, a - 3));
       target = Math.min(target, allowed);

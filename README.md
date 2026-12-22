@@ -2,10 +2,10 @@
 
 Downhill is a mountain-bike downhill racer that runs in the browser. The game has two modes:
 
-- **Race** (the default) plays like real downhill: a solo timed run from a start hut, about 3.5 minutes at about 44 km/h on average, with split times, a speed trap, a ghost of your personal best, and a hot seat for the best finisher. Other riders (AI riders, or up to three friends) are ghosts on the same course.
+- **Race** (the default) plays like real downhill: a solo timed run from a start hut, about 3 to 3.5 minutes at about 45 km/h on average, with split times, a speed trap, a ghost of your personal best, and a hot seat for the best finisher. Other riders (AI riders, or up to three friends) are ghosts on the same course.
 - **Head-to-head** is a mass start with rider contact, shoves, takedowns, boost and tricks.
 
-You race on a seeded mountain course, alone with AI riders or with friends over a peer-to-peer connection. The game, its names, its art and its sound are original. `docs/SPEC-race.md` is the specification for Race mode and the controls.
+You race on a seeded mountain course made of named sections (rock gardens, root tangles, chutes, berms, drops, a road gap, a wooden bridge), with A-lines and B-lines, on a dry or a damp day. You ride alone with AI riders or with friends over a peer-to-peer connection. The game, its names, its art and its sound are original. `docs/SPEC-race.md` is the specification for Race mode and the controls.
 
 ![Helmet camera on the forest singletrack](docs/screenshots/look-helmet-1.png)
 
@@ -202,12 +202,29 @@ In both modes the AI riders plan their speed from the grip budget, brake before 
 
 `docs/screenshots/race/` shows the start hut, a split bubble, the personal-best ghost, the splits panel and the hot seat board in the finish arena. `docs/screenshots/contact/takedown.jpg` shows a takedown in Head-to-head.
 
+## Tracks worth learning
+
+A track is a list of named sections, like a real downhill course. The same seed gives the same sections, names, lines and features on every machine.
+
+- **Sections** (`src/track/sections/`): start ramp, fast and open (rollers, tables, kickers), woods tech (dense roots, off-camber turns), rock garden, steep chute, berm series, flat turns, drop, road gap, wooden bridge with a ladder drop, compression, and the finish jump. Each section has a length, a gradient range, its turns, its bank (berms, flat or off-camber) and its own density of roots and stones.
+- **Sequence**: the seed picks 13 to 15 sections. Fast and technical sections take turns (fast, tech, fast). Every track has a fast open part, a berm series, woods tech, a rock garden and at least two A/B forks. A course is about 2.2 to 2.5 km long with 450 to 490 m of drop. Each part of the generator has its own random stream, and nothing depends on the frame time.
+- **Names**: each section gets a name from an original word list ("Granite Steps", "The Narrow Plunge", "Bramble's Step"). The HUD shows the name for a moment when you enter the section. The splits panel (Tab) shows the section of each split.
+- **A-lines and B-lines**: at a drop, a chute or a road gap the trail splits into two lanes for 60 to 110 m, with tape between them and a yellow A/B sign at the split. The A-line is the drop, the steep chute or the gap jump over the forest road: about 2.5 s faster, with the risk of a case, a flat landing or going over the bars. The B-line is the ride-around: higher, loose and with tight swings. If you ride into the tape you stop against it and lose speed. The AI riders pick a line by skill and taste for risk, and take the B-line more often on a damp day.
+- **Conditions**: dry or damp, from the seed (about one track in three is damp) or chosen in the menu ("Conditions"). Damp loam has a little more grip; damp roots, rock and wood are slick. Damp ground is darker, rock and roots have a wet sheen, the sun is weaker, and landings throw wet clumps instead of dust. The daily and challenge links always use the track's own condition. A run on another condition than the track's own is practice: it saves no personal best, hot seat or daily result.
+- **Realism** (Settings, off by default): a hard rock hit at speed can give a flat tyre (about one run in 20 on a rough track). You ride on to the finish on the rim, with less grip and speed and a clank of the rim. Arm pump builds on long rough sections when you brake, takes brake power away, and recovers on smooth ground. The HUD shows a flat tyre and an arm pump meter. Realism is off in the default settings, so the daily and ranked results are the same for everybody; with it on, a run can only get slower.
+
+`docs/screenshots/tracks/` shows a rock garden (`rock-garden.jpg`), an A/B fork with the chute A-line below the B-line (`ab-fork.jpg`), the chute (`chute.jpg`), the road gap (`road-gap.jpg`), damp roots (`damp-roots.jpg`) and the wooden bridge (`wooden-feature.jpg`).
+
+Checks: `npx tsx src/track/sections.test.ts` (length, drop, the sections every track has, pacing, names, both lines of each fork, splits clear of forks) and `npx tsx src/track/determinism.test.ts` (a hash of the sampled track for 46 seeds is the same twice in one process and in a second process, and Math.sin and Math.cos one ULP off give the same track). `npx tsx tools/trackinfo.ts <seed>` prints the sections of a seed.
+
+Debug hooks (`?debug=1`): `__downhill.trackInfo()` (sections, forks, bridges, condition, track hash), `setCondition('dry' | 'damp' | null)`, `forceFlat('front' | 'rear')`, `armPump(v)`, `placeLine(s, 'A' | 'B' | null, speed)`, `autopilotLine('A' | 'B' | null)` and `localRide()`.
+
 ## Multiplayer
 
 1. One player clicks **Host race**. The lobby shows a short room code, for example `K7QMD`.
 2. The other players type the code in the **Room code** field and click **Join**. A room has up to 4 players.
-3. The host can change the mode (Race or Head-to-head), the track seed and "Fill empty slots with AI riders". The joined players see the mode in the lobby.
-4. The host clicks **Start race**. All players get the same seed, the same mode and the same countdown (in Race: the start hut beeps).
+3. The host can change the mode (Race or Head-to-head), the track seed, the conditions and "Fill empty slots with AI riders". The joined players see the mode and the condition in the lobby.
+4. The host clicks **Start race**. All players get the same seed, the same condition, the same mode and the same countdown (in Race: the start hut beeps).
 
 How it works:
 
@@ -218,9 +235,9 @@ How it works:
 - Takedowns: the client that sees its rider hit another rider hard enough sends a `hit` message (its position, the closing speed and its race time). The host passes it on to the client of the victim, or handles it for an AI rider or the host's own rider.
 - The victim's client decides the crash. It ignores a hit when the attacker is not near where the victim sees it, when the victim was not near the hit point in the last 1.2 s, when the race time is more than 2.5 s off, or when the victim is already down or a ghost. A remote rider whose snapshots jump (more than 45 m/s between two snapshots, plus 6 m) or report more than 50 m/s cannot touch or hit anyone for 4 s (`MotionWatch`). It accepts one hit per attacker in 0.7 s and one takedown of the same victim by the same attacker in 8 s, and the host passes on about 2 hit messages a second from each client (3 at once at most). The victim also judges the side, the angle and the speed again from its own view, so a claimed hit can become only a bump.
 - The victim's view also counts: if the victim sees a hard hit itself, it goes down without a message. The attacker gets the points when the victim's state shows the crash.
-- Race: all players leave the start hut together. The other riders (and the AI riders) are ghosts: no contact, and the host drops `hit` messages. Each client sends a `split` message when its rider crosses a split. The host checks it like a finish: the split comes in order, the host has seen the rider near the split, the time is not ahead of the host's clock, and penalties come in 5 s steps and never go down. A time that is too low is raised to what the host can believe. The limits depend on the mode (`PROGRESS_LIMITS` in `src/net/validate.ts`): in Race a rider cannot make more than 26 m/s of progress (the physics cap is 25 m/s; honest runs take 199 to 210 s on 2526 m) and a time may not be under 0.95 of the host's clock; Head-to-head keeps 40 m/s and 0.7. In Race the host also runs the fastest AI profile of the seed in a worker (`src/race/reference.ts`) and takes 0.75 of its time (0.6, scaled by the course share, for a split) as the lowest believable time. The host then passes the checked split time to everyone, so each player sees live split deltas against the other riders. The host keeps the room's hot seat (the best finisher across the room's races) and sends it to the players.
+- Race: all players leave the start hut together. The other riders (and the AI riders) are ghosts: no contact, and the host drops `hit` messages. Each client sends a `split` message when its rider crosses a split. The host checks it like a finish: the split comes in order, the host has seen the rider near the split, the time is not ahead of the host's clock, and penalties come in 5 s steps and never go down. A time that is too low is raised to what the host can believe. The limits depend on the mode (`PROGRESS_LIMITS` in `src/net/validate.ts`): in Race a rider cannot make more than 26 m/s of progress (the physics cap is 25 m/s; honest AI runs take 175 to 211 s on 2.3 to 2.5 km) and a time may not be under 0.95 of the host's clock; Head-to-head keeps 40 m/s and 0.7. In Race the host also runs the fastest AI profile of the seed in a worker (`src/race/reference.ts`) and takes 0.75 of its time (0.6, scaled by the course share, for a split) as the lowest believable time. The host then passes the checked split time to everyone, so each player sees live split deltas against the other riders. The host keeps the room's hot seat (the best finisher across the room's races) and sends it to the players.
 - A finish message carries the race clock and the penalty seconds separately; the host checks the clock and adds the penalty.
-- Protocol version 3 (modes, splits, hot seat, penalties). Older clients get "Different game version".
+- Protocol version 5: version 3 added modes, splits, hot seat and penalties, version 4 the assist flag, and version 5 the track condition (`cond`, dry or damp) in the welcome, lobby and start messages. A client drops a message without a valid condition. Older clients get "Different game version".
 - The default broker is the public PeerJS server `https://0.peerjs.com/`. It only connects the peers; game data goes directly between the browsers.
 
 ### Use your own PeerJS broker
@@ -356,16 +373,18 @@ Round 3 (canopy, scanned tread, litter, action-camera chain, TRAA, god rays), me
 
 ## Balance check
 
-`npx tsx tools/simcheck.ts 12345 777 4242` races 4 AI riders headless on each seed, first in Race mode (a timed run each, no contact), then in Head-to-head (mass start with contact). It prints the finish times, the average and top speed, the crashes by type, dabs, cased and flat landings, resets and penalties, air time, scrubs, style moves or tricks, and the AI's jump plans; for Head-to-head also the contacts, bumps, takedowns, shoves and the deepest overlap. Add `--race` or `--h2h` for one mode, and `--nocontact` to race Head-to-head without contact. `npx tsx tools/simdebug.ts 12345` prints where long jumps and crashes happen.
+`npx tsx tools/simcheck.ts 12345 777 4242` races 4 AI riders headless on each seed, first in Race mode (a timed run each, no contact), then in Head-to-head (mass start with contact). It prints the condition, the sections and forks of each seed, the finish times, the average and top speed, the crashes by type, dabs, cased and flat landings, resets, tape hits and penalties, air time, scrubs, style moves or tricks, the line each rider took in each fork, and the AI's jump plans; for Head-to-head also the contacts, bumps, takedowns, shoves and the deepest overlap. After each mode it prints the average time and speed per section kind and the A-line and B-line use and times. Options: `--race` or `--h2h` for one mode, `--nocontact` (Head-to-head without contact), `--dry` or `--damp` (force the condition), `--realism` (flat tyres and arm pump), `--runs N` (N rides per seed with other AI profiles), `--sections` (section times of each rider) and `--ab` (the best AI profile rides every fork on the A-line, then on the B-line, and the tool prints the time the A-line saves). `npx tsx tools/simdebug.ts 12345` prints where long jumps and crashes happen.
 
-Results on seeds 12345, 777 and 4242 (12 AI runs per mode):
+Results on seeds 12345, 777, 4242 and 1 to 7 (40 AI runs per mode):
 
-| Mode | Finished | Average | Top | Crashes | Dabs | Cased landings |
-| --- | --- | --- | --- | --- | --- | --- |
-| Race | 12/12, 3:23 to 3:30 | 44 km/h (43-45) | 68 km/h (max 71) | 0 | 0 | 12 |
-| Head-to-head | 12/12, about 2:00 to 2:06 | 73 km/h (72-75) | 102 km/h (max 109) | 4 (3 takedowns, 1 rock) | 15 | 1 |
+| Mode | Finished | Average | Top | Crashes | Cased landings |
+| --- | --- | --- | --- | --- | --- |
+| Race | 40/40, 2:55 to 3:31 | 45 km/h (42-47) | 66 km/h (max 73) | 5 (4 washouts, 1 tree) | 38 |
+| Head-to-head | 40/40, 1:50 to 2:13 | 70 km/h (65-75) | 99 km/h (max 109) | 21 (13 takedowns) | 5 |
 
-Before this change all riders rode at Head-to-head speeds: 70 km/h on average and about 100 km/h at the top.
+- A-line against B-line (`--ab`, best AI profile): the A-line saves 2.5 s on average (road gap 2.5 s, chute 2.6 s, drop 2.3 s); 13 of 20 forks are in 1.5 to 3 s, the range is 0.8 to 3.4 s.
+- Damp against dry (`--damp`, `--dry`): the same 45 km/h average, the mean finish is 1.7 s slower and there are more washouts (9 against 4).
+- Realism (`--realism --runs 16`, 640 runs): 640/640 finished, 27 flat tyres (one in 24 runs), the arm pump reaches 0.36 of the meter on average.
 
 `npx tsx src/physics/feel.test.ts` tests the grip budget, the landing rules, pump, scrub, over-the-bars and some Race scenarios on a real track (washout, slide, remount at the crash spot, the 5 s reset penalty, no boost). `npx tsx src/physics/contact.test.ts` and `npx tsx src/net/validate.test.ts` test the contact rules and the network checks (also the split, finish-penalty and hot-seat messages and the host's split check).
 

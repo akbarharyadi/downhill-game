@@ -64,9 +64,9 @@ export const FEEL = {
   flatRolling: 1.6,
   flatSoftCap: 3.5,
   /** Arm pump: build-up per second on rough ground (more when braking), recovery per second on smooth ground. */
-  pumpBuild: 0.02,
-  pumpBuildBrake: 0.035,
-  pumpRecover: 0.05,
+  pumpBuild: 0.011,
+  pumpBuildBrake: 0.024,
+  pumpRecover: 0.06,
   /** Arm pump above `pumpFrom` takes away up to `pumpBrakeLoss` of the brake power. */
   pumpFrom: 0.45,
   pumpBrakeLoss: 0.5,

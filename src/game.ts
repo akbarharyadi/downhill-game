@@ -3,6 +3,7 @@ import { Track, TRACK_STEP } from './track/track';
 import { World } from './render/world';
 import { recordSurfaceNodes, wetness } from './render/materials';
 import { conditionLabel, resolveCondition, type Condition, type ConditionChoice } from './track/conditions';
+import { trackHash } from './track/trackHash';
 import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
@@ -2036,6 +2037,7 @@ export class Game {
         const rc = raceCourse(tr);
         return {
           seed: tr.seed,
+          hash: trackHash(tr),
           length: tr.length,
           drop: Math.round(tr.drop),
           condition: tr.condition,

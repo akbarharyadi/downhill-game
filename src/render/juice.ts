@@ -236,12 +236,12 @@ export class Juice {
     }
     // Dry: a light dust trail behind the rear wheel at speed.
     if (!this.damp && rider && p && p.grounded && p.crash <= 0 && p.speed > 9) {
-      this.dustAcc += dt * 9 * Math.min(1.5, p.speed / 14);
+      this.dustAcc += dt * 4 * Math.min(1.5, p.speed / 14);
       const fx = Math.sin(p.yaw);
       const fz = -Math.cos(p.yaw);
       while (this.dustAcc >= 1) {
         this.dustAcc -= 1;
-        this.spawn(p.x - fx * 0.7 + this.rng.range(-0.2, 0.2), p.y + 0.05, p.z - fz * 0.7 + this.rng.range(-0.2, 0.2), -fx * p.speed * 0.08, this.rng.range(0.1, 0.4), -fz * p.speed * 0.08, this.rng.range(0.8, 1.4), 0, this.rng.range(0.35, 0.6));
+        this.spawn(p.x - fx * 0.7 + this.rng.range(-0.2, 0.2), p.y + 0.05, p.z - fz * 0.7 + this.rng.range(-0.2, 0.2), -fx * p.speed * 0.08, this.rng.range(0.1, 0.4), -fz * p.speed * 0.08, this.rng.range(0.7, 1.2), 0, this.rng.range(0.3, 0.5));
       }
     }
     const pos = this.pos.array as Float32Array;
