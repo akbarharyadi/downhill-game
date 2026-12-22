@@ -1,4 +1,4 @@
-import { formatMB, networkInfo } from '../util/device';
+import { formatMB, formatSize, networkInfo } from '../util/device';
 
 /** Which asset files the game downloads: all of them, or the smaller Lite set. */
 export type AssetSet = 'full' | 'lite';
@@ -88,7 +88,7 @@ export async function chooseAssetSet(mobile: boolean, inspect: Inspect): Promise
     const m = await needOf(saved);
     if (m === null || m < LARGE_UPDATE) {
       if (m) {
-        sizeLine.textContent = `Update: ${formatMB(m)} to download.`;
+        sizeLine.textContent = `Update: ${formatSize(m)} to download.`;
         sizeLine.classList.remove('hidden');
       }
       return saved;
@@ -107,7 +107,7 @@ export async function chooseAssetSet(mobile: boolean, inspect: Inspect): Promise
   const savedInfo = saved ? info.get(saved) : undefined;
   // Some of the saved set is stored already: this is an update, not a first download.
   const update = !!savedInfo && !!savedInfo.missing && !!savedInfo.total && savedInfo.missing < savedInfo.total * 0.98;
-  const updateText = formatMB(savedInfo?.missing ?? 0);
+  const updateText = formatSize(savedInfo?.missing ?? 0);
   $('load-gate-text').textContent = update
     ? `An update needs ${updateText}. The files you have stay in the browser.`
     : liteText

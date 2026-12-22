@@ -10,7 +10,7 @@ import { GameAudio } from './audio/audio';
 import { Game } from './game';
 import { setHashedCutouts } from './render/materials';
 import { Gyro } from './input/gyro';
-import { isMobileDevice } from './util/device';
+import { formatSize, isMobileDevice } from './util/device';
 import { MobileSupport } from './ui/mobile';
 import { MANIFEST_OF, chooseAssetSet, type AssetSet } from './ui/loadGate';
 import { requestPersistence } from './assets/store';
@@ -66,10 +66,9 @@ async function boot() {
   });
   const assets = libFor(set);
   const need = await assets.inspect();
-  const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
   // Every file stored: no download, only the decode. Some stored: download the changed files. None: the first download.
   ui.setLoading(
-    !need ? 'Loading assets…' : need.missingFiles === 0 ? 'Preparing…' : need.missingBytes < need.totalBytes * 0.98 ? `Downloading the update (${mb(need.missingBytes)})…` : 'Loading assets…',
+    !need ? 'Loading assets…' : need.missingFiles === 0 ? 'Preparing…' : need.missingBytes < need.totalBytes * 0.98 ? `Downloading the update (${formatSize(need.missingBytes)})…` : 'Loading assets…',
   );
   const t0 = performance.now();
   let failed = await assets.load(renderer.renderer, (p) => ui.loadProgress(p));

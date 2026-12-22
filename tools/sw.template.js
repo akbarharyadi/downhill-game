@@ -55,7 +55,8 @@ self.addEventListener('fetch', (event) => {
       (async () => {
         const c = await caches.open(APP_CACHE);
         try {
-          const res = await withTimeout(fetch(req), 4000);
+          // no-cache: ask the server whether the page changed (a 304 costs almost nothing), so a deploy shows at once even with a 10 minute max-age.
+          const res = await withTimeout(fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' }), 4000);
           if (res.ok) void c.put(PAGE_KEY, res.clone());
           return res;
         } catch {

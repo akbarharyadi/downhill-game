@@ -223,7 +223,24 @@ The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, MakeHuma
 - Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
 - On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
 - Every entry has a procedural fallback: canvas textures, low-poly trees and rocks, the procedural rider, a procedural sky and the WebAudio synth. A missing file never stops the game.
-- Files load through `fetch` with the default cache mode, so the browser HTTP cache keeps them for the next visit. For large assets, configure long cache headers for `assets/` on your host.
+- Files load through `fetch`. A file that is not stored yet is downloaded once and kept in the browser (see "Download once: caching and updates"). Without Cache Storage the browser HTTP cache is the only cache.
+
+### Download once: caching and updates
+
+The game is about 100 MB (Lite: about 38 MB). GitHub Pages sends cache lifetimes of about 10 minutes, so the HTTP cache alone does not keep the files. The game keeps them in Cache Storage and downloads each file once.
+
+- **Hashes.** `tools/assets/hash.mjs` writes a `files` map into `manifest.json` and `manifest-lite.json`: `"textures/rock_albedo.ktx2": { "hash": "<12 hex characters>", "bytes": 123 }`. The hash is the SHA-256 of the file content. A file that does not change keeps its hash. `npm run build` runs the script before Vite (`npm run assets:hash` runs it alone). `build.mjs` runs it after the manifest step. Run it again after you change a file in `public/assets/`.
+- **Store.** The page requests `assets/<file>?v=<hash>`. `src/assets/store.ts` keeps the response in the cache `downhill-assets-v1`. On the next visit the loader finds the URL with the same hash in the cache and does not use the network. When a file changes, its URL changes, and only that file downloads. After a complete load the loader deletes the entries whose hash is no longer in the manifest.
+- **Manifest.** The game asks the server for the manifest on every visit (about 5 KB, `cache: no-cache`). This is how it finds the changed files. The last manifest is stored too. With no network the game starts from the stored copy.
+- **Service worker.** The build writes `sw.js` (from `tools/sw.template.js`) with the scope of the site sub-path, for example `/downhill-game/`. The worker keeps the app files (HTML, JS, CSS, icons) per build and reads the stored game files. It never writes or deletes game files. The page is network-first (with a revalidation), so a new deploy shows at once. Offline, the page comes from the store. A new worker waits until the old tabs close, so a running game keeps its code chunks.
+- **Loading screen.** All files stored: no download, only "Preparing…" while the textures and models decode. Some files changed: "Downloading the update (size)…", and the progress line shows "downloaded / update size". First visit: "Loading assets…". On a phone the size gate (`src/ui/loadGate.ts`) shows only for a first download or for an update of 20 MB or more.
+- **Persistent storage.** After the first download with no failed file, the game calls `navigator.storage.persist()`. The browser may refuse. Then it can free the files when the device is short of space.
+- **Settings.** Settings and controls, "Downloaded assets": the stored size, the number of files, whether the storage is persistent, and the button "Clear downloaded assets". After a clear, the next page load downloads everything again.
+- **Web app.** `public/manifest.webmanifest` and `public/icons/` make the game installable (name Downhill, fullscreen, landscape). The icons come from `public/icons/icon.svg` (`npm run icons`).
+- **No service worker, no Cache Storage.** In private mode, on an old browser, or on plain `http` (not `localhost`), the game works as before: the loader downloads the files with the HTTP cache. `?nocache=1` turns the store off for a test. The store and the worker are also off in `npm run dev`.
+- **How to clear by hand.** Use "Clear downloaded assets", or the browser site settings ("Clear data" for the site), or DevTools, Application, Storage, "Clear site data". To remove the web app files too, unregister the worker in DevTools, Application, Service Workers.
+
+Test: build, copy `dist/` into a folder `downhill-game/`, serve the parent folder with any static server (the site sub-path is `/downhill-game/`), and open the page twice. The second load makes no request for a file in `assets/textures`, `models`, `hdri` or `sounds`.
 
 ### Asset pipeline
 

@@ -44,6 +44,11 @@ export function isPortrait(): boolean {
 }
 
 /** Size in MB with one decimal below 10, as text. */
+/** Like formatMB, with KB under 1 MB (an update can be a few files). */
+export function formatSize(bytes: number): string {
+  return bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : formatMB(bytes);
+}
+
 export function formatMB(bytes: number): string {
   const mb = bytes / 1048576;
   return mb < 10 ? `${mb.toFixed(1)} MB` : `${Math.round(mb)} MB`;

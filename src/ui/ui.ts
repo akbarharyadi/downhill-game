@@ -1,4 +1,5 @@
 import { formatTime } from '../util/math';
+import { formatSize } from '../util/device';
 import { TEAM_CSS } from '../render/riderView';
 import type { PlayerInfo, ResultRow } from '../net/protocol';
 
@@ -214,8 +215,7 @@ export class UI {
    */
   loadProgress(p: { done: number; total: number; fraction: number; current: string; bytes: number; downloadTotal?: number }) {
     $('load-fill').style.width = `${Math.round(p.fraction * 100)}%`;
-    const mb = (n: number) => (n / 1048576).toFixed(1);
-    const net = p.downloadTotal ? ` · ${mb(Math.min(p.bytes, p.downloadTotal))} / ${mb(p.downloadTotal)} MB downloaded` : p.bytes > 0 ? ` · ${mb(p.bytes)} MB` : '';
+    const net = p.downloadTotal ? ` · ${formatSize(Math.min(p.bytes, p.downloadTotal))} / ${formatSize(p.downloadTotal)} downloaded` : p.bytes > 0 ? ` · ${formatSize(p.bytes)}` : '';
     const cur = p.current ? ` · ${p.current}` : '';
     $('load-detail').textContent = `${p.done} / ${p.total} files · ${Math.round(p.fraction * 100)}%${net}${cur}`;
   }
