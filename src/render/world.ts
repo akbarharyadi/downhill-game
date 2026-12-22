@@ -97,6 +97,7 @@ export class World {
   private gGrass = new Float32Array(0);
   private gForest = new Float32Array(0);
   /** Trees: x, z, y (NaN: from the terrain), scale, rotation, kind (0 near, 1 far decoration, 2 at the trail edge, 3 canopy). */
+  private fallbackBuilt = false;
   private treeXZ: number[] = [];
   private forestCells = new Map<number, number>();
 
@@ -114,7 +115,7 @@ export class World {
     this.buildCorridor();
     this.placeTrees();
     this.buildKickers();
-    this.buildTape();
+    this.buildTape(!!assets.venue().dressing);
     this.buildGates();
     this.buildRocks();
     this.buildStones();
@@ -839,13 +840,12 @@ export class World {
    * Wooden stakes with course tape at the trail edge: through corners, on jump lines, around the gates and in some
    * random sections, like a race course. A few stakes carry a small flag.
    */
-  private buildTape() {
+  private buildTape(dress: boolean) {
     const tr = this.track;
     const rng = new Rng(tr.seed ^ 0x7a9e);
     const gates = [tr.startS + 6, ...tr.checkpoints, tr.finishS];
     // With the venue course dressing, fences and arena barriers stand at the start, the splits and the finish (no tape
     // there), and every crowd spot has tape. The dressing draws the posts and the tape (see Venue).
-    const dress = !!this.assets.venue().dressing;
     const course = dress ? raceCourse(tr) : null;
     const zones = course ? venueZones(tr, course) : null;
     const taped = (s: number) =>
@@ -1010,6 +1010,20 @@ export class World {
     banner.castShadow = true;
     g.add(banner);
     this.group.add(g);
+  }
+
+  /**
+   * The venue failed (its constructor threw): build the code-made tape and the start and finish gates that the venue files
+   * replaced. The code is the same as without venue files. A second call does nothing.
+   */
+  useCodeMadeProps() {
+    if (this.fallbackBuilt) return;
+    this.fallbackBuilt = true;
+    this.tapePlan = null;
+    this.buildTape(false);
+    const venue = this.assets.venue();
+    if (venue.start) this.gate(this.track.startS + 6, 'DOWNHILL  START', '#121821', '#ffd23f');
+    if (venue.finish) this.gate(this.track.finishS, 'FINISH', '#d81e3c', '#ffffff');
   }
 
   private buildGates() {

@@ -10,7 +10,8 @@ import { HelmetCamera, type CameraMount } from './render/helmetCam';
 import { RiderView } from './render/riderView';
 import { SpeedLines } from './render/speedlines';
 import { RaceProps } from './render/raceProps';
-import { Venue } from './render/venue';
+import { Venue, venueDebug } from './render/venue';
+import { crowdBudget } from './render/crowd';
 import { raceCourse } from './race/course';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
 import { AiController, makeAiProfiles } from './ai/ai';
@@ -301,7 +302,9 @@ export class Game {
       s.quality = (e.quality.value as QualityLevel) || 'medium';
       this.r.setQuality(qualityPreset(s.quality));
       // The textures are decoded already: a different texture detail (mip skip) applies on the next load.
-      document.getElementById('quality-note')?.classList.toggle('hidden', (this.r.quality.textureMipSkip ?? 0) === this.assets.mipSkip);
+      // The crowd files are not loaded when the quality at load time had no crowd: a quality with a crowd needs a reload.
+      const needsCrowdFiles = this.assets.skipCrowd && crowdBudget(this.r.quality) !== null;
+      document.getElementById('quality-note')?.classList.toggle('hidden', (this.r.quality.textureMipSkip ?? 0) === this.assets.mipSkip && !needsCrowdFiles);
       this.saveSettings();
       // The world density depends on the quality: rebuild it.
       this.buildTrack(this.track.seed, true);
@@ -560,16 +563,28 @@ export class Game {
     this.props = new RaceProps(this.track, { hut: !vf.start, board: !vf.finish });
     this.r.scene.add(this.props.group);
     this.props.setHotSeat(loadHotSeat(this.track.seed));
+    // A rebuild for the same track (a quality change in a race) keeps the start gate and the board as they are.
+    const keep = this.venue && this.venue.trackSeed === this.track.seed ? this.venue.keepState() : null;
     this.venue?.dispose();
     this.venue = null;
     if (vf.start || vf.finish || vf.dressing || vf.crowd) {
       try {
+        if (venueDebug.fail) throw new Error('venue failure forced by the debug switch');
         this.venue = new Venue(this.track, this.assets, this.world, this.r.quality, raceCourse(this.track));
         this.r.scene.add(this.venue.group);
         this.venue.setHotSeat(loadHotSeat(this.track.seed));
+        if (keep) this.venue.restoreState(keep);
+        // Compile the venue pipelines now, so the first countdown does not stall on them.
+        void this.r.renderer.compileAsync(this.venue.group, this.r.camera, this.r.scene).catch((err) => console.warn('[downhill] venue precompile failed', err));
       } catch (err) {
-        console.warn('[downhill] the race venue failed, the code-made props stay', err);
+        console.warn('[downhill] the race venue failed, the code-made props take its place', err);
         this.venue = null;
+        // The code-made hut, board, tape and gates stand in for the venue files.
+        this.props.dispose();
+        this.props = new RaceProps(this.track);
+        this.r.scene.add(this.props.group);
+        this.props.setHotSeat(loadHotSeat(this.track.seed));
+        this.world.useCodeMadeProps();
       }
     }
     if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
@@ -1913,6 +1928,12 @@ export class Game {
       debugObjects: () => ({ camera: this.r.camera, view: this.local?.view, scene: this.r.scene }),
       assetInfo: () => this.assets.debugInfo(),
       venue: () => this.venue?.debugInfo() ?? null,
+      /** Force the next track build to fail in the Venue constructor (tests the code-made fallback), then rebuild now. */
+      venueFail: (on: boolean) => {
+        venueDebug.fail = on;
+        this.buildTrack(this.track.seed, true);
+        return this.venue === null;
+      },
       venueSkinned: (n: number) => this.venue?.debugSkinned(n),
       venueGround: () => this.venue?.groundReport() ?? null,
       sideCamera: (v: { right: number; up: number; ahead: number } | null) => {

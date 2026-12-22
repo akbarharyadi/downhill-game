@@ -71,6 +71,9 @@ function mesh(root: Object3D, name: string): Mesh | null {
   return o && o.isMesh ? o : null;
 }
 
+/** Debug switch: when `fail` is set, the Venue constructor throws (tests the fallback to the code-made props). */
+export const venueDebug = { fail: false };
+
 export class Venue {
   readonly group = new Group();
   readonly plan: CrowdPlan;
@@ -88,6 +91,7 @@ export class Venue {
   private gateOpening = false;
   private clock: { canvas: HTMLCanvasElement; tex: CanvasTexture; text: string } | null = null;
   private goAge = -1;
+  private lastBeep: { k: number; shorts: number; text: string } | null = null;
 
   // Finish board.
   private board: { canvas: HTMLCanvasElement; tex: CanvasTexture } | null = null;
@@ -225,8 +229,40 @@ export class Venue {
     this.gateOpen = 0;
     this.gateOpening = false;
     this.goAge = -1;
+    this.lastBeep = null;
     if (this.gateBar) this.gateBar.rotation.z = 0;
     this.drawClock('READY', 80);
+  }
+
+  /** The seed of the track this venue stands on. */
+  get trackSeed(): number {
+    return this.track.seed;
+  }
+
+  /** The state that a rebuild for the same track (a quality change in a race) must keep: the start sequence and the board. */
+  keepState() {
+    return { beep: this.lastBeep, gateOpen: this.gateOpen, gateOpening: this.gateOpening, goAge: this.goAge, clock: this.clock?.text ?? '', hot: this.hot, rows: this.rows };
+  }
+
+  restoreState(st: ReturnType<Venue['keepState']>) {
+    this.hot = st.hot;
+    this.rows = st.rows;
+    this.drawBoard();
+    if (st.beep) this.startBeep(st.beep.k, st.beep.shorts, st.beep.text);
+    if (st.clock !== '\u0000') this.drawClock(st.clock, st.clock === 'READY' ? 80 : st.clock.length > 2 ? 150 : 210);
+    this.gateOpen = st.gateOpen;
+    this.gateOpening = st.gateOpening;
+    this.goAge = st.goAge;
+    this.setBar();
+    // The lamps went out already when the GO text had its three seconds.
+    if (st.goAge < 0) this.lamps.forEach(lampOff);
+  }
+
+  /** The bar follows `gateOpen`: a quick lift with a small overshoot. */
+  private setBar() {
+    if (!this.gateBar) return;
+    const k = this.gateOpen;
+    this.gateBar.rotation.z = k <= 0 ? 0 : (Math.PI / 2) * (1 - Math.pow(1 - k, 3)) * (1 + 0.04 * Math.sin(k * Math.PI));
   }
 
   /**
@@ -235,6 +271,7 @@ export class Venue {
    */
   startBeep(k: number, shorts: number, text: string) {
     const long = k > shorts;
+    this.lastBeep = { k, shorts, text };
     this.lamps.forEach((m, i) => {
       if (long) {
         if (i === 5) lampOn(m, GREEN, 7);
@@ -691,10 +728,8 @@ export class Venue {
   update(dt: number, camera: Camera, riderS: number, moving: boolean) {
     if (this.gateOpening && this.gateBar) {
       this.gateOpen = Math.min(1, this.gateOpen + dt / 0.35);
-      const k = this.gateOpen;
-      // Quick lift with a small overshoot.
-      this.gateBar.rotation.z = (Math.PI / 2) * (1 - Math.pow(1 - k, 3)) * (1 + 0.04 * Math.sin(k * Math.PI));
-      if (k >= 1) this.gateOpening = false;
+      this.setBar();
+      if (this.gateOpen >= 1) this.gateOpening = false;
     }
     if (this.goAge >= 0) {
       this.goAge += dt;

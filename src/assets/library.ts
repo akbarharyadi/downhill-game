@@ -173,6 +173,8 @@ export class AssetLibrary {
   manifestUrl = 'manifest.json';
   /** KTX2 mip levels to drop after loading (phones: smaller textures in memory). */
   mipSkip = 0;
+  /** True when the saved quality draws no crowd: the crowd files are left out of the download and the decode. */
+  skipCrowd = false;
   private files = new Map<string, unknown>();
   private failed: Task[] = [];
   private manifestFailed = false;
@@ -389,9 +391,12 @@ export class AssetLibrary {
     add(v?.start, 'gltf', 'Race start');
     add(v?.finish, 'gltf', 'Race finish');
     add(v?.dressing, 'gltf', 'Course dressing');
-    add(v?.crowd, 'gltf', 'Crowd');
-    add(v?.impostorAlbedo, 'texture', 'Crowd colour');
-    add(v?.impostorNormal, 'texture-linear', 'Crowd normals');
+    // Quality Low and Mobile draw no crowd: its files are not downloaded or decoded (a higher quality applies on the next load).
+    if (!this.skipCrowd) {
+      add(v?.crowd, 'gltf', 'Crowd');
+      add(v?.impostorAlbedo, 'texture', 'Crowd colour');
+      add(v?.impostorNormal, 'texture-linear', 'Crowd normals');
+    }
     for (const [name, v] of Object.entries(m.sounds ?? {})) add(this.pickSound(v), 'sound', `Sound ${name}`);
     return tasks;
   }
