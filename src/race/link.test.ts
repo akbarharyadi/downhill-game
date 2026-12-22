@@ -13,6 +13,7 @@ const store = new Map<string, string>();
 const L = await import('./link');
 const { GhostRecorder, GhostPlayer, toBase64 } = await import('./ghost');
 const { emptyPose } = await import('../physics/bike');
+const { TRACK_GEN } = await import('../track/version');
 
 let fails = 0;
 function check(name: string, ok: boolean) {
@@ -51,7 +52,7 @@ function makeRun(seconds = 210, noise = 1) {
   return rec.finish({ seed: SEED, name: 'Tester', time: seconds - 0.1, splits: [40.1, 80.2, 120.3, 160.4], trap: 17.4, ai: false });
 }
 const run = makeRun();
-const ch = { seed: SEED, mode: 'race' as const, day: '2026-12-23', assisted: false, run };
+const ch = { seed: SEED, mode: 'race' as const, day: '2026-12-23', condition: 'dry' as const, assisted: false, run };
 
 const enc = await L.encodeChallenge(ch);
 check('a 3.5 minute run fits a link of at most 8000 characters', !!enc && enc.fragment.length <= 8000);
@@ -99,12 +100,12 @@ const enc8 = new TextEncoder();
 await rejects('gzip of text', async () => L.decodeChallenge(L.toBase64Url(await L.gzip(enc8.encode('just some words here, nothing else')))));
 await rejects('gzip bomb', async () => L.decodeChallenge(L.toBase64Url(await L.gzip(new Uint8Array(5_000_000)))));
 // Forged headers: build a container by hand.
-async function forged(over: Record<string, unknown>, bodyN?: number) {
-  const meta = { s: 5, m: 'race', n: 'X', t: 200, sp: [50, 100], tr: 10, a: 0, r: 10, c: 2000, x: 0, y: 0, z: 0, ...over };
+async function forged(over: Record<string, unknown>, bodyN?: number, version = 2) {
+  const meta = { g: TRACK_GEN, k: 'dry', s: 5, m: 'race', n: 'X', t: 200, sp: [50, 100], tr: 10, a: 0, r: 10, c: 2000, x: 0, y: 0, z: 0, ...over };
   const head = enc8.encode(JSON.stringify(meta));
   const body = new Uint8Array((bodyN ?? (meta.c as number)) * 17);
   const raw = new Uint8Array(5 + head.length + body.length);
-  raw.set([0x44, 0x4c, 0x01, head.length & 255, head.length >> 8], 0);
+  raw.set([0x44, 0x4c, version, head.length & 255, head.length >> 8], 0);
   raw.set(head, 5);
   raw.set(body, 5 + head.length);
   return L.toBase64Url(await L.gzip(raw));
@@ -131,6 +132,26 @@ await rejects('splits equal', async () => L.decodeChallenge(await forged({ sp: [
 await rejects('split beyond the time', async () => L.decodeChallenge(await forged({ sp: [50, 250] })));
 check('a missing split (-1) is allowed', (await L.decodeChallenge(await forged({ sp: [50, -1, 100] }))).run.splits.length === 3);
 await rejects('bad assisted value', async () => L.decodeChallenge(await forged({ a: 'yes' })));
+// Generator version, link version and condition.
+const oldMsg = (e: unknown) => e instanceof L.ChallengeError && /older course/.test(e.message);
+const failsWith = async (f: () => Promise<unknown>, test: (e: unknown) => boolean) => {
+  try {
+    await f();
+    return false;
+  } catch (e) {
+    return test(e);
+  }
+};
+check('a link of the first version gets the older-course message', await failsWith(async () => L.decodeChallenge(await forged({}, undefined, 1)), oldMsg));
+check('a link of an older generator version gets the older-course message', await failsWith(async () => L.decodeChallenge(await forged({ g: TRACK_GEN - 1 })), oldMsg));
+check('a link without a generator version gets the older-course message', await failsWith(async () => L.decodeChallenge(await forged({ g: undefined })), oldMsg));
+check('a link of a newer generator version says so', await failsWith(async () => L.decodeChallenge(await forged({ g: TRACK_GEN + 1 })), (e) => e instanceof L.ChallengeError && /newer version/.test(e.message)));
+check('a file of the first version gets the older-course message', await failsWith(async () => L.decodeChallengeFile(JSON.stringify({ app: 'downhill', kind: 'challenge', v: 1, c: await forged({}, undefined, 1) })), oldMsg));
+check('the condition round trips (damp)', (await L.decodeChallenge((await L.encodeChallenge({ ...ch, condition: 'damp' }))!.fragment)).condition === 'damp');
+check('the condition round trips (dry, file)', (await L.decodeChallengeFile(await L.encodeChallengeFile(ch))).condition === 'dry');
+await rejects('a bad condition', async () => L.decodeChallenge(await forged({ k: 'wet' })));
+await rejects('a missing condition', async () => L.decodeChallenge(await forged({ k: undefined })));
+check('the decoded ghost has the generator version', dec.run.g === TRACK_GEN);
 // A name with markup or control characters is cleaned.
 const nm = await L.decodeChallenge(await forged({ n: '<i>\u0007"Bob&' }));
 check('the name is cleaned and cut to 16 characters', !/[<>&"'\u0007]/.test(nm.run.name) && nm.run.name.length <= 16 && nm.run.name.includes('Bob'));

@@ -10,6 +10,7 @@ import { bindingText, type Action } from '../input/bindings';
 import { RiderView } from '../render/riderView';
 import { ASSIST_MARK, type UI, type SplitChip } from '../ui/ui';
 import { formatTime } from '../util/math';
+import type { Condition } from '../track/conditions';
 import { raceCourse, type RaceCourse } from './course';
 import { GhostPlayer, GhostRecorder, type GhostRun } from './ghost';
 import { discardRecord, loadHotSeat, loadPb, markTipShown, offerHotSeat, savePbIfBetter, tipsShown, type HotSeat } from './records';
@@ -108,6 +109,8 @@ export class RaceRun {
   resultChallenge = '';
   /** The local run, when it finished (for the challenge link and the result card). */
   lastRun: GhostRun | null = null;
+  /** The track condition this run started with (a link carries it, so a friend rides the same ground). */
+  readonly condition: Condition;
   /** True when the local run used assists that change the controls. */
   readonly assisted: boolean;
   /** How the daily run was recorded (null when this is not a daily run, or it did not finish). */
@@ -117,6 +120,7 @@ export class RaceRun {
   constructor(private d: RaceDeps) {
     const tr = d.track;
     this.course = raceCourse(tr);
+    this.condition = tr.condition;
     this.assisted = isAssisted(d.assists);
     // An assisted run is compared with the assisted best when there is one, else with the unassisted best.
     this.pb = (this.assisted ? loadPb(tr.seed, true) : null) ?? loadPb(tr.seed);

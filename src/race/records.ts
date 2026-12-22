@@ -1,14 +1,18 @@
+import { TRACK_GEN } from '../track/version';
 import { isGhostRun, type GhostRun } from './ghost';
 
 /**
  * Race records in localStorage, per track seed: the personal best (with its ghost) and the hot seat (the best
  * finisher seen on this seed: you, an AI rider or a rider in a room, with a ghost when we recorded one).
  * Ghosts of at most MAX_SEEDS seeds are kept; the oldest go first.
+ * Every key has the track generator version (`g2`): a seed builds another track in another version, so a record of
+ * an older version is never read. Keys of the first version (no `g`) are removed on the first save.
  */
-const PB = (seed: number) => `downhill.pb.${seed}`;
-const PBA = (seed: number) => `downhill.pba.${seed}`;
-const HOT = (seed: number) => `downhill.hotseat.${seed}`;
-const INDEX = 'downhill.ghostSeeds';
+const G = `g${TRACK_GEN}`;
+const PB = (seed: number) => `downhill.pb.${G}.${seed}`;
+const PBA = (seed: number) => `downhill.pba.${G}.${seed}`;
+const HOT = (seed: number) => `downhill.hotseat.${G}.${seed}`;
+const INDEX = `downhill.ghostSeeds.${G}`;
 const MAX_SEEDS = 24;
 
 export interface HotSeat {
@@ -64,8 +68,26 @@ function write(key: string, v: unknown): boolean {
   }
 }
 
+/** Remove the records of an older generator version (keys without a `g<n>` part, or with another one). */
+export function removeOldRecords() {
+  try {
+    const old: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      const m = /^downhill\.(?:pb|pba|hotseat)\.(?:g(\d+)\.)?\d+$/.exec(k);
+      if (m && m[1] !== String(TRACK_GEN)) old.push(k);
+      else if (/^downhill\.ghostSeeds(?:\.g\d+)?$/.test(k) && k !== INDEX) old.push(k);
+    }
+    for (const k of old) localStorage.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+}
+
 /** Keep the seed list short: the seeds used last stay. */
 function touch(seed: number) {
+  removeOldRecords();
   let list = read(INDEX);
   if (!Array.isArray(list)) list = [];
   const seeds = (list as unknown[]).filter((s): s is number => typeof s === 'number' && s !== seed);

@@ -419,16 +419,13 @@ export class Game {
     });
     e.cond.addEventListener('change', () => {
       s.condition = (e.cond.value as ConditionChoice) || 'auto';
-      e.lobbyCond.value = s.condition;
       this.saveSettings();
       if (this.phase === 'menu' || this.phase === 'results') this.applyCondition(resolveCondition(this.track.seed, s.condition));
     });
     e.lobbyCond.addEventListener('change', () => {
       if (!this.net?.isHost) return;
-      s.condition = (e.lobbyCond.value as ConditionChoice) || 'auto';
-      e.cond.value = s.condition;
-      this.saveSettings();
-      this.net.setCondition(resolveCondition(this.net.seed, s.condition));
+      // The room's condition is for this room only: the solo menu setting stays as it is.
+      this.net.setCondition(resolveCondition(this.net.seed, (e.lobbyCond.value as ConditionChoice) || 'auto'));
     });
     e.realism.addEventListener('change', () => {
       s.realism = e.realism.checked;
@@ -479,7 +476,7 @@ export class Game {
       if (!this.net?.isHost) return;
       s.seed = e.lobbySeed.value.trim() || s.seed;
       this.net.setSeed(parseSeed(s.seed));
-      this.net.setCondition(resolveCondition(this.net.seed, s.condition));
+      this.net.setCondition(resolveCondition(this.net.seed, (e.lobbyCond.value as ConditionChoice) || 'auto'));
     });
     e.lobbyDice.addEventListener('click', () => {
       e.lobbySeed.value = randomSeedText();
@@ -819,9 +816,9 @@ export class Game {
     this.challengeNext = null;
     const dk = dailyKeyOfText(seedText);
     this.soloRun = { daily: dk !== null && dk === dayKey(Date.now()) ? dk : null, challenge: ch && ch.seed === seed ? ch : null, seedText };
-    // The daily and a challenge ride the track's own condition (every player the same); else the menu choice.
-    const own = resolveCondition(seed, 'auto');
-    const cond = this.soloRun.daily || this.soloRun.challenge ? own : resolveCondition(seed, this.settings.condition);
+    // The daily rides the track's own condition (every player the same). A challenge rides the condition of its link.
+    // Else the menu choice.
+    const cond = this.soloRun.challenge ? this.soloRun.challenge.condition : this.soloRun.daily ? resolveCondition(seed, 'auto') : resolveCondition(seed, this.settings.condition);
     this.buildTrack(seed, false, cond);
     this.selfId = 'me';
     const players: PlayerInfo[] = [{ id: 'me', name: this.playerName(), slot: 0 }];
@@ -1090,7 +1087,7 @@ export class Game {
         assists: this.runAssists,
         daily: !net ? this.soloRun?.daily ?? null : null,
         challenge: !net ? this.soloRun?.challenge ?? null : null,
-        practice: !net && tr.condition !== tr.seededCondition,
+        practice: tr.condition !== tr.seededCondition,
         sendSplit: net ? (id, i, time, pen, assisted) => !this.hostLost && net.sendSplit(id, i, time, pen, assisted) : undefined,
       });
       if (net?.isHost) this.startReference(tr.seed, tr.condition);
