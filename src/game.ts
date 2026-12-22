@@ -1,7 +1,8 @@
 import { Vector3 } from 'three/webgpu';
 import { Track } from './track/track';
 import { World } from './render/world';
-import { Renderer } from './render/renderer';
+import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
+import { bakeImpostor, type Impostor } from './render/forest';
 import { ChaseCamera } from './render/camera';
 import { RiderView } from './render/riderView';
 import { SpeedLines } from './render/speedlines';
@@ -40,8 +41,10 @@ interface Settings {
   name: string;
   seed: string;
   broker: string;
-  hq: boolean;
+  quality: QualityLevel;
   sound: boolean;
+  /** Music volume 0..1. */
+  music: number;
 }
 
 const STEP = 1 / 120;
@@ -66,6 +69,11 @@ function randomSeedText(): string {
 export class Game {
   private track!: Track;
   private world: World | null = null;
+  private impostor: Impostor | null | undefined = undefined;
+  /** Debug and screenshot hook: a fixed camera in track coordinates (s, d, height) looking at another point. */
+  private debugCam: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null = null;
+  /** Debug and screenshot hook: camera beside the local rider (metres to the right, up, ahead). */
+  private sideCam: { right: number; up: number; ahead: number } | null = null;
   private cam!: ChaseCamera;
   private speedlines: SpeedLines;
   private riders: RiderEntry[] = [];
@@ -131,8 +139,9 @@ export class Game {
       name: saved.name || `${RIDER_NAMES[Math.floor(Math.random() * RIDER_NAMES.length)]}${Math.floor(Math.random() * 90 + 10)}`,
       seed: saved.seed || 'PINE42',
       broker: saved.broker || DEFAULT_BROKER,
-      hq: saved.hq ?? !this.touch,
+      quality: saved.quality ?? ((saved as { hq?: boolean }).hq === false || this.touch ? 'low' : 'high'),
       sound: saved.sound ?? true,
+      music: saved.music ?? 0.5,
     };
   }
 
@@ -150,10 +159,12 @@ export class Game {
     e.name.value = s.name;
     e.seed.value = s.seed;
     e.broker.value = s.broker;
-    e.hq.checked = s.hq;
+    e.quality.value = s.quality;
     e.sound.checked = s.sound;
+    e.music.value = String(Math.round(s.music * 100));
     this.audio.setMuted(!s.sound);
-    this.r.setQuality({ pixelRatio: s.hq ? 1.75 : 1, shadows: s.hq });
+    this.audio.setMusicVolume(s.music);
+    this.r.setQuality(qualityPreset(s.quality));
 
     const gesture = () => this.audio.unlock();
     window.addEventListener('pointerdown', gesture);
@@ -176,9 +187,17 @@ export class Game {
       s.broker = e.broker.value.trim() || DEFAULT_BROKER;
       this.saveSettings();
     });
-    e.hq.addEventListener('change', () => {
-      s.hq = e.hq.checked;
-      this.r.setQuality({ pixelRatio: s.hq ? 1.75 : 1, shadows: s.hq });
+    e.quality.addEventListener('change', () => {
+      s.quality = (e.quality.value as QualityLevel) || 'medium';
+      this.r.setQuality(qualityPreset(s.quality));
+      this.saveSettings();
+      // The world density depends on the quality: rebuild it.
+      this.buildTrack(this.track.seed, true);
+      for (const r of this.riders) r.view.setShadows(this.r.quality.shadows);
+    });
+    e.music.addEventListener('input', () => {
+      s.music = Number(e.music.value) / 100;
+      this.audio.setMusicVolume(s.music);
       this.saveSettings();
     });
     e.sound.addEventListener('change', () => {
@@ -240,12 +259,20 @@ export class Game {
 
   // ================================================================== track
 
-  private buildTrack(seed: number) {
-    if (this.track && this.track.seed === seed >>> 0 && this.world) return;
+  private buildTrack(seed: number, force = false) {
+    if (!force && this.track && this.track.seed === seed >>> 0 && this.world) return;
     const t0 = performance.now();
     this.world?.dispose();
-    this.track = new Track(seed);
-    this.world = new World(this.track, this.assets);
+    if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
+    if (this.impostor === undefined) {
+      try {
+        this.impostor = bakeImpostor(this.r.renderer, this.assets.trees());
+      } catch (err) {
+        console.warn('[downhill] tree impostor failed, far trees use the low mesh', err);
+        this.impostor = null;
+      }
+    }
+    this.world = new World(this.track, this.assets, this.r.quality.world, this.impostor);
     this.r.scene.add(this.world.group);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);
@@ -404,7 +431,7 @@ export class Game {
     for (const p of players) {
       const view = new RiderView(this.assets, p.slot);
       view.addTo(this.r.scene);
-      view.setShadows(this.settings.hq);
+      view.setShadows(this.r.quality.shadows);
       const entry: RiderEntry = {
         id: p.id,
         name: p.name,
@@ -510,6 +537,27 @@ export class Game {
       this.updateRace(dt, now);
     }
     this.ui.tick(dt);
+    if (this.debugCam) {
+      const c = this.debugCam;
+      const tr = this.track;
+      const p = tr.pointXZ(c.s, c.d);
+      const q = tr.pointXZ(c.ls, c.ld);
+      const y0 = tr.surface(p.x, p.z, c.s / 2, false).h;
+      const y1 = tr.surface(q.x, q.z, c.ls / 2, false).h;
+      this.r.camera.position.set(p.x, y0 + c.h, p.z);
+      this.r.camera.lookAt(q.x, y1 + c.lh, q.z);
+      this.r.followSun(this.r.camera.position);
+    }
+    if (this.sideCam && this.local) {
+      const p = this.local.pose;
+      const fx = Math.sin(p.yaw);
+      const fz = -Math.cos(p.yaw);
+      const c = this.sideCam;
+      this.r.camera.position.set(p.x - fz * c.right + fx * c.ahead, p.y + c.up, p.z + fx * c.right + fz * c.ahead);
+      this.r.camera.lookAt(p.x, p.y + 0.9, p.z);
+    }
+    this.r.camera.updateMatrixWorld();
+    this.world?.update(this.r.camera);
     this.r.render();
   }
 
@@ -574,7 +622,11 @@ export class Game {
       else this.cam.update(p, dt, p.boosting);
       this.r.followSun(new Vector3(p.x, p.y, p.z));
       this.speedlines.draw(this.phase === 'results' ? 0 : p.speed, p.boosting);
-      this.audio.update(p.speed, p.grounded, local.sim?.onTrack ?? true, p.boosting, this.phase !== 'results');
+      this.r.blurAmount.value = this.phase === 'results' ? 0 : clamp((p.speed - 10) / 25, 0, 1) * 0.55;
+      this.audio.update(p.speed, p.grounded, local.sim?.onTrack ?? true, p.boosting, this.phase !== 'results', {
+        pedal: (this.autopilotOn ? 0.5 : input.pedal) > 0.1,
+        crowd: this.crowdNear(p.s),
+      });
       const sim = local.sim!;
       if (sim.liveTrick && !sim.grounded) this.ui.trick(sim.liveTrick, null);
       const off = sim.offTrackTimer;
@@ -608,10 +660,19 @@ export class Game {
     return i;
   }
 
+  /** 0..1: how close the rider is to the start, a checkpoint or the finish, where spectators stand. */
+  private crowdNear(s: number): number {
+    const tr = this.track;
+    let best = 1e9;
+    for (const c of [tr.startS, ...tr.checkpoints, tr.finishS]) best = Math.min(best, Math.abs(s - c));
+    return clamp(1 - best / 90, 0, 1);
+  }
+
   private handleEvents(r: RiderEntry, events: SimEvent[]) {
     const isLocal = r.kind === 'local';
     for (const ev of events) {
       if (ev.type === 'finish') {
+        r.view.setCelebrate(true);
         r.finishTime = this.raceTime;
         r.score = r.sim?.totalScore ?? 0;
         if (isLocal) {
@@ -624,6 +685,7 @@ export class Game {
       if (!isLocal) continue;
       switch (ev.type) {
         case 'land':
+          r.view.impact(ev.impact / 12);
           this.audio.play('land', ev.impact / 12);
           this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
           this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
@@ -809,6 +871,13 @@ export class Game {
         sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s).length - 1;
       },
       solo: () => this.startSolo(),
+      assetInfo: () => this.assets.debugInfo(),
+      sideCamera: (v: { right: number; up: number; ahead: number } | null) => {
+        this.sideCam = v;
+      },
+      camera: (v: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null) => {
+        this.debugCam = v;
+      },
       host: () => this.hostRoom(),
       join: (code: string) => this.joinRoom(code),
       start: () => this.hostStart(),

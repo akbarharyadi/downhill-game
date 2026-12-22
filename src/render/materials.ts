@@ -1,0 +1,159 @@
+import { Color, MeshStandardNodeMaterial, type Node, type Side } from 'three/webgpu';
+import {
+  attribute,
+  cameraPosition,
+  clamp,
+  distance,
+  dot,
+  float,
+  max,
+  mix,
+  mx_noise_float,
+  normalMap,
+  positionWorld,
+  smoothstep,
+  sqrt,
+  texture,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import type { SurfaceSet } from '../assets/library';
+
+type N = Node<'float'>;
+type V2 = Node<'vec2'>;
+type V3 = Node<'vec3'>;
+
+/** Tangent-space normal (unit XY in -1..1) to the 0..1 encoding normalMap() expects, with Z rebuilt. */
+function encodeNormal(xy: V2): V3 {
+  const z = sqrt(clamp(float(1).sub(dot(xy, xy)), 0, 1));
+  return vec3(xy.mul(0.5).add(0.5), z.mul(0.5).add(0.5));
+}
+
+/**
+ * PBR node material for one surface set. The mesh UVs are in metres; the set's scale is applied here.
+ * The packed map holds normal XY (R, G), roughness (B) and ambient occlusion (A).
+ */
+export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Side } = {}): MeshStandardNodeMaterial {
+  const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
+  const st = uv().div(set.scale);
+  const a = texture(set.albedo, st);
+  const d = texture(set.nra, st);
+  const tint = opts.tint ?? new Color(1, 1, 1);
+  m.colorNode = a.rgb.mul(vec3(tint.r, tint.g, tint.b));
+  m.normalNode = normalMap(encodeNormal(d.rg.mul(2).sub(1)));
+  m.roughnessNode = d.b;
+  m.aoNode = d.a;
+  if (opts.side !== undefined) m.side = opts.side;
+  return m;
+}
+
+export interface SplatLayer {
+  set: SurfaceSet;
+  /** Colour multiplier for the layer. */
+  tint?: Color;
+  /** 0..1: darker and glossier (mud, wet ruts). */
+  wet?: number;
+  /** How much the layer's AO (used as a height map) pushes through its neighbours at the blend edges. */
+  height?: number;
+}
+
+export interface SplatOptions {
+  /** Second rotated, larger sample per layer that hides repetition (costs twice the texture reads). */
+  antiTile: boolean;
+  /** Vertex attributes with the layer weights: a vec4 for layers 0..3 and an optional float for layer 4. */
+  weightsA: string;
+  weightB?: string;
+}
+
+const ROT = 0.83;
+const CR = Math.cos(ROT);
+const SR = Math.sin(ROT);
+
+/**
+ * Terrain material that blends up to five surface sets by per-vertex weights.
+ * - Height-based blending: each layer's AO acts as a height map, so stones and leaves poke through at the edges.
+ * - Anti-tiling: a second, rotated and larger sample is mixed in by low-frequency noise, and takes over in the distance.
+ * - Macro variation: slow noise changes the brightness so large areas do not look uniform.
+ * The mesh UVs must be world X/Z in metres (the tangent frame comes from the UV derivatives).
+ */
+export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshStandardNodeMaterial {
+  const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
+  const p = uv();
+  const dist = distance(cameraPosition, positionWorld);
+  const far = smoothstep(20, 120, dist);
+  const n1 = mx_noise_float(vec3(p.mul(0.045), 0.5));
+  const macro = mx_noise_float(vec3(p.mul(0.011), 3.7)).mul(0.5).add(0.5);
+  const fine = mx_noise_float(vec3(p.mul(0.23), 7.1));
+  const k = opts.antiTile ? max(smoothstep(-0.3, 0.35, n1).mul(0.8), far) : float(0);
+  const pr = vec2(p.x.mul(CR).sub(p.y.mul(SR)), p.x.mul(SR).add(p.y.mul(CR)));
+
+  const wA = attribute(opts.weightsA, 'vec4');
+  const wB = opts.weightB ? attribute(opts.weightB, 'float') : float(0);
+  const weightOf = (i: number): N => (i < 4 ? [wA.x, wA.y, wA.z, wA.w][i] : wB) as N;
+
+  const cols: V3[] = [];
+  const nxy: V2[] = [];
+  const rough: N[] = [];
+  const ao: N[] = [];
+  const t: N[] = [];
+  layers.forEach((L, i) => {
+    const s = L.set.scale;
+    const uvA = p.div(s);
+    const a0 = texture(L.set.albedo, uvA);
+    const d0 = texture(L.set.nra, uvA);
+    let col: V3 = a0.rgb;
+    let n: V2 = d0.rg.mul(2).sub(1);
+    let r: N = d0.b;
+    let o: N = d0.a;
+    if (opts.antiTile) {
+      const uvB = pr.div(s * 1.9).add(vec2(0.37 * (i + 1), 0.21 * (i + 1)));
+      const a1 = texture(L.set.albedo, uvB);
+      const d1 = texture(L.set.nra, uvB);
+      const nb = d1.rg.mul(2).sub(1);
+      // Rotate the second sample's normal back into the terrain's tangent frame.
+      const nbr = vec2(nb.x.mul(CR).add(nb.y.mul(SR)), nb.y.mul(CR).sub(nb.x.mul(SR)));
+      col = mix(col, a1.rgb, k);
+      n = mix(n, nbr, k);
+      r = mix(r, d1.b, k);
+      o = mix(o, d1.a, k);
+    }
+    const tint = L.tint ?? new Color(1, 1, 1);
+    const wet = L.wet ?? 0;
+    col = col.mul(vec3(tint.r, tint.g, tint.b)).mul(1 - wet * 0.35);
+    r = r.mul(1 - wet * 0.55);
+    cols.push(col);
+    nxy.push(n);
+    rough.push(r);
+    ao.push(o);
+    // Height-weighted blend factor.
+    t.push(weightOf(i).mul(o.mul(L.height ?? 1.2).add(0.4)).add(weightOf(i).mul(fine.mul(0.15))));
+  });
+
+  // Sharpen: only layers close to the strongest one at this pixel contribute.
+  let tMax: N = t[0];
+  for (let i = 1; i < t.length; i++) tMax = max(tMax, t[i]);
+  const cut = tMax.mul(0.62);
+  const b = t.map((ti) => max(ti.sub(cut), 0));
+  let sum: N = b[0];
+  for (let i = 1; i < b.length; i++) sum = sum.add(b[i]);
+  sum = max(sum, 1e-4);
+
+  let col: V3 = cols[0].mul(b[0]);
+  let n: V2 = nxy[0].mul(b[0]);
+  let r: N = rough[0].mul(b[0]);
+  let o: N = ao[0].mul(b[0]);
+  for (let i = 1; i < layers.length; i++) {
+    col = col.add(cols[i].mul(b[i]));
+    n = n.add(nxy[i].mul(b[i]));
+    r = r.add(rough[i].mul(b[i]));
+    o = o.add(ao[i].mul(b[i]));
+  }
+  col = col.div(sum).mul(mix(0.8, 1.12, macro));
+  n = n.div(sum).mul(float(1).sub(far.mul(0.4)));
+  m.colorNode = col;
+  m.normalNode = normalMap(encodeNormal(n));
+  m.roughnessNode = clamp(r.div(sum), 0.25, 1);
+  m.aoNode = o.div(sum);
+  return m;
+}

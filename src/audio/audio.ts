@@ -2,20 +2,38 @@ import { clamp } from '../util/math';
 
 type OneShot = 'land' | 'crash' | 'boost' | 'beep';
 
+/** Extra per-frame inputs for the riding sounds. */
+export interface RideSoundInput {
+  /** True while the rider pedals (the freehub ticks only when coasting). */
+  pedal: boolean;
+  /** 0..1: closeness to the start, a checkpoint or the finish (crowd). */
+  crowd: number;
+}
+
+interface LoopVoice {
+  src: AudioBufferSourceNode | null;
+  gain: GainNode;
+  filter: BiquadFilterNode;
+  /** True when a sound file plays; false for the noise synth. */
+  sample: boolean;
+}
+
+const MASTER = 0.7;
+
 /**
- * WebAudio sound: synthesised wind, tyres and one-shots. A sound file from the
- * asset manifest (downloaded during loading) replaces the synth for that sound.
+ * WebAudio sound. Sound files from the asset manifest (downloaded during loading) play for the
+ * tyres on gravel, the freehub, wind, crowd, landings and music; volume and pitch follow the speed.
+ * Without the files, synthesised noise stands in for wind and tyres, and tones for one-shots.
  */
 export class GameAudio {
   private ctx: AudioContext | null = null;
   private master!: GainNode;
-  private windGain!: GainNode;
-  private windFilter!: BiquadFilterNode;
-  private tyreGain!: GainNode;
-  private tyreFilter!: BiquadFilterNode;
+  private musicGain!: GainNode;
   private noise!: AudioBuffer;
   private samples = new Map<string, AudioBuffer>();
+  private loops = new Map<string, LoopVoice>();
   private muted = false;
+  private musicVolume = 0.5;
   private boostWas = false;
 
   constructor(private soundData: (name: string) => ArrayBuffer | null) {}
@@ -31,48 +49,64 @@ export class GameAudio {
     const ctx = new AC();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = this.muted ? 0 : 0.7;
+    this.master.gain.value = this.muted ? 0 : MASTER;
     this.master.connect(ctx.destination);
+    this.musicGain = ctx.createGain();
+    this.musicGain.gain.value = this.musicVolume * 0.6;
+    this.musicGain.connect(this.master);
 
-    // Two seconds of white noise, shared by all noise voices.
+    // Two seconds of white noise, shared by the synth voices.
     this.noise = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
 
-    this.windFilter = ctx.createBiquadFilter();
-    this.windFilter.type = 'bandpass';
-    this.windFilter.Q.value = 0.7;
-    this.windGain = ctx.createGain();
-    this.windGain.gain.value = 0;
-    this.loop('wind', this.windFilter);
-    this.windFilter.connect(this.windGain).connect(this.master);
-
-    this.tyreFilter = ctx.createBiquadFilter();
-    this.tyreFilter.type = 'lowpass';
-    this.tyreGain = ctx.createGain();
-    this.tyreGain.gain.value = 0;
-    this.loop('tyres', this.tyreFilter);
-    this.tyreFilter.connect(this.tyreGain).connect(this.master);
-
-    for (const name of ['land', 'crash', 'boost', 'beep', 'music']) this.loadSample(name);
+    this.makeLoop('wind', 'bandpass', true);
+    this.makeLoop('tyres', 'lowpass', true);
+    this.makeLoop('freehub', 'highpass', false);
+    this.makeLoop('crowd', 'lowpass', false);
+    for (const name of ['land', 'crash', 'boost', 'beep']) this.loadSample(name);
+    this.loadSample('music').then((buf) => {
+      if (!buf || !this.ctx) return;
+      const s = this.ctx.createBufferSource();
+      s.buffer = buf;
+      s.loop = true;
+      s.connect(this.musicGain);
+      s.start();
+    });
   }
 
-  private loop(name: string, dest: AudioNode) {
+  /** A looping voice: the sound file when there is one, else noise (when `synth`), else silence. */
+  private makeLoop(name: string, filterType: BiquadFilterType, synth: boolean) {
     const ctx = this.ctx!;
-    const src = ctx.createBufferSource();
-    src.buffer = this.noise;
-    src.loop = true;
-    src.connect(dest);
-    src.start();
-    // Swap to the sample if one is configured.
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.value = filterType === 'highpass' ? 40 : filterType === 'lowpass' ? 18000 : 800;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    filter.connect(gain).connect(this.master);
+    const voice: LoopVoice = { src: null, gain, filter, sample: false };
+    this.loops.set(name, voice);
+    if (synth) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      src.connect(filter);
+      src.start();
+      voice.src = src;
+    }
     this.loadSample(name).then((buf) => {
       if (!buf) return;
-      src.stop();
-      const s2 = ctx.createBufferSource();
-      s2.buffer = buf;
-      s2.loop = true;
-      s2.connect(dest);
-      s2.start();
+      voice.src?.stop();
+      const s = ctx.createBufferSource();
+      s.buffer = buf;
+      s.loop = true;
+      // Skip encoder padding at both ends; the files are crossfaded at the loop point.
+      s.loopStart = Math.min(0.03, buf.duration * 0.01);
+      s.loopEnd = buf.duration - Math.min(0.03, buf.duration * 0.01);
+      s.connect(filter);
+      s.start(0, Math.random() * buf.duration * 0.5);
+      voice.src = s;
+      voice.sample = true;
     });
   }
 
@@ -82,15 +116,6 @@ export class GameAudio {
     try {
       const buf = await this.ctx.decodeAudioData(data);
       this.samples.set(name, buf);
-      if (name === 'music') {
-        const s = this.ctx.createBufferSource();
-        s.buffer = buf;
-        s.loop = true;
-        const g = this.ctx.createGain();
-        g.gain.value = 0.35;
-        s.connect(g).connect(this.master);
-        s.start();
-      }
       return buf;
     } catch {
       return null;
@@ -99,29 +124,60 @@ export class GameAudio {
 
   setMuted(m: boolean) {
     this.muted = m;
-    if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.7, this.ctx.currentTime, 0.05);
+    if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : MASTER, this.ctx.currentTime, 0.05);
+  }
+
+  /** 0..1 */
+  setMusicVolume(v: number) {
+    this.musicVolume = clamp(v, 0, 1);
+    if (this.ctx) this.musicGain.gain.setTargetAtTime(this.musicVolume * 0.6, this.ctx.currentTime, 0.1);
   }
 
   /** Continuous sounds, call every frame. */
-  update(speed: number, grounded: boolean, onTrack: boolean, boosting: boolean, active: boolean) {
+  update(speed: number, grounded: boolean, onTrack: boolean, boosting: boolean, active: boolean, ride: RideSoundInput = { pedal: false, crowd: 0 }) {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
     const v = active ? speed : 0;
-    this.windGain.gain.setTargetAtTime(clamp(v / 30, 0, 1) ** 2 * 0.5 + (active ? 0.02 : 0.015), t, 0.1);
-    this.windFilter.frequency.setTargetAtTime(300 + v * 45, t, 0.1);
-    const tyre = grounded && active ? clamp(v / 25, 0, 1) * (onTrack ? 0.35 : 0.6) : 0;
-    this.tyreGain.gain.setTargetAtTime(tyre, t, 0.05);
-    this.tyreFilter.frequency.setTargetAtTime(onTrack ? 250 + v * 18 : 500 + v * 30, t, 0.05);
+    const k = clamp(v / 25, 0, 1);
+
+    const wind = this.loops.get('wind')!;
+    const windLevel = k * k * (wind.sample ? 0.75 : 0.5) + (active ? 0.03 : 0.02);
+    wind.gain.gain.setTargetAtTime(windLevel, t, 0.12);
+    if (wind.sample) {
+      wind.src?.playbackRate.setTargetAtTime(0.85 + k * 0.45, t, 0.2);
+      wind.filter.type = 'lowpass';
+      wind.filter.frequency.setTargetAtTime(900 + k * 9000, t, 0.15);
+    } else wind.filter.frequency.setTargetAtTime(300 + v * 45, t, 0.1);
+
+    const tyres = this.loops.get('tyres')!;
+    const roll = grounded && active ? clamp(v / 18, 0, 1) : 0;
+    tyres.gain.gain.setTargetAtTime(roll * (onTrack ? 0.55 : 0.8), t, 0.05);
+    if (tyres.sample) {
+      tyres.src?.playbackRate.setTargetAtTime(0.65 + clamp(v / 22, 0, 1.2) * 0.6, t, 0.08);
+      // Off the trail: softer ground, duller sound.
+      tyres.filter.frequency.setTargetAtTime(onTrack ? 9000 : 2200, t, 0.1);
+    } else tyres.filter.frequency.setTargetAtTime(onTrack ? 250 + v * 18 : 500 + v * 30, t, 0.05);
+
+    // Freehub clicks while coasting; the click rate follows the wheel speed.
+    const hub = this.loops.get('freehub')!;
+    const coasting = active && !ride.pedal && v > 1.5 ? 1 : 0;
+    hub.gain.gain.setTargetAtTime(coasting * clamp(v / 10, 0.25, 1) * 0.35, t, 0.06);
+    hub.src?.playbackRate.setTargetAtTime(clamp(0.45 + v / 14, 0.45, 2.2), t, 0.1);
+
+    const crowd = this.loops.get('crowd')!;
+    crowd.gain.gain.setTargetAtTime(active ? ride.crowd * ride.crowd * 0.6 : 0, t, 0.3);
+
     if (boosting && !this.boostWas) this.play('boost');
     this.boostWas = boosting;
   }
 
-  private sample(name: string, gain = 1): boolean {
+  private sample(name: string, gain = 1, rate = 1): boolean {
     const buf = this.samples.get(name);
     if (!buf || !this.ctx) return false;
     const s = this.ctx.createBufferSource();
     s.buffer = buf;
+    s.playbackRate.value = rate;
     const g = this.ctx.createGain();
     g.gain.value = gain;
     s.connect(g).connect(this.master);
@@ -165,17 +221,25 @@ export class GameAudio {
   play(kind: OneShot, amount = 1) {
     if (!this.ctx) return;
     switch (kind) {
-      case 'land':
-        if (this.sample('land', clamp(amount, 0.2, 1))) return;
-        this.tone(130, 0.18, 0.5 * clamp(amount, 0.2, 1), 'sine', 40);
-        this.noiseBurst(0.16, 900, 0.35 * clamp(amount, 0.2, 1));
+      case 'land': {
+        const a = clamp(amount, 0.15, 1);
+        if (this.sample('land', 0.35 + a * 0.75, 0.9 + Math.random() * 0.2)) {
+          // Suspension thump under the dirt sound.
+          this.tone(110, 0.14, 0.25 * a, 'sine', 45);
+          return;
+        }
+        this.tone(130, 0.18, 0.5 * a, 'sine', 40);
+        this.noiseBurst(0.16, 900, 0.35 * a);
         break;
+      }
       case 'crash':
         if (this.sample('crash')) return;
-        this.noiseBurst(0.7, 2500, 0.6, 'lowpass', 200);
-        this.tone(90, 0.35, 0.6, 'sine', 30);
-        this.tone(420, 0.12, 0.15, 'square', 300, 0.05);
-        this.tone(610, 0.1, 0.1, 'square', 500, 0.16);
+        // Body on dirt (lower and louder than a landing) plus metal hits from the bike.
+        this.sample('land', 1.2, 0.75);
+        this.noiseBurst(0.7, 2500, 0.45, 'lowpass', 200);
+        this.tone(420, 0.12, 0.12, 'square', 300, 0.05);
+        this.tone(610, 0.1, 0.08, 'square', 500, 0.16);
+        if (!this.samples.has('land')) this.tone(90, 0.35, 0.6, 'sine', 30);
         break;
       case 'boost':
         if (this.sample('boost')) return;

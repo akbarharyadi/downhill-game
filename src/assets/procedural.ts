@@ -7,6 +7,8 @@ export interface TextureSet {
   normal?: Texture;
   roughness?: Texture;
   ao?: Texture;
+  /** Packed linear map: R,G normal XY, B roughness, A ambient occlusion. */
+  nra?: Texture;
   /** World metres covered by one repeat of the texture. */
   scale: number;
 }
@@ -156,7 +158,7 @@ function tex(canvas: HTMLCanvasElement, srgb: boolean): CanvasTexture {
 const SCALE: Record<SurfaceKind, number> = { dirt: 5, grass: 7, rock: 6, wood: 2.4 };
 
 /** Procedural PBR set (albedo, normal, roughness, AO) for a surface kind. */
-export function proceduralTextureSet(kind: SurfaceKind, N = 256): TextureSet {
+export function proceduralTextureSet(kind: SurfaceKind, N = 256): TextureSet & { nra: Texture } {
   const g = gen(kind, N);
   const at = (x: number, y: number) => g.height[((y + N) % N) * N + ((x + N) % N)];
   const albedo = toCanvas(N, (d) => {
@@ -192,8 +194,19 @@ export function proceduralTextureSet(kind: SurfaceKind, N = 256): TextureSet {
       d[i * 4 + 3] = 255;
     }
   });
+  // Same data packed the way the file-based sets are: normal XY, roughness, AO.
+  const nd = normal.getContext('2d')!.getImageData(0, 0, N, N).data;
+  const rd = rough.getContext('2d')!.getImageData(0, 0, N, N).data;
+  const nra = toCanvas(N, (d) => {
+    for (let i = 0; i < N * N; i++) {
+      d[i * 4] = nd[i * 4];
+      d[i * 4 + 1] = nd[i * 4 + 1];
+      d[i * 4 + 2] = rd[i * 4 + 1];
+      d[i * 4 + 3] = rd[i * 4];
+    }
+  });
   const rt = tex(rough, false);
-  return { albedo: tex(albedo, true), normal: tex(normal, false), roughness: rt, ao: rt, scale: SCALE[kind] };
+  return { albedo: tex(albedo, true), normal: tex(normal, false), roughness: rt, ao: rt, nra: tex(nra, false), scale: SCALE[kind] };
 }
 
 /** Equirectangular procedural sky with a soft sun, used as background and environment. */

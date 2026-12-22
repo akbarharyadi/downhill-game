@@ -1,15 +1,13 @@
 /**
- * Shape of public/assets/manifest.json. Every entry is optional: a null or missing
- * entry (or a file that fails to load) uses the procedural fallback.
+ * Shape of public/assets/manifest.json (written by tools/assets/build.mjs). Every entry is
+ * optional: a null or missing entry (or a file that fails to load) uses the procedural fallback.
  * Paths are relative to public/assets/.
  */
 export interface TextureEntry {
+  /** Colour map (sRGB). .ktx2, .jpg, .png or .webp. */
   albedo?: string;
-  normal?: string;
-  /** Roughness map (G channel is read, glTF style ORM maps work). */
-  roughness?: string;
-  /** Ambient occlusion map (R channel). */
-  ao?: string;
+  /** Packed linear map: R,G = normal XY (OpenGL convention), B = roughness, A = ambient occlusion. */
+  nra?: string;
   /** World metres covered by one texture repeat. */
   scale?: number;
 }
@@ -19,26 +17,41 @@ export interface ModelEntry {
   url: string;
   /** Uniform scale applied after loading. */
   scale?: number;
+  /** Scale the model so that its longest horizontal side is this many metres. */
+  size?: number;
+  /** Scale the model so that it is this many metres high. */
+  height?: number;
+  /** Each mesh node of the file is a separate variant. */
+  split?: boolean;
+  /** The file has the nodes LOD0, LOD1 and LOD2 (high to low detail). */
+  lods?: boolean;
+  /** Rider only: a .glb with animation clips for the same skeleton. */
+  anims?: string;
 }
+
+/** Surface texture sets the game uses. */
+export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'bark'] as const;
+export type Surface = (typeof SURFACES)[number];
+
+/** Model groups the game scatters. */
+export const SCATTER_GROUPS = ['rock', 'stump', 'trunk', 'root', 'branch', 'fern'] as const;
+export type ScatterGroup = (typeof SCATTER_GROUPS)[number];
 
 export interface AssetManifest {
   version?: number;
-  /** Equirectangular .hdr sky, used as background and image-based lighting. */
+  /** Equirectangular .hdr sky, used as background and image-based lighting. The sun direction is found in it. */
   hdri?: string | null;
-  textures?: Partial<Record<'dirt' | 'grass' | 'rock' | 'wood', TextureEntry | null>>;
-  models?: {
-    /** Tree variants. Each is instanced along the course. */
-    tree?: ModelEntry[];
-    rock?: ModelEntry[];
-    /** Bike and rider in one model, facing -z, origin at ground contact. */
+  textures?: Partial<Record<Surface, TextureEntry | null>>;
+  models?: Partial<Record<ScatterGroup | 'tree', ModelEntry[]>> & {
+    /** A skinned humanoid (Quaternius/UE5-style bone names) that rides the procedural bike. */
     rider?: ModelEntry | null;
   };
-  /** Optional sound files: wind, tyres, land, crash, boost, beep, music. */
-  sounds?: Record<string, string | null>;
+  /** Sound files by name. A list gives alternative formats; the first one the browser can play is used. */
+  sounds?: Record<string, string | string[] | null>;
 }
 
 export const EMPTY_MANIFEST: AssetManifest = {
-  version: 1,
+  version: 2,
   hdri: null,
   textures: {},
   models: { tree: [], rock: [], rider: null },

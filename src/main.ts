@@ -1,6 +1,6 @@
 import './ui/style.css';
 import { AssetLibrary } from './assets/library';
-import { Renderer } from './render/renderer';
+import { Renderer, qualityPreset } from './render/renderer';
 import { UI } from './ui/ui';
 import { InputManager, isTouchDevice } from './input/input';
 import { GameAudio } from './audio/audio';
@@ -12,7 +12,7 @@ async function boot() {
   ui.setLoading('Starting renderer…');
   const app = document.getElementById('app')!;
   const touch = isTouchDevice();
-  const renderer = new Renderer(app, { pixelRatio: touch ? 1 : 1.75, shadows: !touch });
+  const renderer = new Renderer(app, qualityPreset(touch ? 'low' : 'medium'));
   try {
     await renderer.init();
   } catch (err) {

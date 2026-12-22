@@ -1,36 +1,92 @@
 import {
   ACESFilmicToneMapping,
+  AgXToneMapping,
   Color,
   DirectionalLight,
   FogExp2,
   HemisphereLight,
   PCFShadowMap,
   PerspectiveCamera,
+  RenderPipeline,
   Scene,
   Vector3,
   WebGPURenderer,
+  type Node,
 } from 'three/webgpu';
+import { float, int, mix, mrt, output, pass, screenUV, uniform, vec3, vec4, velocity } from 'three/tsl';
+import { ao } from 'three/addons/tsl/display/GTAONode.js';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { motionBlur } from 'three/addons/tsl/display/MotionBlur.js';
 import type { AssetLibrary } from '../assets/library';
+import type { WorldQuality } from './world';
+
+export type QualityLevel = 'low' | 'medium' | 'high';
 
 export interface Quality {
+  level: QualityLevel;
   pixelRatio: number;
   shadows: boolean;
+  shadowMapSize: number;
+  /** Half size in metres of the camera-following shadow box. */
+  shadowBox: number;
+  post: { ao: boolean; bloom: boolean; motionBlur: boolean; grade: boolean };
+  world: WorldQuality;
 }
 
-/** Owns the WebGPU (or WebGL2 fallback) renderer, scene, camera and lights. */
+/** The three menu presets. */
+export function qualityPreset(level: QualityLevel): Quality {
+  if (level === 'low')
+    return {
+      level,
+      pixelRatio: 1,
+      shadows: false,
+      shadowMapSize: 1024,
+      shadowBox: 35,
+      post: { ao: false, bloom: false, motionBlur: false, grade: false },
+      world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90 },
+    };
+  if (level === 'medium')
+    return {
+      level,
+      pixelRatio: 1.25,
+      shadows: true,
+      shadowMapSize: 2048,
+      shadowBox: 45,
+      post: { ao: false, bloom: true, motionBlur: false, grade: true },
+      world: { antiTile: true, grassDensity: 0.55, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140 },
+    };
+  return {
+    level,
+    pixelRatio: 1.75,
+    shadows: true,
+    shadowMapSize: 4096,
+    shadowBox: 60,
+    post: { ao: true, bloom: true, motionBlur: true, grade: true },
+    world: { antiTile: true, grassDensity: 1.1, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200 },
+  };
+}
+
+/** Owns the WebGPU (or WebGL2 fallback) renderer, scene, camera, lights and post-processing. */
 export class Renderer {
   readonly renderer: WebGPURenderer;
   readonly scene = new Scene();
   readonly camera = new PerspectiveCamera(68, 1, 0.1, 4000);
-  readonly sun = new DirectionalLight(0xfff1dc, 2.6);
+  readonly sun = new DirectionalLight(0xfff1dc, 3.2);
+  readonly hemi = new HemisphereLight(0xcfe3ff, 0x4a5a3a, 0.35);
   readonly sunDir = new Vector3(-0.45, 0.75, 0.35).normalize();
   backend = 'unknown';
+  private pipeline: RenderPipeline | null = null;
+  /** 0..1 motion blur strength, set from the rider's speed each frame. */
+  readonly blurAmount = uniform(0);
+  private snap = new Vector3();
 
   constructor(canvasParent: HTMLElement, public quality: Quality) {
     this.renderer = new WebGPURenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, quality.pixelRatio));
-    this.renderer.toneMapping = ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.95;
+    // AgX by default; ?tonemap=aces switches to ACES Filmic for comparison.
+    const aces = new URLSearchParams(location.search).get('tonemap') === 'aces';
+    this.renderer.toneMapping = aces ? ACESFilmicToneMapping : AgXToneMapping;
+    this.renderer.toneMappingExposure = aces ? 0.9 : 1.0;
     this.renderer.shadowMap.enabled = quality.shadows;
     this.renderer.shadowMap.type = PCFShadowMap;
     this.renderer.domElement.id = 'game-canvas';
@@ -39,20 +95,12 @@ export class Renderer {
     const fogColor = new Color(0x9fbcd8);
     this.scene.fog = new FogExp2(fogColor, 0.0016);
     this.scene.background = fogColor;
-
-    const hemi = new HemisphereLight(0xcfe3ff, 0x4a5a3a, 0.7);
-    this.scene.add(hemi);
+    this.scene.add(this.hemi);
     this.sun.castShadow = quality.shadows;
-    this.sun.shadow.mapSize.set(2048, 2048);
-    const sc = this.sun.shadow.camera;
-    sc.left = -40;
-    sc.right = 40;
-    sc.top = 40;
-    sc.bottom = -40;
-    sc.near = 1;
-    sc.far = 260;
-    this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.bias = -0.0004;
+    this.sun.shadow.normalBias = 0.04;
+    this.sun.shadow.radius = 3;
+    this.applyShadowBox();
     this.scene.add(this.sun, this.sun.target);
 
     window.addEventListener('resize', () => this.resize());
@@ -63,21 +111,59 @@ export class Renderer {
     await this.renderer.init();
     const backend = this.renderer.backend as unknown as { isWebGPUBackend?: boolean };
     this.backend = backend.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
+    this.buildPipeline();
   }
 
-  /** Sky background and image-based lighting from the asset library (HDRI or procedural). */
+  private applyShadowBox() {
+    const q = this.quality;
+    this.sun.shadow.mapSize.set(q.shadowMapSize, q.shadowMapSize);
+    const sc = this.sun.shadow.camera;
+    sc.left = -q.shadowBox;
+    sc.right = q.shadowBox;
+    sc.top = q.shadowBox;
+    sc.bottom = -q.shadowBox;
+    sc.near = 1;
+    sc.far = 400;
+    sc.updateProjectionMatrix();
+    // A new map size needs a new shadow map.
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+  }
+
+  /**
+   * Sky background and image-based lighting from the asset library. With an HDRI, the sun direction
+   * and colour come from the sun in the image, and the fog uses the sky colour at the horizon.
+   */
   setEnvironment(assets: AssetLibrary) {
-    const env = assets.environment(this.sunDir);
-    this.scene.background = env;
-    this.scene.environment = env;
-    this.scene.environmentIntensity = 0.55;
-    this.scene.backgroundIntensity = 1;
+    const sky = assets.skyInfo(this.sunDir);
+    this.scene.background = sky.texture;
+    this.scene.environment = sky.texture;
+    this.sunDir.copy(sky.sunDir);
+    this.sun.color.copy(sky.sunColor);
+    if (sky.real) {
+      this.scene.environmentIntensity = 0.9;
+      this.scene.backgroundIntensity = 1;
+      this.sun.intensity = 3.4;
+      this.hemi.intensity = 0.12;
+      const fog = sky.horizon.clone();
+      // Keep the fog colour in a sane range (the horizon can hold bright clouds).
+      const l = Math.max(fog.r, fog.g, fog.b);
+      if (l > 0.85) fog.multiplyScalar(0.85 / l);
+      (this.scene.fog as FogExp2).color.copy(fog);
+      (this.scene.fog as FogExp2).density = 0.0007;
+    } else {
+      this.scene.environmentIntensity = 0.55;
+      this.sun.intensity = 2.6;
+      this.hemi.intensity = 0.7;
+    }
   }
 
-  /** Keep the shadow camera centred on the focus point. */
+  /** Keep the shadow box centred on the focus point, snapped to shadow-map texels so edges do not shimmer. */
   followSun(focus: Vector3) {
-    this.sun.position.copy(focus).addScaledVector(this.sunDir, 120);
-    this.sun.target.position.copy(focus);
+    const texel = (this.quality.shadowBox * 2) / this.quality.shadowMapSize;
+    this.snap.set(Math.round(focus.x / texel) * texel, Math.round(focus.y / texel) * texel, Math.round(focus.z / texel) * texel);
+    this.sun.position.copy(this.snap).addScaledVector(this.sunDir, 200);
+    this.sun.target.position.copy(this.snap);
   }
 
   resize() {
@@ -93,10 +179,55 @@ export class Renderer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, q.pixelRatio));
     this.renderer.shadowMap.enabled = q.shadows;
     this.sun.castShadow = q.shadows;
+    this.applyShadowBox();
     this.resize();
+    if (this.backend !== 'unknown') this.buildPipeline();
+  }
+
+  /** Post-processing chain for the current quality: GTAO, motion blur, bloom and a colour grade. Tone mapping (AgX) runs last. */
+  private buildPipeline() {
+    this.pipeline?.dispose();
+    this.pipeline = null;
+    const p = this.quality.post;
+    if (!p.ao && !p.bloom && !p.motionBlur && !p.grade) return;
+    const pipeline = new RenderPipeline(this.renderer);
+    const scenePass = pass(this.scene, this.camera);
+    if (p.motionBlur) scenePass.setMRT(mrt({ output, velocity }));
+    const color = scenePass.getTextureNode('output');
+    let rgb = color.rgb;
+    if (p.motionBlur) {
+      // Motion blur samples a texture, so it runs on the scene pass output directly.
+      const vel = scenePass.getTextureNode('velocity').mul(this.blurAmount);
+      rgb = motionBlur(color, vel, int(12)).rgb;
+    }
+    if (p.ao) {
+      const aoPass = ao(scenePass.getTextureNode('depth'), null as unknown as Node, this.camera);
+      aoPass.resolutionScale = 0.5;
+      aoPass.radius.value = 1.4;
+      aoPass.distanceExponent.value = 1.5;
+      aoPass.samples.value = 12;
+      const aoValue = aoPass.getTextureNode().sample(screenUV).r;
+      rgb = rgb.mul(mix(float(1), aoValue, 0.85));
+    }
+    if (p.bloom) {
+      const b = bloom(vec4(rgb, 1), 0.12, 0.35, 0.85);
+      rgb = rgb.add(b.rgb);
+    }
+    if (p.grade) {
+      // Slightly warm highlights, cool shadows, a touch more contrast and a soft vignette.
+      const lum = rgb.dot(vec3(0.2126, 0.7152, 0.0722));
+      const warm = mix(vec3(0.96, 0.99, 1.04), vec3(1.04, 1.0, 0.95), lum.div(lum.add(0.6)));
+      rgb = rgb.mul(warm);
+      rgb = mix(vec3(lum, lum, lum), rgb, 1.18);
+      const vig = screenUV.distance(vec3(0.5, 0.5, 0).xy).remapClamp(0.45, 0.95, 1, 0.78);
+      rgb = rgb.mul(vig);
+    }
+    pipeline.outputNode = vec4(rgb, 1);
+    this.pipeline = pipeline;
   }
 
   render() {
-    this.renderer.render(this.scene, this.camera);
+    if (this.pipeline) this.pipeline.render();
+    else this.renderer.render(this.scene, this.camera);
   }
 }

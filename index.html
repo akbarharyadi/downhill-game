@@ -6,6 +6,7 @@
     <meta name="theme-color" content="#0f141b" />
     <meta name="description" content="Downhill: an arcade mountain-bike downhill racer in the browser." />
     <title>Downhill</title>
+    <link rel="icon" href="data:," />
   </head>
   <body>
     <div id="app">
@@ -41,9 +42,14 @@
             <summary>Settings and controls</summary>
             <label class="field"><span>Broker URL (PeerJS server)</span><input id="in-broker" autocomplete="off" /></label>
             <div class="row opts">
-              <label><input type="checkbox" id="in-hq" /> High quality (shadows)</label>
+              <label>Quality <select id="in-quality">
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select></label>
               <label><input type="checkbox" id="in-sound" /> Sound</label>
             </div>
+            <label class="field"><span>Music volume</span><input type="range" id="in-music" min="0" max="100" step="5" /></label>
             <div class="controls-help">
               <div><b>Steer</b> A/D or ←/→</div><div><b>Pedal / brake</b> W/S or ↑/↓</div>
               <div><b>Jump</b> hold Space to pre-load, release at the lip</div><div><b>Boost</b> Shift</div>
@@ -52,7 +58,7 @@
             </div>
           </details>
         </div>
-        <div class="credit">An original game. Procedural art and synth sound.</div>
+        <div class="credit">An original game. CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt (see assets/CREDITS.md).</div>
       </div>
 
       <!-- Multiplayer lobby -->

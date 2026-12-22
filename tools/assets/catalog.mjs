@@ -42,7 +42,7 @@ export const MODELS = [
 export const PINE = {
   id: 'scots_pine',
   src: 'manual/scots-pine/source/scots-pine-realistic-raw.glb',
-  height: 17,
+  height: 13,
   lods: [{ ratio: 1 }, { ratio: 0.3, error: 0.05 }, { ratio: 0.07, error: 0.2, sloppy: true }],
   textureSize: 1024,
 };

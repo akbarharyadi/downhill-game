@@ -3,6 +3,7 @@ import type { AssetLibrary } from '../assets/library';
 import type { RiderRig } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp } from '../util/math';
+import { CharacterRider } from './character';
 
 /** Team colours by slot (jersey, accent). */
 export const TEAM_COLORS: [number, number][] = [
@@ -19,6 +20,8 @@ export const TEAM_CSS = TEAM_COLORS.map(([c]) => `#${c.toString(16).padStart(6, 
 /** Renders one rider (local, AI or remote) from a pose. */
 export class RiderView {
   readonly rig: RiderRig;
+  /** Skinned rider from the asset files; null when the procedural rider is used. */
+  readonly character: CharacterRider | null = null;
   private wheelAngle = 0;
   private time = 0;
 
@@ -27,6 +30,23 @@ export class RiderView {
     this.rig = assets.rider(new Color(a), new Color(b));
     this.rig.root.rotation.order = 'YXZ';
     this.rig.pivot.rotation.order = 'YXZ';
+    const ch = assets.riderCharacter();
+    if (ch) {
+      // Keep the procedural bike; the character replaces the procedural body.
+      this.rig.body.removeFromParent();
+      this.character = new CharacterRider(ch, new Color(a), new Color(b), this.rig.pivot);
+      this.rig.pivot.add(this.character.holder);
+    }
+  }
+
+  /** Landing impact (0..1+) for the upper-body jolt. */
+  impact(amount: number) {
+    this.character?.impact(amount);
+  }
+
+  /** Fist pump after the finish line. */
+  setCelebrate(on: boolean) {
+    this.character?.setCelebrate(on);
   }
 
   get object(): Object3D {
@@ -81,6 +101,10 @@ export class RiderView {
       if (r.legs) r.legs.rotation.x = Math.sin(t * 9) * 0.6 * Math.max(0, 1 - t);
     }
     r.root.visible = !p.ghost || Math.floor(this.time * 12) % 2 === 0;
+    if (this.character) {
+      r.root.updateMatrixWorld(true);
+      this.character.update(p, dt);
+    }
   }
 
   setShadows(on: boolean) {
@@ -90,6 +114,7 @@ export class RiderView {
   }
 
   dispose() {
+    this.character?.dispose();
     this.rig.root.removeFromParent();
   }
 }

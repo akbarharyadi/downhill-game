@@ -1,0 +1,8 @@
+# Asset files are binary: never convert line endings.
+*.ktx2 binary
+*.glb binary
+*.hdr binary
+*.ogg binary
+*.mp3 binary
+*.png binary
+*.jpg binary
