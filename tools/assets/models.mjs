@@ -7,7 +7,7 @@ import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import { compactPrimitive, dedup, meshopt, prune, resample, simplifyPrimitive, weld, weldPrimitive, listTextureSlots } from '@gltf-transform/functions';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
-import { MODELS, RIDER, RIDER_ANIMS } from './catalog.mjs';
+import { MODELS, RIDER, RIDER_ANIMS, RIDER_MTB } from './catalog.mjs';
 import { OUT, ensureDir, kb, parseArgs, rawDir } from './config.mjs';
 import { encodeRgba } from './ktx.mjs';
 
@@ -32,7 +32,7 @@ function simplifyTo(doc, target, error = 0.05) {
 }
 
 /** Re-encode every texture as KTX2: colour ETC1S sRGB, normals UASTC, other data ETC1S linear. */
-async function texturesToKtx2(doc, maxSize) {
+async function texturesToKtx2(doc, maxSize, dataMode = 'etc1s-linear') {
   const textures = doc.getRoot().listTextures();
   for (const tex of textures) {
     const img = tex.getImage();
@@ -42,7 +42,7 @@ async function texturesToKtx2(doc, maxSize) {
     const size = Math.min(maxSize, meta.width ?? maxSize);
     const { data, info } = await sharp(img).resize(size, size, { fit: 'fill' }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const rgba = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    const mode = slots.some((s) => /normal/i.test(s)) ? 'uastc-linear' : slots.some((s) => /baseColor|emissive/i.test(s)) ? 'etc1s-srgb' : 'etc1s-linear';
+    const mode = slots.some((s) => /normal/i.test(s)) ? 'uastc-linear' : slots.some((s) => /baseColor|emissive/i.test(s)) ? 'etc1s-srgb' : dataMode;
     const ktx = await encodeRgba(rgba, info.width, info.height, mode);
     tex.setImage(ktx).setMimeType('image/ktx2');
     if (tex.getURI()) tex.setURI(tex.getURI().replace(/\.(png|jpe?g|webp)$/i, '.ktx2'));
@@ -144,14 +144,32 @@ async function buildAnims(raw, outDir) {
   console.log(`model ${RIDER_ANIMS.id.padEnd(24)} clips ${root.listAnimations().map((a) => a.getName()).join(', ')}  ${kb(size)}`);
 }
 
+/**
+ * The new rider (our own Blender model on CC0 MakeHuman and Quaternius assets): kept as built, with its LOD0/LOD1 meshes,
+ * the AttackDrape morph target, the Grip_Pose clip and the extras. Only the textures are re-encoded as KTX2
+ * (UASTC for normals and for the ORM maps, because the blue channel is the team-colour mask) and the meshes get meshopt.
+ */
+async function buildRiderMtb(args, outDir) {
+  const src = path.resolve(String(args['rider-mtb'] || path.join(rawDir(args), RIDER_MTB.src)));
+  if (!fs.existsSync(src)) return console.log(`model ${RIDER_MTB.id}: source not found (${src}), the game keeps the old rider`);
+  const doc = await io.read(src);
+  const root = doc.getRoot();
+  await texturesToKtx2(doc, 2048, 'uastc-linear');
+  const out = path.join(outDir, `${RIDER_MTB.id}.glb`);
+  const size = await finish(doc, out);
+  console.log(`model ${RIDER_MTB.id.padEnd(24)} ${sceneTris(doc)} tris, ${root.listSkins()[0]?.listJoints().length ?? 0} joints, clips ${root.listAnimations().map((a) => a.getName()).join(', ')}  ${kb(size)}`);
+}
+
 export async function buildModels(args = parseArgs()) {
-  const raw = rawDir(args);
+  const mtbOnly = args['rider-mtb'] && args.only === RIDER_MTB.id;
+  const raw = mtbOnly ? '' : rawDir(args);
   const outDir = ensureDir(path.join(OUT, 'models'));
   const only = args.only ? new Set(String(args.only).split(',')) : null;
   const want = (id) => !only || only.has(id);
   for (const m of MODELS) if (want(m.id)) await buildPolyHaven(raw, m, outDir);
   if (want(RIDER.id)) await buildRider(raw, outDir);
   if (want(RIDER_ANIMS.id)) await buildAnims(raw, outDir);
+  if (want(RIDER_MTB.id)) await buildRiderMtb(args, outDir);
 }
 
 if (process.argv[1]?.endsWith('models.mjs')) {

@@ -2,6 +2,13 @@
 body.mode-race .h2h-only { display: none !important; }
 body.mode-h2h .race-only { display: none !important; }
 
+/* Race HUD: the delta of the last split against the personal best or the leader */
+.hud-tl .delta { margin-top: 4px; font-size: 30px; font-weight: 900; font-variant-numeric: tabular-nums; line-height: 1; }
+.hud-tl .delta small { display: block; font-size: 10px; font-weight: 800; letter-spacing: 0.16em; color: var(--dim); }
+.hud-tl .delta.green { color: #3be58b; }
+.hud-tl .delta.red { color: #ff5a67; }
+.hud-tl .delta:empty { display: none; }
+
 /* Mode select */
 .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .modes label { display: block; cursor: pointer; }

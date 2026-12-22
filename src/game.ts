@@ -533,11 +533,21 @@ export class Game {
 
   // ================================================================== modes
 
+  /** The name in the menu field (it may not have fired its change event yet), saved as the player's name. */
+  private playerName(): string {
+    const v = this.ui.el.name.value.trim().slice(0, 16);
+    if (v && v !== this.settings.name) {
+      this.settings.name = v;
+      this.saveSettings();
+    }
+    return this.settings.name;
+  }
+
   private startSolo() {
     this.leaveNet();
     this.buildTrack(parseSeed(this.ui.el.seed.value || this.settings.seed));
     this.selfId = 'me';
-    const players: PlayerInfo[] = [{ id: 'me', name: this.settings.name, slot: 0 }];
+    const players: PlayerInfo[] = [{ id: 'me', name: this.playerName(), slot: 0 }];
     for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
     this.setupRace(players, true, undefined, this.settings.mode);
   }
@@ -547,7 +557,7 @@ export class Game {
     this.ui.el.host.disabled = true;
     try {
       const seedText = this.ui.el.seed.value || this.settings.seed;
-      const net = await NetSession.host(this.settings.name, this.broker, parseSeed(seedText));
+      const net = await NetSession.host(this.playerName(), this.broker, parseSeed(seedText));
       net.mode = this.settings.mode;
       this.attachNet(net);
       this.ui.el.lobbySeed.value = seedText;
@@ -567,7 +577,7 @@ export class Game {
     this.leaveNet();
     this.ui.el.join.disabled = true;
     try {
-      const net = await NetSession.join(code, this.settings.name, this.broker);
+      const net = await NetSession.join(code, this.playerName(), this.broker);
       this.attachNet(net);
       this.toLobby();
       this.buildTrack(net.seed);
@@ -1059,10 +1069,10 @@ export class Game {
           r.pose.pitch += this.track.detailPitch(sf.s, sf.d);
         }
       }
-      r.view.update(r.pose, dt);
+      r.view.update(r.pose, dt, this.r.camera.position);
     }
     this.afterContactFrame(now);
-    this.race?.frame(dt, this.phase === 'countdown' ? 0 : this.raceTime, this.riders, this.local, this.input.isHeld('splits') || now < this.splitsUntil);
+    this.race?.frame(dt, this.phase === 'countdown' ? 0 : this.raceTime, this.riders, this.local, this.input.isHeld('splits') || now < this.splitsUntil, this.r.camera);
 
     // Camera, sun, speed effects, audio.
     if (local) {

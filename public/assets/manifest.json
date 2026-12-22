@@ -109,7 +109,8 @@
     "rider": {
       "url": "models/rider_body.glb",
       "height": 1.78,
-      "anims": "models/rider_anims.glb"
+      "anims": "models/rider_anims.glb",
+      "mtb": "models/rider_mtb.glb"
     },
     "bike": {
       "url": "models/bike_enduro_dh.glb"

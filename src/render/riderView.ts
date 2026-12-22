@@ -1,4 +1,4 @@
-import { Color, Mesh, type Material, type Object3D, type Scene } from 'three/webgpu';
+import { Color, Mesh, type Material, type Object3D, type Scene, type Vector3 } from 'three/webgpu';
 import type { AssetLibrary } from '../assets/library';
 import type { RiderRig } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
@@ -46,6 +46,24 @@ export class RiderView {
     this.character?.impact(amount);
   }
 
+  /** The cloned ghost materials, and the ghost opacity (fades near the camera). */
+  private ghostMats: Material[] = [];
+  private hidden = false;
+  private faded = false;
+
+  /** Hide the rider (for example ghosts in the start hut). The pose still updates. */
+  setHidden(on: boolean) {
+    this.hidden = on;
+    this.rig.root.visible = !on && !this.faded;
+  }
+
+  /** Ghost opacity now; the rider is not drawn below 2 %. */
+  setGhostOpacity(o: number) {
+    if (!this.ghostMats.length) return;
+    for (const m of this.ghostMats) m.opacity = o;
+    this.faded = o < 0.02;
+  }
+
   /** Materials before setGhost(true), to put back. */
   private solid: Map<Mesh, Material | Material[]> | null = null;
 
@@ -66,6 +84,7 @@ export class RiderView {
           c.transparent = true;
           c.opacity = opacity;
           c.depthWrite = false;
+          this.ghostMats.push(c);
           // A pale blue glow, so a ghost reads as a ghost and not as a rider in the shade.
           const lit = c as Material & { emissive?: Color; emissiveIntensity?: number };
           if (lit.emissive) {
@@ -83,6 +102,8 @@ export class RiderView {
         m.material = mat;
       }
       this.solid = null;
+      this.ghostMats = [];
+      this.faded = false;
     }
   }
 
@@ -99,7 +120,8 @@ export class RiderView {
     scene.add(this.rig.root);
   }
 
-  update(p: RiderPose, dt: number) {
+  /** `viewer`: the camera position, for the level of detail of the rider model. */
+  update(p: RiderPose, dt: number, viewer?: Vector3) {
     const r = this.rig;
     this.time += dt;
     r.root.position.set(p.x, p.y, p.z);
@@ -159,10 +181,10 @@ export class RiderView {
       r.body.position.y -= 0.12 * f;
       if (r.legs) r.legs.rotation.z = -side * 0.5 * f;
     }
-    r.root.visible = !p.ghost || this.solid !== null || Math.floor(this.time * 12) % 2 === 0;
+    r.root.visible = !this.hidden && !this.faded && (!p.ghost || this.solid !== null || Math.floor(this.time * 12) % 2 === 0);
     if (this.character) {
       r.root.updateMatrixWorld(true);
-      this.character.update(p, dt);
+      this.character.update(p, dt, viewer);
     }
   }
 

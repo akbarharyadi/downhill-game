@@ -6,7 +6,7 @@
 // The raw folder defaults to ../assets-raw next to the repo, or the ASSETS_RAW environment variable.
 import fs from 'node:fs';
 import path from 'node:path';
-import { CCBY_BIKE, CCBY_FERN, CCBY_TREES, HDRI, MODELS, RIDER, RIDER_ANIMS, SOUNDS, TEXTURES } from './catalog.mjs';
+import { CCBY_BIKE, CCBY_FERN, CCBY_TREES, HDRI, MODELS, RIDER, RIDER_ANIMS, RIDER_MTB, SOUNDS, TEXTURES } from './catalog.mjs';
 import { OUT, kb, parseArgs } from './config.mjs';
 import { SCANS, scanScale } from './scan-bake.mjs';
 
@@ -49,6 +49,8 @@ export function writeManifest(args = parseArgs()) {
   if (exists(`models/${RIDER.id}.glb`)) {
     models.rider = { url: `models/${RIDER.id}.glb`, height: 1.78, ...(exists(`models/${RIDER_ANIMS.id}.glb`) ? { anims: `models/${RIDER_ANIMS.id}.glb` } : {}) };
   }
+  // The new rider (a second entry: the game uses it when the file loads and falls back to `rider` otherwise).
+  if (models.rider && exists(`models/${RIDER_MTB.id}.glb`)) models.rider.mtb = `models/${RIDER_MTB.id}.glb`;
   const sounds = {};
   for (const s of SOUNDS) {
     const alts = [`sounds/${s.id}.ogg`, `sounds/${s.id}.mp3`].filter(exists);

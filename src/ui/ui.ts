@@ -295,6 +295,17 @@ export class UI {
     b.style.filter = d.boosting ? 'brightness(1.5)' : '';
   }
 
+  /** Race HUD: the delta of the last split (empty text clears it). */
+  hudDelta(text: string, sub = '', kind: 'green' | 'red' | 'neutral' = 'neutral') {
+    const e = $('hud-delta');
+    e.className = `delta race-only ${kind}`;
+    e.textContent = '';
+    if (!text) return;
+    const s = document.createElement('small');
+    s.textContent = sub;
+    e.append(s, document.createTextNode(text));
+  }
+
   progress(dots: ProgressDot[], checkpoints: number[]) {
     if (!this.progressEl.querySelector('.cpm')) {
       for (const c of checkpoints) {
@@ -324,6 +335,7 @@ export class UI {
   }
 
   resetHud() {
+    this.hudDelta('');
     this.progressEl.innerHTML = '';
     this.dots.clear();
     for (const t of this.tags.values()) t.remove();

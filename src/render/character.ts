@@ -27,6 +27,7 @@ import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
 import { bindToModel, clothMaterial, dhHelmet, firstPersonMask, fpValue, neckBrace, prepareKit } from './riderKit';
+import { riderMaterials, type RiderMaterials } from './riderModel';
 
 /**
  * Body regions for the kit colours, from the bone that moves each vertex most.
@@ -255,7 +256,7 @@ export const HELMET_LAYER = 2;
 export class CharacterRider {
   readonly holder = new Group();
   private model: Object3D;
-  private mixer: AnimationMixer;
+  private mixer!: AnimationMixer;
   private bones = {} as Record<BoneName, Bone>;
   private actions = new Map<string, AnimationAction>();
   private ik = 1;
@@ -274,6 +275,14 @@ export class CharacterRider {
   /** Meshes made for this rider (helmet, shoes, pads) and the kit material: freed in dispose(). The skinned geometry is shared and stays. */
   private owned: Object3D[] = [];
   private kitMat: MeshStandardNodeMaterial | null = null;
+  /** The Blender rider model: its materials, the two LOD sets, the jersey morph and the finger pose. */
+  private mtb: {
+    mats: RiderMaterials;
+    lods: [Object3D[], Object3D[]];
+    far: boolean;
+    drape: SkinnedMesh[];
+    fingers: [Bone, Quaternion][];
+  } | null = null;
   private clothMats: Material[] = [];
   /** Ankle to ball of the foot in pivot space (a flat foot, toe slightly up), and where the ankle sits above the pedal top. */
   private footVec = new Vector3(0, -0.07, -0.14);
@@ -308,17 +317,30 @@ export class CharacterRider {
   ) {
     // Regions are computed once on the shared template geometry (in metres, from the bind pose).
     ch.template.updateMatrixWorld(true);
-    ch.template.traverse((o) => {
-      const sm = o as SkinnedMesh;
-      if (sm.isSkinnedMesh && !sm.name.startsWith('Kit')) addRegions(sm, bindToModel(sm));
-    });
-    // Loose jersey and pants as skinned meshes on the same skeleton (made once, cloned with the body).
-    prepareKit(ch.template);
+    if (!ch.model) {
+      ch.template.traverse((o) => {
+        const sm = o as SkinnedMesh;
+        if (sm.isSkinnedMesh && !sm.name.startsWith('Kit')) addRegions(sm, bindToModel(sm));
+      });
+      // Loose jersey and pants as skinned meshes on the same skeleton (made once, cloned with the body).
+      prepareKit(ch.template);
+    }
     this.model = cloneSkinned(ch.template);
     this.model.scale.setScalar(ch.scale);
     // The character faces +z; the bike faces -z.
     this.model.rotation.y = Math.PI;
     this.holder.add(this.model);
+    if (ch.model) this.setupModel(ch.model.grip, primary);
+    else this.setupProcedural(ch, primary, secondary);
+    for (const n of ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const) {
+      const b = this.bones[n];
+      if (b) this.rest.set(b, b.quaternion.clone());
+    }
+    this.startClips(ch);
+  }
+
+  /** The code-made rider (the old Quaternius body with a loose kit, helmet, brace and shoes). */
+  private setupProcedural(ch: RiderCharacter, primary: Color, secondary: Color) {
     const mat = kitMaterial(primary, secondary, this.hideHead);
     this.kitMat = mat;
     const jersey = clothMaterial('jersey', primary, secondary, this.hideHead);
@@ -365,10 +387,51 @@ export class CharacterRider {
       this.owned.push(nb);
     }
     this.addShoesAndPads(ch, primary, secondary);
-    for (const n of ['pelvis', 'spine_01', 'spine_02', 'spine_03', 'neck_01', 'Head'] as const) {
-      const b = this.bones[n];
-      if (b) this.rest.set(b, b.quaternion.clone());
+  }
+
+  /**
+   * The Blender rider model: helmet, goggles, brace, gloves, shoes, pads, jersey and shorts are in the file, so no kit is
+   * built. Per rider: the materials with the team colour, the LOD sets and the finger bones.
+   */
+  private setupModel(grip: Map<string, Quaternion>, primary: Color) {
+    const mats = riderMaterials(this.model, primary, this.hideHead);
+    const lods: [Object3D[], Object3D[]] = [[], []];
+    const drape: SkinnedMesh[] = [];
+    this.model.traverse((o) => {
+      const b = o as Bone;
+      if (b.isBone && (BONES as readonly string[]).includes(b.name)) this.bones[b.name as BoneName] = b;
+      const sm = o as SkinnedMesh;
+      if (!sm.isSkinnedMesh) return;
+      const src = sm.material as Material;
+      sm.material = mats.map.get(src) ?? src;
+      sm.castShadow = true;
+      sm.frustumCulled = false;
+      if (sm.morphTargetDictionary && sm.morphTargetDictionary.AttackDrape !== undefined) drape.push(sm);
+    });
+    // Each LOD node (a mesh, or a group of meshes for a mesh with two materials) belongs to one set.
+    const top = (o: Object3D) => {
+      let n = o;
+      while (n.parent && /^LOD[01]_/.test(n.parent.name)) n = n.parent;
+      return n;
+    };
+    const seen = new Set<Object3D>();
+    this.model.traverse((o) => {
+      const m = /^LOD([01])_/.exec(o.name);
+      if (!m) return;
+      const t = top(o);
+      if (seen.has(t)) return;
+      seen.add(t);
+      lods[Number(m[1])].push(t);
+    });
+    const fingers: [Bone, Quaternion][] = [];
+    for (const [name, q] of grip) {
+      const b = this.model.getObjectByName(name) as Bone | undefined;
+      if (b?.isBone) fingers.push([b, q]);
     }
+    this.mtb = { mats, lods, far: false, drape, fingers };
+  }
+
+  private startClips(ch: RiderCharacter) {
     this.mixer = new AnimationMixer(this.model);
     for (const clip of ch.clips) {
       const a = this.mixer.clipAction(clip);
@@ -540,8 +603,41 @@ export class CharacterRider {
     this.actions.get(name)?.setEffectiveWeight(w);
   }
 
-  update(p: RiderPose, dt: number) {
+  /** Distance to the camera (m) above which the far level of detail is drawn (it switches back 3 m closer). */
+  static readonly LOD_FAR = 25;
+
+  /** Show one LOD set of the rider model and hide the other (the nearest set when there is no camera). */
+  private updateLod(viewer: Vector3 | undefined) {
+    const M = this.mtb;
+    if (!M) return;
+    let far = M.far;
+    if (viewer) {
+      const d = this.pivot.getWorldPosition(_p).distanceTo(viewer);
+      far = d > CharacterRider.LOD_FAR - (M.far ? 3 : 0);
+    } else far = false;
+    if (far === M.far && M.lods[0][0]?.visible === !far) return;
+    M.far = far;
+    for (const o of M.lods[0]) o.visible = !far;
+    for (const o of M.lods[1]) o.visible = far;
+  }
+
+  /** Close the fingers on the grips: the Grip_Pose rotations replace the clip's finger rotations (after the mixer). */
+  private applyGrip() {
+    if (!this.mtb || this.ik < 0.5) return;
+    for (const [bone, q] of this.mtb.fingers) bone.quaternion.copy(q);
+  }
+
+  /** The jersey hem follows the lean of the back (0 upright, 1 attack position). */
+  private setDrape(w: number) {
+    for (const m of this.mtb?.drape ?? []) {
+      const i = m.morphTargetDictionary!.AttackDrape;
+      if (m.morphTargetInfluences) m.morphTargetInfluences[i] = w;
+    }
+  }
+
+  update(p: RiderPose, dt: number, viewer?: Vector3) {
     this.time += dt;
+    this.updateLod(viewer);
     const crashing = p.crash > 0;
     // ---- clip weights
     if (crashing && !this.crashWas) {
@@ -588,10 +684,13 @@ export class CharacterRider {
       this.bones.pelvis?.position.copy(this.savedPelvis);
     }
     this.mixer.update(dt);
+    // Fingers closed on the grips, before the IK moves the hands to them.
+    this.applyGrip();
     this.pivot.updateMatrixWorld(true);
     if (this.contacts && !this.contactInit) this.initContacts();
     if (this.ik < 0.01 || !this.bones.pelvis) {
       this.hasSaved = false;
+      this.setDrape(0);
       return;
     }
 
@@ -690,6 +789,7 @@ export class CharacterRider {
       }
       this.lean = L;
       pose(L + extra);
+      this.setDrape(clamp((L + extra) / 0.8, 0, 1) * w);
       // Head up: the face turns back toward the trail ahead (about 20 degrees below the horizon).
       const back = L + extra + 0.22 - 0.35;
       if (B.neck_01) rotateBoneWorld(B.neck_01, side, back * 0.45);
@@ -768,6 +868,7 @@ export class CharacterRider {
     this.mixer.stopAllAction();
     this.holder.removeFromParent();
     this.kitMat?.dispose();
+    this.mtb?.mats.dispose();
     for (const m of this.clothMats) m.dispose();
     for (const root of this.owned) {
       root.removeFromParent();

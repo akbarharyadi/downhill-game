@@ -1,5 +1,6 @@
 import {
   Box3,
+  Quaternion,
   BufferAttribute,
   MeshStandardNodeMaterial,
   Color,
@@ -26,6 +27,7 @@ import {
 import { clamp, cameraViewMatrix, dot, float, materialColor, mix, mrt, mx_noise_float, normalMap, normalViewGeometry, positionGeometry, positionLocal, smoothstep, sqrt, texture, uv, vec2, vec3, vec4 } from 'three/tsl';
 import type { GLTF, GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { addFirstPersonValues, gripPose, isRiderModel } from '../render/riderModel';
 import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
@@ -75,6 +77,8 @@ export interface RiderCharacter {
   clips: AnimationClip[];
   /** Scale that makes the character `height` metres tall. */
   scale: number;
+  /** Set for the Blender rider model: the finger pose of the grip (local rotations by bone name). */
+  model?: { grip: Map<string, Quaternion> };
 }
 
 /** Sky lighting found in the HDRI (or the procedural values). */
@@ -257,6 +261,7 @@ export class AssetLibrary {
     add(m.models?.bike?.url, 'gltf', 'Bike');
     add(m.models?.rider?.url, 'gltf', 'Rider');
     add(m.models?.rider?.anims, 'gltf', 'Rider animations');
+    add(m.models?.rider?.mtb, 'gltf', 'Rider model');
     for (const [name, v] of Object.entries(m.sounds ?? {})) add(this.pickSound(v), 'sound', `Sound ${name}`);
     return tasks;
   }
@@ -600,9 +605,17 @@ export class AssetLibrary {
 
   private buildCharacter(): RiderCharacter | null {
     const e = this.manifest.models?.rider;
+    const anims = e?.anims ? (this.files.get(e.anims) as GLTF | undefined) : undefined;
+    // The Blender rider model replaces the old body and the code-made kit when its file loaded and has what the game needs.
+    const mg = e?.mtb ? (this.files.get(e.mtb) as GLTF | undefined) : undefined;
+    if (e && mg && isRiderModel(mg.scene, mg.animations)) {
+      addFirstPersonValues(mg.scene);
+      const b = new Box3().setFromObject(mg.scene);
+      return { template: mg.scene, clips: anims?.animations ?? [], scale: (e.height ?? 1.78) / Math.max(b.max.y - b.min.y, 1e-3), model: { grip: gripPose(mg.animations) } };
+    }
+    if (e?.mtb) this.log.push(`${e.mtb}: not usable, the old rider is used`);
     const g = e ? (this.files.get(e.url) as GLTF | undefined) : undefined;
     if (!e || !g) return null;
-    const anims = e.anims ? (this.files.get(e.anims) as GLTF | undefined) : undefined;
     const box = new Box3().setFromObject(g.scene);
     const h = box.max.y - box.min.y;
     return { template: g.scene, clips: anims?.animations ?? [], scale: (e.height ?? 1.78) / Math.max(h, 1e-3) };

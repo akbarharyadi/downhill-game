@@ -1,4 +1,4 @@
-import type { Scene } from 'three/webgpu';
+import { Vector3, type PerspectiveCamera, type Scene } from 'three/webgpu';
 import type { Track } from '../track/track';
 import type { BikeSim, RiderPose, SimEvent } from '../physics/bike';
 import { emptyPose } from '../physics/bike';
@@ -61,6 +61,8 @@ export interface RaceDeps {
   sendSplit?: (id: string, i: number, time: number, pen: number) => void;
 }
 
+const _d = new Vector3();
+const _dir = new Vector3();
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /**
@@ -129,7 +131,7 @@ export class RaceRun {
 
   setGhostsVisible(on: boolean) {
     this.ghostsOn = on;
-    for (const g of this.ghostSlots) g.view.object.visible = on;
+    for (const g of this.ghostSlots) g.view.setHidden(!on || !this.started);
   }
 
   /** Register a rider at the start. */
@@ -168,6 +170,7 @@ export class RaceRun {
   /** The long beep: the clock starts. */
   start(local: RaceRider | null) {
     this.started = true;
+    this.setGhostsVisible(this.ghostsOn);
     this.d.ui.hudKeys('');
     if (local) this.d.ui.comment(this.comm.line('start', { name: local.name }));
   }
@@ -233,6 +236,9 @@ export class RaceRun {
       chips.push({ text: formatTime(time), sub: 'FIRST TIME', kind: 'neutral' });
       line = this.comm.line('first', { name: r.name, i: i + 1, t: formatTime(time) });
     }
+    // The HUD keeps the delta of the last split: against the personal best, else against the leader.
+    const c0 = chips[0];
+    this.d.ui.hudDelta(c0.kind === 'neutral' ? '' : c0.text, c0.sub, c0.kind === 'neutral' ? 'neutral' : c0.kind);
     this.d.ui.splitBubble(`SPLIT ${i + 1}  ${formatTime(time)}`, chips);
     this.d.ui.comment(line);
     this.d.audio.crowdCheer(0.8);
@@ -330,11 +336,20 @@ export class RaceRun {
   // ---------------------------------------------------------------- per frame
 
   /** Per rendered frame: ghosts, recordings, tips, crowd, HUD lines. */
-  frame(dt: number, raceTime: number, riders: RaceRider[], local: RaceRider | null, splitsHeld: boolean) {
-    // Ghost playback on the race clock.
+  frame(dt: number, raceTime: number, riders: RaceRider[], local: RaceRider | null, splitsHeld: boolean, camera?: PerspectiveCamera) {
+    // Ghost playback on the race clock. The ghosts wait out of sight until the clock starts: in the start hut they
+    // stand on the start line, right in front of the player.
+    const eye = camera?.position;
+    const dir = camera ? camera.getWorldDirection(_dir) : null;
     for (const g of this.ghostSlots) {
       g.player.sample(this.started ? raceTime : 0, g.pose);
-      if (this.ghostsOn) g.view.update(g.pose, dt);
+      if (this.ghostsOn) g.view.update(g.pose, dt, eye);
+      this.fade(g.view, g.pose, 0.38, eye, dir);
+    }
+    for (const r of riders) {
+      if (r.kind === 'local') continue;
+      r.view.setHidden(!this.started);
+      this.fade(r.view, r.pose, 0.3, eye, dir);
     }
     if (this.started) {
       for (const r of riders) {
@@ -349,6 +364,17 @@ export class RaceRun {
       this.tips(local.sim, dt);
       this.crowd(local.sim);
     }
+  }
+
+  /** A ghost that is within a few metres in front of the camera fades out, so it never blocks the view. */
+  private fade(view: RiderView, p: RiderPose, base: number, eye?: Vector3, dir?: Vector3 | null) {
+    if (!eye || !dir) return;
+    _d.set(p.x - eye.x, p.y + 0.9 - eye.y, p.z - eye.z);
+    const dist = _d.length();
+    const ahead = dist > 1e-3 ? _d.dot(dir) / dist : 1;
+    // Full opacity from 7 m, gone inside 2 m; only for riders in front of the camera.
+    const k = ahead > 0.1 ? Math.min(1, Math.max(0, (dist - 2) / 5)) : 1;
+    view.setGhostOpacity(base * k);
   }
 
   /** Crowd spots: cowbells, horns and chainsaws as the rider passes. */
