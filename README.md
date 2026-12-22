@@ -11,7 +11,7 @@ You race on a seeded mountain course, alone with AI riders or with friends over 
 
 The course is a narrow singletrack cut into a forested hillside, seen through a helmet camera like a real downhill video. `docs/screenshots/look-*.png` show the current look: the trail (`look-helmet-1.png`), roots and a rock garden (`look-helmet-2.png`), a berm (`look-helmet-berm.png`), a jump (`look-helmet-jump.png`), the chase camera (`look-chase.png`) and the rider in attack position (`look-rider-side.png`). `compare-look-before-after.png` compares the wide gravel road of the previous version with the singletrack.
 
-`docs/screenshots/compare-before-after.png` compares the first real assets with the version with the CC BY trees, bike, rider kit and helmet camera. `rider-v2/` has the new rider model (before and after sheets for the chase, helmet and chest cameras, a WebGL2 run, side and front views, and the colour grade before and after). `fix-*.png` in the same folder are the new screenshots (`fix-helmet-cam.png` and `fix-helmet-jump.png` show the helmet view).
+`docs/screenshots/compare-before-after.png` compares the first real assets with the version with the CC BY trees, bike, rider kit and helmet camera. `rider/` has close views of the rider model: the helmet view before and after the review fixes (forearms, team-colour gloves closed on the grips), the chest view, the side view in the attack position, and a ghost.
 
 - Engine: Vite, TypeScript and Three.js `WebGPURenderer` (from `three/webgpu`). The renderer uses WebGL2 when WebGPU is not available.
 - The output is a static site in `dist/`. There is no game server.
@@ -129,7 +129,7 @@ The same actions work on every input. "Hold" means that the action lasts while t
 - Pick **Race** in the menu and click **Start run**. The run starts in the start hut: five short beeps, then a long one. The clock starts on the long beep.
 - The course has 4 or 5 split points and one speed trap, placed from the track seed. At each split a bubble shows your time against your personal best and against the leader: green when you are ahead, red when you are behind. Hold Tab for all splits and the standings.
 - Your best run on each seed is saved in `localStorage` as a compact ghost (10 samples a second, about 45 KB). The next run shows it as a pale blue rider. The leader is the hot-seat holder: the best finisher on this seed (you, an AI rider, or a rider in a room). Press G to hide the ghosts.
-- The best finisher takes the hot seat until someone beats the time. The hot-seat board in the finish arena and the results screen show it.
+- The best finisher takes the hot seat until someone beats the time. The hot-seat board in the finish arena and the results screen show it. Only your own runs and the AI riders of a solo run are written to `localStorage`. A finish of another rider in a room (it can be forged) stays in memory for that room and is never saved. A damaged or forged record (bad base64, a time of 0 or under 20 s) is removed when it is read.
 - There is no boost. Pedalling helps only below about 40 km/h (out of the start hut and on flat parts).
 - Cornering and braking share one grip budget (about 0.9 g on dry ground, more in a berm that you turn into). Slightly over the limit the bike slides and loses speed. Far over it in a turn the front washes out and you crash. Brake in a straight line before the corner, not in it. Braking on rough ground (braking bumps, roots, rock gardens) costs more grip.
 - A hard front brake on a steep slope with your weight forward throws you over the bars. Hold Shift (weight back) on steep drops.
@@ -156,7 +156,7 @@ The same actions work on every input. "Hold" means that the action lasts while t
 
 In both modes the AI riders plan their speed from the grip budget, brake before corners, pump rollers and landings, and try each way to ride a jump (pop, roll, scrub, or brake a little) on a copy of their own simulation before they pick one. The same seed always gives the same track on every machine. Enter a word or a number in "Track seed", or click the dice button.
 
-`docs/screenshots/race/` shows the start hut, a split bubble, the personal-best ghost, a crash and the remount, the splits panel, the hot seat (results and finish board) and the controls screens.
+`docs/screenshots/race/` shows the start hut, a split bubble, the personal-best ghost, the splits panel and the hot seat board in the finish arena. `docs/screenshots/contact/takedown.jpg` shows a takedown in Head-to-head.
 
 ## Multiplayer
 
@@ -172,9 +172,9 @@ How it works:
 - If a player leaves, or sends nothing for 10 seconds, the race goes on for the others. If the host leaves, the clients finish the race with local results.
 - Contact: each client pushes only its own rider out of the others, as it sees them. The host does this for the AI riders.
 - Takedowns: the client that sees its rider hit another rider hard enough sends a `hit` message (its position, the closing speed and its race time). The host passes it on to the client of the victim, or handles it for an AI rider or the host's own rider.
-- The victim's client decides the crash. It ignores a hit when the attacker is not near where the victim sees it, when the victim was not near the hit point in the last 1.2 s, when the race time is more than 2.5 s off, or when the victim is already down or a ghost. It accepts one hit per attacker in 0.7 s, and the host passes on about 2 hit messages a second from each client (3 at once at most). The victim also judges the side, the angle and the speed again from its own view, so a claimed hit can become only a bump.
+- The victim's client decides the crash. It ignores a hit when the attacker is not near where the victim sees it, when the victim was not near the hit point in the last 1.2 s, when the race time is more than 2.5 s off, or when the victim is already down or a ghost. A remote rider whose snapshots jump (more than 45 m/s between two snapshots, plus 6 m) or report more than 50 m/s cannot touch or hit anyone for 4 s (`MotionWatch`). It accepts one hit per attacker in 0.7 s and one takedown of the same victim by the same attacker in 8 s, and the host passes on about 2 hit messages a second from each client (3 at once at most). The victim also judges the side, the angle and the speed again from its own view, so a claimed hit can become only a bump.
 - The victim's view also counts: if the victim sees a hard hit itself, it goes down without a message. The attacker gets the points when the victim's state shows the crash.
-- Race: all players leave the start hut together. The other riders (and the AI riders) are ghosts: no contact, and the host drops `hit` messages. Each client sends a `split` message when its rider crosses a split. The host checks it like a finish: the split comes in order, the host has seen the rider near the split, the time is not ahead of the host's clock, and penalties come in 5 s steps and never go down. A time that is too low is raised to what the host can believe. The host then passes the checked split time to everyone, so each player sees live split deltas against the other riders. The host keeps the room's hot seat (the best finisher across the room's races) and sends it to the players.
+- Race: all players leave the start hut together. The other riders (and the AI riders) are ghosts: no contact, and the host drops `hit` messages. Each client sends a `split` message when its rider crosses a split. The host checks it like a finish: the split comes in order, the host has seen the rider near the split, the time is not ahead of the host's clock, and penalties come in 5 s steps and never go down. A time that is too low is raised to what the host can believe. The limits depend on the mode (`PROGRESS_LIMITS` in `src/net/validate.ts`): in Race a rider cannot make more than 26 m/s of progress (the physics cap is 25 m/s; honest runs take 199 to 210 s on 2526 m) and a time may not be under 0.95 of the host's clock; Head-to-head keeps 40 m/s and 0.7. In Race the host also runs the fastest AI profile of the seed in a worker (`src/race/reference.ts`) and takes 0.75 of its time (0.6, scaled by the course share, for a split) as the lowest believable time. The host then passes the checked split time to everyone, so each player sees live split deltas against the other riders. The host keeps the room's hot seat (the best finisher across the room's races) and sends it to the players.
 - A finish message carries the race clock and the penalty seconds separately; the host checks the clock and adds the penalty.
 - Protocol version 3 (modes, splits, hot seat, penalties). Older clients get "Different game version".
 - The default broker is the public PeerJS server `https://0.peerjs.com/`. It only connects the peers; game data goes directly between the browsers.
@@ -231,13 +231,14 @@ The default view is the helmet camera (a camera on a full-face helmet, like a re
 
 ### Graphics quality
 
-Menu > Settings and controls > Quality has three levels.
+Menu > Settings and controls > Quality has four levels.
 
 | Level | Shadows | Post-processing | World | Air |
 | --- | --- | --- | --- | --- |
 | Low | Off | None (MSAA, ACES tone mapping) | No grass, one texture sample per terrain layer, shorter tree LOD distances, sparser forest, half the undergrowth | Tyre dust (64 puffs) |
 | Medium | 2048 px | MSAA, bloom, action-camera chain (see below) and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
-| High | 4096 px | TRAA, GTAO, motion blur at speed, god rays, bloom, action-camera chain and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
+| High | 4096 px | TRAA, GTAO, motion blur at speed, god rays (24 steps), bloom, action-camera chain and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
+| Ultra | 4096 px | As High, with the most expensive steps at full strength: pixel ratio 2, god rays with 48 steps in a 3/4 size buffer, GTAO with 16 samples at 3/4 size | Grass to 95 m, longer LOD and prop distances | 700 falling leaves, tyre dust (400) |
 
 The sun is at most 40 degrees high and slightly warm. The sun is strong and the sky light is low, so the tree shadows make crisp, dappled light on the trail and the shade under the canopy is dark. The sky is a little brighter than the forest exposure. A light haze fills the space between the trees. The distant mountains are a ring of ridged noise terrain (forest, meadow, rock and snow) with their own aerial perspective: they fade into the colour of the sky at the horizon. The output is dithered, so the sky gradient has no bands.
 
@@ -302,4 +303,3 @@ node tools/shots.mjs --out=shots/high --quality=high --size=1600x900   # add --w
 node tools/perf.mjs --quality=high --cam=helmet --seconds=20             # add --webgl for the WebGL2 backend
 ```
 
-`docs/screenshots/realism-2/` and `docs/screenshots/realism-3/` have the contact sheets before and after the two rounds of realism changes.

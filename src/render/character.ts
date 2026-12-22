@@ -243,7 +243,7 @@ const PEDAL = new Vector3(0.17, -0.44, 0.06);
 const SEAT = new Vector3(0, 0.1, 0.3);
 const ATTACK = new Vector3(0, 0.25, 0.36);
 /** Attack position: hip height over the bottom bracket and how far behind it (pivot space, metres). */
-const ATTACK_UP = 0.77;
+const ATTACK_UP = 0.86;
 const ATTACK_BACK = 0.27;
 /** Layer of the local rider's helmet: the helmet camera does not draw it. */
 export const HELMET_LAYER = 2;
@@ -403,7 +403,7 @@ export class CharacterRider {
       const sm = o as SkinnedMesh;
       if (!sm.isSkinnedMesh) return;
       const src = sm.material as Material;
-      sm.material = mats.map.get(src) ?? src;
+      sm.material = (/Gloves/.test(sm.name) ? mats.glove : null) ?? mats.map.get(src) ?? src;
       sm.castShadow = true;
       sm.frustumCulled = false;
       if (sm.morphTargetDictionary && sm.morphTargetDictionary.AttackDrape !== undefined) drape.push(sm);

@@ -1,5 +1,5 @@
 // Run: npx tsx src/net/validate.test.ts
-import { HIT_CHECK, MAX_HIT_REL, MOTION, MotionWatch, PROGRESS_LIMITS, RateLimiter, believedTime, creditedProgress, STATE_LEN, checkHit, checkSplit, parseClientMsg, parseHostMsg, sanitisePlayers, sanitiseResults, sanitiseState, type HitView, type SplitView } from './validate';
+import { HIT_CHECK, MAX_HIT_REL, MOTION, MotionWatch, PROGRESS_LIMITS, REF_FLOOR, RateLimiter, believedTime, creditedProgress, STATE_LEN, checkHit, checkSplit, parseClientMsg, parseHostMsg, sanitisePlayers, sanitiseResults, sanitiseState, type HitView, type SplitView } from './validate';
 import { MAX_SPLITS } from '../race/course';
 import { PROTOCOL_VERSION } from './protocol';
 
@@ -148,6 +148,12 @@ const forged = believedTime('race', 63.15, 0, 63.5, 2526);
 check('a forged 63 s Race finish is raised to the speed limit and the clock floor', forged >= 2526 / 26 && forged >= 63.5 * 0.95);
 check('a Race finish gets its penalty on top', believedTime('race', 205, 10, 206, 2526) === 215);
 check('Head-to-head: a 0.7 clock floor, a 40 m/s limit', believedTime('h2h', 30, 0, 100, 2526) === 70 && believedTime('h2h', 90, 0, 100, 2526) === 90);
+
+// A patient forger at the 26 m/s limit: the AI reference time (here 200 s) is a floor.
+const patient = checkSplit(1, 38, 0, sv({ wall: 38.5, lastTime: 30, refTime: 200, finishS: 2000, credS: 1005 }));
+check('a split at the 26 m/s limit is raised to 0.6 of the AI split share', patient.ok && patient.time >= REF_FLOOR.split * 200 * ((1000 - 14) / (2000 - 14)) - 1e-6);
+check('without a reference time the split keeps the clock floor', (() => { const r = checkSplit(1, 38, 0, sv({ wall: 38.5, lastTime: 30, credS: 1005 })); return r.ok && r.time < 40; })());
+check('a Race finish at the limit is raised to 0.75 of the AI time', believedTime('race', 101, 0, 101.5, 2526, REF_FLOOR.finish * 200) === 150);
 
 // Takedown limits: one takedown per attacker and victim in 8 s.
 const hv = (o: Partial<HitView> = {}): HitView => ({

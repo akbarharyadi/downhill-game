@@ -395,6 +395,12 @@ export function creditedProgress(mode: GameMode, wall: number): number {
  * Host: the finish time (with the penalty) that is believed for a reported `time`. A low time is not rejected, but it
  * is raised to the progress limit of the mode and to the floor from the host's clock.
  */
+/**
+ * The share of the AI reference time (the fastest AI run on the seed, see race/reference.ts) that is the least Race time
+ * the host believes: for a finish, and for a split (scaled by the share of the course, with more room).
+ */
+export const REF_FLOOR = { finish: 0.75, split: 0.6 };
+
 export function believedTime(mode: GameMode, time: number, pen: number, wall: number, distance: number, minTime = 0): number {
   const L = PROGRESS_LIMITS[mode];
   return Math.max(time, wall * L.wallFloor, distance / L.speed, minTime) + pen;
@@ -406,6 +412,9 @@ export interface SplitView {
   /** The game mode: it sets the speed limit and the clock floor. */
   mode: GameMode;
   startS: number;
+  /** Race: the finish line (track s) and the AI reference time (s) for the seed, when the host has it. */
+  finishS?: number;
+  refTime?: number | null;
   /** The most progress (track s) the host has seen and can believe from this rider. */
   credS: number;
   /** Seconds since the start on the host's clock. */
@@ -431,5 +440,7 @@ export function checkSplit(i: number, time: number, pen: number, v: SplitView): 
   if (!(time >= v.lastTime)) return { ok: false, reason: 'time went back' };
   if (!(pen >= v.lastPen) || pen % 5 !== 0) return { ok: false, reason: 'bad penalty' };
   if (!(v.credS >= v.splitS[i] - 15)) return { ok: false, reason: 'not seen there' };
-  return { ok: true, time: believedTime(v.mode, time, pen, v.wall, v.splitS[i] - v.startS) };
+  let minTime = 0;
+  if (v.mode === 'race' && v.refTime && v.finishS && v.finishS > v.startS) minTime = REF_FLOOR.split * v.refTime * Math.min(1, (v.splitS[i] - v.startS) / (v.finishS - v.startS));
+  return { ok: true, time: believedTime(v.mode, time, pen, v.wall, v.splitS[i] - v.startS, minTime) };
 }

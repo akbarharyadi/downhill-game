@@ -4,6 +4,7 @@ import {
   Color,
   DirectionalLight,
   FogExp2,
+  GPUTimer,
   HemisphereLight,
   NoToneMapping,
   PCFShadowMap,
@@ -50,7 +51,7 @@ import { HELMET_LAYER } from './character';
 import { AutoExposure } from './exposure';
 import { sunUniforms } from './materials';
 
-export type QualityLevel = 'low' | 'medium' | 'high';
+export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface Quality {
   level: QualityLevel;
@@ -68,6 +69,12 @@ export interface Quality {
     traa: boolean;
     /** Ray-marched light shafts from the sun's shadow map. */
     godrays: boolean;
+    /** Ray-march steps of the god rays, and the size of their buffer (share of the picture size). */
+    godraySteps: number;
+    godrayScale: number;
+    /** GTAO: buffer size (share of the picture size) and samples. */
+    aoScale: number;
+    aoSamples: number;
     /** Action-camera look: auto exposure, tone curve, rolling shutter, lens, grain and sharpening. */
     camera: boolean;
   };
@@ -75,7 +82,7 @@ export interface Quality {
   atmosphere: AtmosphereQuality;
 }
 
-/** The three menu presets. */
+/** The four menu presets. */
 export function qualityPreset(level: QualityLevel): Quality {
   if (level === 'low')
     return {
@@ -84,7 +91,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadows: false,
       shadowMapSize: 1024,
       shadowBox: 35,
-      post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, camera: false },
+      post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: false },
       world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5, canopy: 0.5, clutter: 0.3 },
       atmosphere: { shafts: 0, leaves: 0, dust: 64, haze: 0 },
     };
@@ -95,19 +102,33 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadows: true,
       shadowMapSize: 2048,
       shadowBox: 45,
-      post: { ao: false, bloom: true, motionBlur: false, grade: true, traa: false, godrays: false, camera: true },
+      post: { ao: false, bloom: true, motionBlur: false, grade: true, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
       world: { antiTile: true, grassDensity: 0.45, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8, canopy: 0.8, clutter: 0.7 },
       atmosphere: { shafts: 0.7, leaves: 260, dust: 192, haze: 0.7 },
     };
+  // High: the god rays march 24 steps in a half-size buffer (they were 48: the most expensive single step of the chain).
+  if (level === 'high')
+    return {
+      level,
+      pixelRatio: 1.75,
+      shadows: true,
+      shadowMapSize: 4096,
+      shadowBox: 60,
+      post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 24, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
+      world: { antiTile: true, grassDensity: 0.8, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1, canopy: 1, clutter: 1 },
+      atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1 },
+    };
+  // Ultra: High with the most expensive steps at full strength: 48 god-ray steps in a 3/4 size buffer, GTAO at 3/4 size
+  // with 16 samples, a pixel ratio of 2, and longer draw distances.
   return {
-    level,
-    pixelRatio: 1.75,
+    level: 'ultra',
+    pixelRatio: 2,
     shadows: true,
     shadowMapSize: 4096,
     shadowBox: 60,
-    post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, camera: true },
-    world: { antiTile: true, grassDensity: 0.8, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1, canopy: 1, clutter: 1 },
-    atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1 },
+    post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 48, godrayScale: 0.75, aoScale: 0.75, aoSamples: 16, camera: true },
+    world: { antiTile: true, grassDensity: 1, grassDistance: 95, treeLod: [80, 190, 380], treeShadowLods: 2, forestDensity: 1, propDistance: 240, undergrowth: 1, canopy: 1, clutter: 1 },
+    atmosphere: { shafts: 0.6, leaves: 700, dust: 400, haze: 1 },
   };
 }
 
@@ -307,19 +328,25 @@ export class Renderer {
     this.exposure?.dispose();
     this.exposure = null;
     const p = this.quality.post;
+    // Debug and timing: ?off=ao,motionblur,godrays,traa,bloom,exposure,grade,curve,ca,sharpen,grain,camera switches single
+    // post steps off (tools/perf.mjs --sweep measures each), ?gr=<n> sets the god-ray steps.
+    const params = new URLSearchParams(location.search);
+    const off = new Set((params.get('off') ?? '').split(',').filter(Boolean));
+    const grSteps = Number(params.get('gr')) || p.godraySteps;
     // ?traa=0 turns TRAA off (MSAA and alpha-tested foliage instead). It works on both backends.
-    const useTraa = p.traa && new URLSearchParams(location.search).get('traa') !== '0';
+    const useTraa = p.traa && params.get('traa') !== '0' && !off.has('traa');
     if (useTraa !== this.temporalAA) {
       this.temporalAA = useTraa;
       this.onTemporalAA?.(useTraa);
     }
     const agx = new URLSearchParams(location.search).get('tonemap') === 'agx';
-    const cam = p.camera && !agx;
+    const cam = p.camera && !agx && !off.has('camera');
     this.renderer.toneMapping = cam ? NoToneMapping : agx ? AgXToneMapping : ACESFilmicToneMapping;
     if (!p.ao && !p.bloom && !p.motionBlur && !p.grade && !cam) return;
     const pipeline = new RenderPipeline(this.renderer);
     const scenePass = pass(this.scene, this.camera, useTraa ? { samples: 0 } : {});
-    const needVel = p.motionBlur || useTraa;
+    const useMb = p.motionBlur && !off.has('motionblur');
+    const needVel = useMb || useTraa;
     if (needVel) {
       scenePass.setMRT(mrt({ output, velocity }));
       scenePass.getTexture('velocity').format = RGFormat;
@@ -333,7 +360,7 @@ export class Renderer {
       colorTex = (t as unknown as { getTextureNode(): Node<'vec4'> }).getTextureNode();
       rgb = colorTex.rgb;
     }
-    if (p.motionBlur) {
+    if (useMb) {
       // No blur on the sky (depth at the far plane): its velocity is not meaningful. The blur length is limited
       // (2 % of the screen): fast parts such as the wheel spokes would otherwise show as separate copies.
       const notSky = float(1).sub(step(0.99995, depth.r));
@@ -341,29 +368,29 @@ export class Renderer {
       const vel = v0.mul(float(0.02).div(v0.length().max(0.02)));
       rgb = (motionBlur(colorTex, vel, int(16)) as unknown as Node<'vec4'>).rgb;
     }
-    if (p.ao) {
+    if (p.ao && !off.has('ao')) {
       const aoPass = ao(depth, null as unknown as Node, this.camera);
-      aoPass.resolutionScale = 0.5;
+      aoPass.resolutionScale = p.aoScale;
       aoPass.radius.value = 1.4;
       aoPass.distanceExponent.value = 1.5;
-      aoPass.samples.value = 12;
+      aoPass.samples.value = p.aoSamples;
       const aoValue = aoPass.getTextureNode().sample(screenUV).r;
       rgb = rgb.mul(mix(float(1), aoValue, 0.85));
     }
-    if (p.godrays && this.quality.shadows) {
+    if (p.godrays && this.quality.shadows && !off.has('godrays')) {
       // Light shafts: in-scattered sun light where the air between the camera and a surface is lit (sun shadow map).
       const g = godrays(depth, this.camera, this.sun);
-      g.raymarchSteps.value = 48;
+      g.raymarchSteps.value = grSteps;
       g.density.value = 0.5;
       g.maxDensity.value = 0.45;
       g.distanceAttenuation.value = 2;
-      g.resolutionScale = 0.5;
+      g.resolutionScale = p.godrayScale;
       const shaft = g.getTextureNode().sample(screenUV).r;
       const sc = this.sun.color;
       rgb = rgb.add(vec3(sc.r, sc.g, sc.b).mul(shaft).mul(this.sun.intensity * 0.01));
     }
     let bloomRgb: Node<'vec3'> | null = null;
-    if (p.bloom) {
+    if (p.bloom && !off.has('bloom')) {
       const b = bloom(vec4(rgb, 1), 0.12, 0.35, 0.85);
       bloomRgb = b.rgb;
       rgb = rgb.add(b.rgb);
@@ -375,12 +402,12 @@ export class Renderer {
       const spots = smoothstep(0.62, 0.8, d2).mul(0.7).add(smoothstep(0.45, 0.75, d1).mul(0.5));
       rgb = rgb.add(bloomRgb.mul(spots).mul(this.backlight).mul(1.2));
     }
-    if (cam) {
+    if (cam && !off.has('exposure')) {
       const ae = new AutoExposure(scenePass.getTexture('output'), { key: 0.15, strength: 0.8, min: 0.25, max: 5 });
       this.exposure = ae;
       rgb = rgb.mul(ae.value);
     }
-    if (p.grade) {
+    if (p.grade && !off.has('grade')) {
       // Film-like grade in linear light: more contrast around mid grey (applied to the luminance, so hues stay),
       // a vivid action-camera colour profile (saturation 1.06 plus a vibrance boost on dull colours, so the already
       // saturated orange kit does not clip), golden sunlight and neutral-cool shade.
@@ -395,7 +422,7 @@ export class Renderer {
       const sat = float(1.06).add(float(0.14).mul(float(1).sub(chroma)));
       rgb = mix(vec3(lum2, lum2, lum2), rgb, sat).max(0);
     }
-    if (cam) {
+    if (cam && !off.has('curve')) {
       // Action-camera tone curve (a fitted filmic curve, per channel): a firm toe and a short shoulder, so the
       // sky and sun patches clip to white early, as on a small sensor.
       const c = rgb.max(0).mul(1.35);
@@ -428,16 +455,22 @@ export class Renderer {
     const bent = c.mul(float(1).add(r2.mul(k))).mul(float(1).sub(k.mul(0.46)));
     let out: Node<'vec4'>;
     if (cam) {
-      const ca = r2.mul(0.006).mul(float(0.4).add(this.lens.mul(0.6)));
-      const R = tex.sample(bent.mul(float(1).add(ca)).add(0.5)).r;
-      const G = tex.sample(bent.add(0.5)).g;
-      const B = tex.sample(bent.mul(float(1).sub(ca)).add(0.5)).b;
-      out = vec4(R, G, B, 1);
+      if (off.has('ca')) out = tex.sample(bent.add(0.5));
+      else {
+        // Chromatic aberration: three reads of the picture.
+        const ca = r2.mul(0.006).mul(float(0.4).add(this.lens.mul(0.6)));
+        const R = tex.sample(bent.mul(float(1).add(ca)).add(0.5)).r;
+        const G = tex.sample(bent.add(0.5)).g;
+        const B = tex.sample(bent.mul(float(1).sub(ca)).add(0.5)).b;
+        out = vec4(R, G, B, 1);
+      }
       // Sharpening of the camera's processing, then a fine grain (zero mean: film() only adds light).
-      const sharp = sharpen(out, 0.55) as unknown as Node<'vec4'>;
-      const grainAmt = 0.07;
-      const g = film(sharp, float(grainAmt)) as unknown as Node<'vec4'>;
-      out = vec4(clamp(g.rgb.div(1 + grainAmt * 0.6), 0, 1), 1);
+      if (!off.has('sharpen')) out = sharpen(out, 0.55) as unknown as Node<'vec4'>;
+      if (!off.has('grain')) {
+        const grainAmt = 0.07;
+        const g = film(out, float(grainAmt)) as unknown as Node<'vec4'>;
+        out = vec4(clamp(g.rgb.div(1 + grainAmt * 0.6), 0, 1), 1);
+      }
     } else out = tex.sample(bent.add(0.5));
     pipeline.outputNode = out;
     this.pipeline = pipeline;
@@ -478,11 +511,32 @@ export class Renderer {
     return dt;
   }
 
+  /** Timing (ms, smoothed): CPU time of the render call, and the GPU time of the frame when `?gputime=1` (WebGPU timestamps). */
+  readonly timing = { cpuMs: 0, gpuMs: 0, gpuFrames: 0 };
+  private gpuTimer: GPUTimer | null = null;
+  private gpuOn = new URLSearchParams(location.search).get('gputime') === '1';
+
   render() {
     const dt = this.measureCamera();
+    const t0 = performance.now();
+    let timer: GPUTimer | null = null;
+    if (this.gpuOn && this.backend === 'WebGPU') {
+      timer ??= this.gpuTimer ??= new GPUTimer(this.renderer);
+      timer.begin();
+    }
     if (this.pipeline) {
       this.exposure?.update(this.renderer, dt);
       this.pipeline.render();
     } else this.renderer.render(this.scene, this.camera);
+    const T = this.timing;
+    T.cpuMs += (performance.now() - t0 - T.cpuMs) * 0.05;
+    if (timer) {
+      const r = timer.end() as unknown as Promise<{ delta: number } | null> | { delta: number } | null;
+      Promise.resolve(r).then((v) => {
+        if (v && v.delta > 0) {
+          T.gpuMs += (v.delta - T.gpuMs) * (T.gpuFrames++ < 20 ? 0.5 : 0.03);
+        }
+      });
+    }
   }
 }

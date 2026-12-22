@@ -17,7 +17,7 @@ import { emptyInput, type RiderInput } from './input/types';
 import { ContactSystem, CONTACT, bodyOf, bounce, coreNormal, emptyBody, judge, type ContactEvent, type ContactRider } from './physics/contact';
 import { startSlot } from './physics/grid';
 import type { Neighbour } from './ai/ai';
-import { MotionWatch, believedTime, checkHit, checkSplit, creditedProgress, type TrailPoint } from './net/validate';
+import { MotionWatch, REF_FLOOR, believedTime, checkHit, checkSplit, creditedProgress, type TrailPoint } from './net/validate';
 import type { HitData, HotSeatInfo } from './net/protocol';
 import type { GameMode } from './physics/tuning';
 import { RaceRun } from './race/run';
@@ -816,6 +816,7 @@ export class Game {
         solo: !net,
         sendSplit: net ? (id, i, time, pen) => !this.hostLost && net.sendSplit(id, i, time, pen) : undefined,
       });
+      if (net?.isHost) this.startReference(tr.seed);
       for (const r of this.riders) {
         this.race.addRider(r);
         // Other riders are ghosts in Race: see-through, no contact.
@@ -878,7 +879,7 @@ export class Game {
     if (pen % 5 !== 0 || (seen && pen < seen.pen)) return null;
     // A low time is not rejected (a hidden tab or a slow device runs the rider's clock slow),
     // but it is raised to what the host can believe, so it cannot beat honest riders by much.
-    return believedTime(this.mode, time, pen, wall, tr.finishS - tr.startS);
+    return believedTime(this.mode, time, pen, wall, tr.finishS - tr.startS, this.mode === 'race' && this.refTime ? REF_FLOOR.finish * this.refTime : 0);
   }
 
   /** Host: is this split message from a remote rider believable? Returns the split time (penalty in it), or null. */
@@ -890,6 +891,8 @@ export class Game {
     const v = checkSplit(i, time, pen, {
       splitS: this.race.course.splits,
       mode: this.mode,
+      finishS: this.track.finishS,
+      refTime: this.refTime,
       startS: this.track.startS,
       credS: e.credS,
       wall: (performance.now() - this.countdownEnd) / 1000,
@@ -909,6 +912,32 @@ export class Game {
     return v.time;
   }
   private splitStats = { accepted: 0, ignored: 0, lastIgnored: '' };
+
+  /** Host, Race: the fastest AI time on this seed (s), from a worker. It sets a floor for the times of remote riders. */
+  private refTime: number | null = null;
+  private refWorker: Worker | null = null;
+
+  private startReference(seed: number) {
+    this.refWorker?.terminate();
+    this.refWorker = null;
+    this.refTime = null;
+    try {
+      const w = new Worker(new URL('./race/reference.worker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (e: MessageEvent<{ seed: number; time: number | null }>) => {
+        if (e.data.seed === seed && typeof e.data.time === 'number' && e.data.time > 20) this.refTime = e.data.time;
+        w.terminate();
+        if (this.refWorker === w) this.refWorker = null;
+      };
+      w.onerror = () => {
+        w.terminate();
+        if (this.refWorker === w) this.refWorker = null;
+      };
+      w.postMessage({ seed });
+      this.refWorker = w;
+    } catch {
+      /* no worker: the progress limit and the clock floor stay */
+    }
+  }
 
   private removeRider(id: string) {
     const i = this.riders.findIndex((r) => r.id === id);
@@ -1819,7 +1848,7 @@ export class Game {
         camera: { mode: this.firstPerson ? this.mount : 'chase', pos: this.r.camera.position.toArray().map((v) => Math.round(v * 100) / 100), fov: Math.round(this.r.camera.fov) },
         pose: this.local ? [this.local.pose.x, this.local.pose.y, this.local.pose.z].map((v) => Math.round(v * 100) / 100) : null,
         world: this.world?.stats,
-        render: { drawCalls: this.r.renderer.info.render.drawCalls, triangles: this.r.renderer.info.render.triangles, quality: this.r.quality.level },
+        render: { drawCalls: this.r.renderer.info.render.drawCalls, triangles: this.r.renderer.info.render.triangles, quality: this.r.quality.level, cpuMs: Math.round(this.r.timing.cpuMs * 100) / 100, gpuMs: Math.round(this.r.timing.gpuMs * 100) / 100 },
         local: this.local
           ? { id: this.local.id, s: this.local.pose.s, speed: this.local.pose.speed, finishTime: this.local.finishTime, crashed: this.local.sim?.crashed }
           : null,

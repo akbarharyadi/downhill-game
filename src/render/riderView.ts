@@ -1,4 +1,5 @@
-import { Color, Mesh, type Material, type Object3D, type Scene, type Vector3 } from 'three/webgpu';
+import { Color, FrontSide, Mesh, MeshBasicNodeMaterial, type Material, type Object3D, type Scene, type Vector3 } from 'three/webgpu';
+import { dot, float, materialOpacity, normalView, positionView, vec3 } from 'three/tsl';
 import type { AssetLibrary } from '../assets/library';
 import type { RiderRig } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
@@ -60,7 +61,7 @@ export class RiderView {
   /** Ghost opacity now; the rider is not drawn below 2 %. */
   setGhostOpacity(o: number) {
     if (!this.ghostMats.length) return;
-    for (const m of this.ghostMats) m.opacity = o;
+    for (const m of this.ghostMats) m.opacity = o * 0.75;
     this.faded = o < 0.02;
   }
 
@@ -68,39 +69,47 @@ export class RiderView {
   private solid: Map<Mesh, Material | Material[]> | null = null;
 
   /**
-   * Race ghosts (a personal best, the leader, other riders): translucent, no shadows. The materials are cloned,
-   * so other riders that share them stay solid.
+   * One ghost material for all meshes of a ghost: unlit, a pale tint that is strongest at the silhouette (Fresnel),
+   * translucent, no depth write. It does not use the lit rider materials, so there is no sparkle from the hashed or
+   * dithered alpha and TRAA, and nothing bright enough for bloom. Ghosts are not in the depth buffer, so the god rays
+   * and the ambient occlusion do not see them.
+   */
+  private ghostMaterial(): MeshBasicNodeMaterial {
+    const m = new MeshBasicNodeMaterial();
+    m.transparent = true;
+    m.depthWrite = false;
+    m.side = FrontSide;
+    m.fog = false;
+    m.toneMapped = false;
+    // Dim tint (linear): luminance stays well under the bloom threshold.
+    m.colorNode = vec3(0.16, 0.3, 0.55);
+    const facing = dot(normalView, positionView.negate().normalize()).abs();
+    const rim = float(1).sub(facing).pow(1.6);
+    m.opacityNode = rim.mul(0.7).add(0.3).mul(materialOpacity);
+    return m;
+  }
+
+  /**
+   * Race ghosts (a personal best, the leader, other riders): a smooth translucent tint (see ghostMaterial), no
+   * shadows. The rider's own materials are kept and put back.
    */
   setGhost(on: boolean, opacity = 0.32) {
     if (on === !!this.solid) return;
     if (on) {
+      const gm = this.ghostMaterial();
+      gm.opacity = opacity * 0.75;
+      this.ghostMats = [gm];
       this.solid = new Map();
       this.rig.root.traverse((o) => {
         const m = o as Mesh;
         if (!m.isMesh) return;
         this.solid!.set(m, m.material);
-        const ghost = (mat: Material) => {
-          const c = mat.clone();
-          c.transparent = true;
-          c.opacity = opacity;
-          c.depthWrite = false;
-          this.ghostMats.push(c);
-          // A pale blue glow, so a ghost reads as a ghost and not as a rider in the shade.
-          const lit = c as Material & { emissive?: Color; emissiveIntensity?: number };
-          if (lit.emissive) {
-            lit.emissive.setHex(0x7fa6ff);
-            lit.emissiveIntensity = 0.55;
-          }
-          return c;
-        };
-        m.material = Array.isArray(m.material) ? m.material.map(ghost) : ghost(m.material);
+        m.material = this.ghostMats[0];
         m.castShadow = false;
       });
     } else {
-      for (const [m, mat] of this.solid!) {
-        for (const c of Array.isArray(m.material) ? m.material : [m.material]) c.dispose();
-        m.material = mat;
-      }
+      for (const [m, mat] of this.solid!) m.material = mat;
+      this.ghostMats[0]?.dispose();
       this.solid = null;
       this.ghostMats = [];
       this.faded = false;

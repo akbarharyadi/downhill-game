@@ -1,6 +1,7 @@
 import {
   BufferAttribute,
   Color,
+  Matrix4,
   MeshPhysicalNodeMaterial,
   Quaternion,
   type AnimationClip,
@@ -10,8 +11,9 @@ import {
   type MeshStandardMaterial,
   type Object3D,
   type SkinnedMesh,
+  Vector3,
 } from 'three/webgpu';
-import { mix, texture, uniform } from 'three/tsl';
+import { attribute, dot, float, fract, mix, screenCoordinate, smoothstep, texture, uniform, vec2 } from 'three/tsl';
 import { firstPersonMask, fpValue } from './riderKit';
 
 /**
@@ -63,6 +65,20 @@ export function addFirstPersonValues(template: Object3D) {
     const out = new Float32Array(g.getAttribute('position').count);
     const shorts = /Shorts/.test(sm.name);
     const jersey = /Jersey/.test(sm.name);
+    // `fpFade`: for the forearm sleeve of the jersey, the place along the forearm (0 at the elbow, 1 at the wrist, from
+    // the bind pose); 1 elsewhere. The first-person cameras draw the sleeve from mid-forearm on with a soft, dithered
+    // edge (a cut per vertex would be ragged).
+    const fade = new Float32Array(out.length).fill(1);
+    const bones = sm.skeleton.bones;
+    const inv = sm.skeleton.boneInverses;
+    const pos = g.getAttribute('position');
+    const bindPos = (bi: number) => new Vector3().setFromMatrixPosition(new Matrix4().copy(inv[bi]).invert());
+    const handOf = new Map<number, number>();
+    bones.forEach((b, k) => {
+      const m = /^lowerarm_(l|r)$/i.exec(b.name);
+      if (m) handOf.set(k, bones.findIndex((x) => x.name.toLowerCase() === `hand_${m[1].toLowerCase()}`));
+    });
+    const _v = new Vector3();
     for (let i = 0; i < out.length; i++) {
       let best = 0;
       let bi = 0;
@@ -77,8 +93,21 @@ export function addFirstPersonValues(template: Object3D) {
       out[i] = shorts && /^thigh/i.test(name) ? 1 : fpValue(name);
       // Both cameras sit close to the arms and the wide lens makes the sleeves huge, with a ragged cut: the sleeve is
       // not drawn at all (a partial cut looks ragged from inside); the gloves stay. Shadows keep them.
-      if (jersey && /^(upperarm|lowerarm)/i.test(name)) out[i] = 1;
+      if (jersey) {
+        // The jersey is cut by `fpFade` alone (the fpHide rule passes everywhere): -1 (never drawn) on the torso and
+        // the upper arm, the place along the forearm on the forearm, 1 on the hand. A triangle between them is cut
+        // where the interpolated value crosses the threshold, so the edge is a clean line.
+        out[i] = 0;
+        const hand = handOf.get(bi) ?? -1;
+        if (hand >= 0) {
+          const A = bindPos(bi);
+          const H = bindPos(hand).sub(A);
+          _v.fromBufferAttribute(pos, i).applyMatrix4(sm.bindMatrix).sub(A);
+          fade[i] = Math.max(-1, Math.min(1, _v.dot(H) / Math.max(1e-6, H.lengthSq())));
+        } else fade[i] = /^hand|^(thumb|index|middle|ring|pinky)/i.test(name) ? 1 : -1;
+      }
     }
+    g.setAttribute('fpFade', new BufferAttribute(fade, 1));
     g.setAttribute('fpHide', new BufferAttribute(out, 1));
   });
 }
@@ -92,6 +121,8 @@ const MASK_GREY = 0.62;
 export interface RiderMaterials {
   /** The source material in the file to the material of this rider. */
   map: Map<Material, Material>;
+  /** The gloves: all of the glove is in the team colour (the file has grey gloves). */
+  glove: Material | null;
   dispose(): void;
 }
 
@@ -102,22 +133,39 @@ export interface RiderMaterials {
 export function riderMaterials(template: Object3D, team: Color, hide: FloatUniform): RiderMaterials {
   const teamU = uniform(team.clone());
   const map = new Map<Material, Material>();
+  let glove: Material | null = null;
   template.traverse((o) => {
     const m = o as SkinnedMesh;
     if (!m.isSkinnedMesh) return;
     for (const src of Array.isArray(m.material) ? m.material : [m.material]) {
-      if (!map.has(src)) map.set(src, nodeMaterial(src as MeshPhysicalMaterial, teamU, hide));
+      if (!map.has(src)) map.set(src, nodeMaterial(src as MeshPhysicalMaterial, teamU, hide, false));
+      if (!glove && /Gloves/.test(m.name)) glove = nodeMaterial(src as MeshPhysicalMaterial, teamU, hide, true);
     }
   });
   return {
     map,
+    glove,
     dispose() {
       for (const m of map.values()) m.dispose();
+      glove?.dispose();
     },
   };
 }
 
-function nodeMaterial(src: MeshPhysicalMaterial, team: ColorUniform, hide: FloatUniform): MeshPhysicalNodeMaterial {
+/**
+ * First-person mask of the rider model: the `fpHide` rule of firstPersonMask, and the sleeve from mid-forearm on (the
+ * attribute `fpFade`, see addFirstPersonValues) with a soft edge from screen-space dither noise (TRAA smooths it).
+ */
+function modelMask(hide: FloatUniform) {
+  const fade = attribute('fpFade', 'float');
+  const noise = fract(fract(dot(screenCoordinate.xy, vec2(0.06711056, 0.00583715))).mul(52.9829189));
+  // Helmet camera (hide 1): from mid-forearm on. Chest camera (hide 2): most of the forearm (it sees the elbows).
+  const cut = hide.greaterThan(1.5).select(float(0.3), float(0.45));
+  const sleeve = smoothstep(cut, cut.add(0.1), fade).greaterThan(noise);
+  return firstPersonMask(hide).and(hide.lessThan(0.5).or(sleeve));
+}
+
+function nodeMaterial(src: MeshPhysicalMaterial, team: ColorUniform, hide: FloatUniform, glove: boolean): MeshPhysicalNodeMaterial {
   const m = new MeshPhysicalNodeMaterial();
   m.name = src.name;
   m.side = src.side;
@@ -141,12 +189,17 @@ function nodeMaterial(src: MeshPhysicalMaterial, team: ColorUniform, hide: Float
   // ORM: R occlusion, G roughness, B the team-colour mask (metalnessFactor is 0, so B never acts as metalness).
   const base = (src as MeshStandardMaterial).map;
   const orm = src.metalnessMap ?? src.aoMap;
-  if (base && orm) {
+  if (base && orm && glove) {
+    // Gloves: the team colour over the whole glove. The detail of the texture (dark seams and pads) stays as shade;
+    // the factor is capped so a bright texel does not push the colour past the team colour (it overexposed in sunlight).
+    const c = texture(base).rgb;
+    m.colorNode = c.div(MASK_GREY).clamp(0.3, 0.9).mul(team);
+  } else if (base && orm) {
     const c = texture(base).rgb;
     m.colorNode = mix(c, c.mul(team.div(MASK_GREY)), texture(orm).b);
   } else if (base) {
     m.map = base;
   }
-  m.maskNode = firstPersonMask(hide);
+  m.maskNode = modelMask(hide);
   return m;
 }
