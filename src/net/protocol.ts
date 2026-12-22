@@ -1,6 +1,6 @@
 import type { RiderPose } from '../physics/bike';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const MAX_PLAYERS = 4;
 export const ROOM_PREFIX = 'downhill-v1-';
 
@@ -24,6 +24,18 @@ export interface ResultRow {
 /** Compact rider state: numbers in a fixed order, about 20 times a second. */
 export type NetState = number[];
 
+/**
+ * A takedown claim: the attacker's client saw its rider hit the victim hard enough. The victim's client checks it
+ * against its own view and decides the crash. `x`/`z` is the attacker's position at the hit, `rel` the closing
+ * speed (m/s) and `time` the attacker's race time (s).
+ */
+export interface HitData {
+  x: number;
+  z: number;
+  rel: number;
+  time: number;
+}
+
 export type Msg =
   | { t: 'hello'; name: string; v: number }
   | { t: 'welcome'; you: string; players: PlayerInfo[]; seed: number; fillAi: boolean }
@@ -33,6 +45,8 @@ export type Msg =
   | { t: 'state'; id: string; st: NetState }
   | { t: 'states'; list: [string, NetState][] }
   | { t: 'finish'; id: string; time: number; score: number }
+  /** Client to host: `from` is empty (the host sets it from the connection). Host to client: `from` is the attacker. */
+  | ({ t: 'hit'; to: string; from: string } & HitData)
   | { t: 'results'; rows: ResultRow[]; final: boolean }
   | { t: 'left'; id: string };
 

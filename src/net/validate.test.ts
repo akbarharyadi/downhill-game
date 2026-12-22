@@ -1,5 +1,6 @@
 // Run: npx tsx src/net/validate.test.ts
-import { RateLimiter, STATE_LEN, parseClientMsg, parseHostMsg, sanitisePlayers, sanitiseResults, sanitiseState } from './validate';
+import { HIT_CHECK, MAX_HIT_REL, RateLimiter, STATE_LEN, checkHit, parseClientMsg, parseHostMsg, sanitisePlayers, sanitiseResults, sanitiseState, type HitView } from './validate';
+import { PROTOCOL_VERSION } from './protocol';
 
 let fails = 0;
 function check(name: string, ok: boolean) {
@@ -39,6 +40,55 @@ check('welcome bad', parseHostMsg({ t: 'welcome', you: 'a', players: 'x', seed: 
 check('start bad seed', parseHostMsg({ t: 'start', seed: 'x', players: [p], countdown: 3 }) === null);
 check('states ok', parseHostMsg({ t: 'states', list: [['a', good]] })?.t === 'states');
 check('states bad', parseHostMsg({ t: 'states', list: [['a', [1]]] }) === null);
+
+// ------------------------------------------------------------------ hit messages
+check('protocol version bumped for hit', PROTOCOL_VERSION >= 2);
+const hit = { t: 'hit', to: 'b', x: 10, z: -20, rel: 6, time: 12 };
+const ch = parseClientMsg(hit);
+check('client hit ok', ch?.t === 'hit' && ch.to === 'b' && ch.rel === 6);
+check('client hit from ignored', (parseClientMsg({ ...hit, from: 'ai-1' }) as { from?: string } | null)?.from === '');
+check('client hit no to', parseClientMsg({ ...hit, to: '' }) === null);
+check('client hit long to', parseClientMsg({ ...hit, to: 'x'.repeat(65) }) === null);
+check('client hit NaN x', parseClientMsg({ ...hit, x: NaN }) === null);
+check('client hit string z', parseClientMsg({ ...hit, z: '1' }) === null);
+check('client hit far x', parseClientMsg({ ...hit, x: 1e9 }) === null);
+check('client hit negative rel', parseClientMsg({ ...hit, rel: -1 }) === null);
+check('client hit Infinity rel', parseClientMsg({ ...hit, rel: Infinity }) === null);
+check('client hit rel clamped', (parseClientMsg({ ...hit, rel: 500 }) as { rel?: number } | null)?.rel === MAX_HIT_REL);
+check('client hit bad time', parseClientMsg({ ...hit, time: -3 }) === null && parseClientMsg({ ...hit, time: 1e9 }) === null);
+check('host hit ok', parseHostMsg({ ...hit, from: 'a' })?.t === 'hit');
+check('host hit no from', parseHostMsg(hit) === null);
+check('host hit from self', parseHostMsg({ ...hit, from: 'b' }) === null);
+check('host hit bad x', parseHostMsg({ ...hit, from: 'a', x: null }) === null);
+
+// Victim side: the victim at (0, 0) riding north (-z) at 15 m/s; the attacker beside it at x = -1.
+const view = (o: Partial<HitView> = {}): HitView => ({
+  trail: [{ t: 900, x: 0, z: 3 }, { t: 950, x: 0, z: 1.5 }, { t: 1000, x: 0, z: 0 }],
+  victim: { x: 0, z: 0, vx: 0, vz: -15, canCrash: true },
+  attacker: { x: -1, z: 0, vx: 3, vz: -15 },
+  raceTime: 20,
+  now: 1000,
+  ...o,
+});
+const goodHit = { x: -0.8, z: -0.5, rel: 6, time: 20.1 };
+const v1 = checkHit(goodHit, view());
+check('hit beside accepted', v1.ok && v1.nx > 0.7 && v1.rel === 6);
+const far = checkHit({ ...goodHit, x: -40, z: 30 }, view({ attacker: { x: -40, z: 30, vx: 0, vz: -15 } }));
+check('hit from 50 m ignored', !far.ok && far.reason === 'out of reach');
+const lie = checkHit(goodHit, view({ attacker: { x: -60, z: 80, vx: 0, vz: -15 } }));
+check('hit claims a place the attacker is not', !lie.ok && lie.reason === 'attacker not there');
+check('hit unknown attacker', !checkHit(goodHit, view({ attacker: null })).ok);
+check('hit on a ghost or crashed rider', !checkHit(goodHit, view({ victim: { x: 0, z: 0, vx: 0, vz: -15, canCrash: false } })).ok);
+check('hit too soon after the last one', !checkHit(goodHit, view({ lastAcceptedAt: 1000 - HIT_CHECK.rateMs + 50 })).ok);
+check('hit after the rate time', checkHit(goodHit, view({ lastAcceptedAt: 1000 - HIT_CHECK.rateMs - 1 })).ok);
+check('hit with an old race time', !checkHit({ ...goodHit, time: 10 }, view()).ok);
+// Lag: the attacker's real position is 0.3 s ahead of our view of it (4.5 m at 15 m/s), and we were there 0.1 s ago.
+const lag = checkHit({ x: -0.8, z: -4.5 + 1.5, rel: 5, time: 20.2 }, view());
+check('hit with 0.3 s of lag accepted', lag.ok);
+const huge = checkHit({ ...goodHit, rel: 25 }, view());
+check('claimed closing speed cut to what we see', huge.ok && huge.rel <= 3 + HIT_CHECK.relSlack + 0.001);
+const old = checkHit({ x: -0.8, z: 20, rel: 6, time: 20 }, view({ trail: [{ t: -300, x: 0, z: 20 }], attacker: { x: -1, z: 20, vx: 0, vz: 0 } }));
+check('hit at where we were 1.3 s ago ignored', !old.ok);
 
 const rl = new RateLimiter(30, 45, 0);
 let pass = 0;

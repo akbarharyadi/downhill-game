@@ -1,4 +1,4 @@
-import { MAX_PLAYERS, type Msg, type NetState, type PlayerInfo, type ResultRow } from './protocol';
+import { MAX_PLAYERS, type HitData, type Msg, type NetState, type PlayerInfo, type ResultRow } from './protocol';
 
 /** Number of values in a rider state (see encodePose). */
 export const STATE_LEN = 19;
@@ -95,7 +95,19 @@ export function sanitiseResults(a: unknown): ResultRow[] | null {
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const seedOk = (v: unknown): v is number => finite(v) && Math.abs(v) <= 2 ** 53;
 
-/** Validate a message a client sent to the host. Returns null to drop it. Only hello, state and finish are allowed. */
+/** Largest closing speed (m/s) a hit message may claim; more is clamped. */
+export const MAX_HIT_REL = 25;
+
+/** The hit fields: positions in the world range, a closing speed (clamped) and a race time. Null when invalid. */
+export function sanitiseHit(raw: Record<string, unknown>): HitData | null {
+  const { x, z, rel, time } = raw;
+  if (!finite(x) || !finite(z) || Math.abs(x) > 20000 || Math.abs(z) > 20000) return null;
+  if (!finite(rel) || rel < 0) return null;
+  if (!finite(time) || time < 0 || time > MAX_TIME) return null;
+  return { x, z, rel: Math.min(MAX_HIT_REL, rel), time };
+}
+
+/** Validate a message a client sent to the host. Returns null to drop it. Only hello, state, finish and hit are allowed. */
 export function parseClientMsg(raw: unknown): Msg | null {
   if (!isObj(raw)) return null;
   switch (raw.t) {
@@ -110,6 +122,12 @@ export function parseClientMsg(raw: unknown): Msg | null {
       if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME) return null;
       const score = finite(raw.score) ? Math.min(MAX_SCORE, Math.max(0, raw.score)) : 0;
       return { t: 'finish', id: '', time: raw.time, score };
+    }
+    case 'hit': {
+      // Any `from` in the message is ignored: the host takes the sender from the connection.
+      if (!isStr(raw.to, MAX_ID) || !raw.to) return null;
+      const h = sanitiseHit(raw);
+      return h ? { t: 'hit', to: raw.to, from: '', ...h } : null;
     }
     default:
       return null;
@@ -158,6 +176,11 @@ export function parseHostMsg(raw: unknown): Msg | null {
     }
     case 'left':
       return isStr(raw.id, MAX_ID) ? { t: 'left', id: raw.id } : null;
+    case 'hit': {
+      if (!isStr(raw.to, MAX_ID) || !raw.to || !isStr(raw.from, MAX_ID) || !raw.from || raw.from === raw.to) return null;
+      const h = sanitiseHit(raw);
+      return h ? { t: 'hit', to: raw.to, from: raw.from, ...h } : null;
+    }
     default:
       return null;
   }
@@ -183,4 +206,99 @@ export class RateLimiter {
     this.tokens -= 1;
     return true;
   }
+}
+
+// ------------------------------------------------------------------ hit check (victim side)
+
+/** Tolerances for a hit message. Generous, because each client sees the others about 0.1 to 0.3 s late. */
+export const HIT_CHECK = {
+  /** At most one accepted hit per attacker in this time (ms). */
+  rateMs: 700,
+  /** Largest difference between the attacker's race time and ours (s). */
+  timeTol: 2.5,
+  /** The claimed attacker position must be this close (m) to where we see the attacker, ... */
+  attackerTol: 3,
+  /** ... allowing for the attacker to be this far ahead of (s) or behind (s) our view of it. */
+  attackerLead: 0.45,
+  attackerLag: 0.25,
+  /** The claimed attacker position must be this close (m) to one of our own positions in the last `trailMs`. */
+  victimReach: 3.2,
+  trailMs: 1200,
+  /** A claimed closing speed is cut to the speed difference we see plus this (m/s): room for a shove lunge. */
+  relSlack: 8,
+};
+
+export interface TrailPoint {
+  /** Clock time (ms). */
+  t: number;
+  x: number;
+  z: number;
+}
+
+export interface HitView {
+  /** Our own (victim) positions, oldest first. */
+  trail: readonly TrailPoint[];
+  victim: { x: number; z: number; vx: number; vz: number; canCrash: boolean };
+  /** The attacker as we see it now, or null when we do not know the rider. */
+  attacker: { x: number; z: number; vx: number; vz: number } | null;
+  raceTime: number;
+  now: number;
+  /** When we last accepted a hit from this attacker (ms), if ever. */
+  lastAcceptedAt?: number;
+}
+
+export type HitVerdict = { ok: false; reason: string } | { ok: true; nx: number; nz: number; rel: number };
+
+function distToSegment(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const l2 = dx * dx + dz * dz;
+  const t = l2 > 1e-9 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+}
+
+/**
+ * Victim side: is a hit message believable from what we see? It must be recent, not too frequent, from where we
+ * see the attacker, and close to where we were. Returns the contact normal (attacker to victim) and the closing
+ * speed we accept, or the reason to ignore it.
+ */
+export function checkHit(h: HitData, v: HitView): HitVerdict {
+  const C = HIT_CHECK;
+  if (!v.attacker) return { ok: false, reason: 'unknown attacker' };
+  if (!v.victim.canCrash) return { ok: false, reason: 'immune' };
+  if (v.lastAcceptedAt !== undefined && v.now - v.lastAcceptedAt < C.rateMs) return { ok: false, reason: 'rate' };
+  if (!(Math.abs(h.time - v.raceTime) <= C.timeTol)) return { ok: false, reason: 'time' };
+  const a = v.attacker;
+  const far = distToSegment(h.x, h.z, a.x - a.vx * C.attackerLag, a.z - a.vz * C.attackerLag, a.x + a.vx * C.attackerLead, a.z + a.vz * C.attackerLead);
+  if (!(far <= C.attackerTol)) return { ok: false, reason: 'attacker not there' };
+  let best = Math.hypot(h.x - v.victim.x, h.z - v.victim.z);
+  let bx = v.victim.x;
+  let bz = v.victim.z;
+  for (const p of v.trail) {
+    if (v.now - p.t > C.trailMs) continue;
+    const d = Math.hypot(h.x - p.x, h.z - p.z);
+    if (d < best) {
+      best = d;
+      bx = p.x;
+      bz = p.z;
+    }
+  }
+  if (!(best <= C.victimReach)) return { ok: false, reason: 'out of reach' };
+  let nx = bx - h.x;
+  let nz = bz - h.z;
+  const l = Math.hypot(nx, nz);
+  if (l > 0.05) {
+    nx /= l;
+    nz /= l;
+  } else {
+    // On top of each other: use the attacker's motion relative to us.
+    const rx = a.vx - v.victim.vx;
+    const rz = a.vz - v.victim.vz;
+    const rl = Math.hypot(rx, rz) || 1;
+    nx = rx / rl;
+    nz = rz / rl;
+  }
+  const seen = Math.hypot(a.vx - v.victim.vx, a.vz - v.victim.vz);
+  const rel = Math.min(h.rel, seen + C.relSlack, MAX_HIT_REL);
+  return { ok: true, nx, nz, rel };
 }

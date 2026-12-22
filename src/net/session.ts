@@ -5,6 +5,7 @@ import {
   ROOM_PREFIX,
   makeRoomCode,
   normaliseCode,
+  type HitData,
   type Msg,
   type NetState,
   type PlayerInfo,
@@ -34,6 +35,8 @@ export interface SessionEvents {
   /** Host: may this peer finish now? Returns the time to record, or null to reject. Called before `finish`. */
   canFinish(id: string, time: number): number | null;
   results(rows: ResultRow[], final: boolean): void;
+  /** A hit message for a rider this client owns (`to`: our rider, or on the host an AI rider). */
+  hit(from: string, to: string, h: HitData): void;
   left(id: string): void;
   hostLost(): void;
   error(message: string): void;
@@ -177,6 +180,8 @@ export class NetSession {
       if (this.conns.get(c.peer) !== c) c.close();
     }, 5000);
     const limiter = new RateLimiter(30, 45);
+    // Hit messages have their own, much lower limit (a shove has a 1.6 s cooldown).
+    const hitLimiter = new RateLimiter(2, 3);
     c.on('data', (raw) => {
       try {
         if (!limiter.allow()) return;
@@ -220,6 +225,20 @@ export class NetSession {
           if (time === null) return;
           this.finished.set(c.peer, time);
           this.on.finish?.(c.peer, time, m.score);
+        } else if (m.t === 'hit') {
+          if (!this.inRace || m.to === c.peer || !hitLimiter.allow()) return;
+          const target = this.players.find((p) => p.id === m.to);
+          if (!target) return;
+          const h: HitData = { x: m.x, z: m.z, rel: m.rel, time: m.time };
+          // The sender is the connection, never a name in the message.
+          if (target.id === this.selfId || target.ai) this.on.hit?.(c.peer, target.id, h);
+          else {
+            const other = this.conns.get(target.id);
+            if (other?.open) {
+              other.send({ t: 'hit', to: target.id, from: c.peer, ...h } satisfies Msg);
+              this.stats.sent++;
+            }
+          }
         }
       } catch {
         /* a bad message must never stop the host */
@@ -328,6 +347,9 @@ export class NetSession {
       case 'results':
         this.on.results?.(m.rows, m.final);
         break;
+      case 'hit':
+        if (m.to === this.selfId) this.on.hit?.(m.from, m.to, { x: m.x, z: m.z, rel: m.rel, time: m.time });
+        break;
       case 'left':
         this.players = this.players.filter((p) => p.id !== m.id);
         this.on.left?.(m.id);
@@ -344,6 +366,23 @@ export class NetSession {
     if (this.isHost) this.broadcast({ t: 'states', list });
     else if (this.hostConn?.open && list.length) {
       this.hostConn.send({ t: 'state', id: this.selfId, st: list[0][1] } satisfies Msg);
+      this.stats.sent++;
+    }
+  }
+
+  /**
+   * Send a hit claim from one of our riders (`from`: our id, or an AI id on the host) to the client that owns `to`.
+   * A client sends it to the host, which checks the rate and passes it on.
+   */
+  sendHit(from: string, to: string, h: HitData) {
+    if (this.isHost) {
+      const c = this.conns.get(to);
+      if (c?.open) {
+        c.send({ t: 'hit', to, from, ...h } satisfies Msg);
+        this.stats.sent++;
+      }
+    } else if (this.hostConn?.open && from === this.selfId) {
+      this.hostConn.send({ t: 'hit', to, from: '', ...h } satisfies Msg);
       this.stats.sent++;
     }
   }
