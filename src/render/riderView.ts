@@ -1,10 +1,31 @@
-import { Color, FrontSide, Mesh, MeshBasicNodeMaterial, type Material, type Object3D, type Scene, type Vector3 } from 'three/webgpu';
+import { Color, FrontSide, Matrix4, Mesh, MeshBasicNodeMaterial, Quaternion, Vector3, type Material, type Object3D, type Scene } from 'three/webgpu';
 import { dot, float, materialOpacity, normalView, positionView, vec3 } from 'three/tsl';
 import type { AssetLibrary } from '../assets/library';
 import type { RiderRig } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp } from '../util/math';
 import { CharacterRider } from './character';
+import { CrashMotion, type CrashFrame } from '../motion/crash';
+import { B as BP, BIKE_POINTS, BN, CRASH, RN, type CrashKind } from '../motion/ragdoll';
+import { currentMotionQuality, motionWorld, ragdollsActive } from '../motion/world';
+
+const _v = new Vector3();
+const _w = new Vector3();
+const _m4 = new Matrix4();
+const _m5 = new Matrix4();
+const _q = new Quaternion();
+const _bx = new Vector3();
+const _by = new Vector3();
+const _bz = new Vector3();
+
+/** Rotation of the bike from four of its points (front and rear axle, left and right grip): x right, y up, z back. */
+function bikeBasis(p: ArrayLike<number>, out: Matrix4): Matrix4 {
+  _bz.set(p[BP.AxR * 3] - p[BP.AxF * 3], p[BP.AxR * 3 + 1] - p[BP.AxF * 3 + 1], p[BP.AxR * 3 + 2] - p[BP.AxF * 3 + 2]).normalize();
+  _bx.set(p[BP.GrR * 3] - p[BP.GrL * 3], p[BP.GrR * 3 + 1] - p[BP.GrL * 3 + 1], p[BP.GrR * 3 + 2] - p[BP.GrL * 3 + 2]);
+  _bx.addScaledVector(_bz, -_bx.dot(_bz)).normalize();
+  _by.crossVectors(_bz, _bx);
+  return out.makeBasis(_bx, _by, _bz);
+}
 
 /** Team colours by slot (jersey, accent). */
 export const TEAM_COLORS: [number, number][] = [
@@ -24,6 +45,12 @@ export class RiderView {
   /** Skinned rider from the asset files; null when the procedural rider is used. */
   readonly character: CharacterRider | null = null;
   private wheelAngle = 0;
+  /** The crash ragdoll of this rider, and the motion before the crash (to start it). */
+  private crashMotion = new CrashMotion();
+  private crashing = false;
+  private crashExternal: CrashFrame | null = null;
+  private bikeRest: Float32Array | null = null;
+  private last = { x: NaN, y: 0, z: 0, vx: 0, vy: 0, vz: 0, air: 99, speed: 0 };
   private lastYaw = 0;
   private steer = 0;
   private time = 0;
@@ -129,10 +156,148 @@ export class RiderView {
     scene.add(this.rig.root);
   }
 
+  /** A replay shows this recorded crash frame in the next update (instead of running the ragdoll). */
+  setCrashFrame(f: CrashFrame | null) {
+    this.crashExternal = f;
+  }
+
+  /** The crash frame shown now (for the replay recorder), or null when no ragdoll crash is showing. */
+  crashFrame(): CrashFrame | null {
+    return this.crashing && this.crashMotion.active ? this.crashMotion.frame : null;
+  }
+
+  /** Debug: the state of the crash motion. */
+  motionDebug() {
+    const f = this.crashMotion.frame;
+    return {
+      crashing: this.crashing,
+      ragdoll: this.crashMotion.active,
+      kind: f.kind,
+      getup: Math.round(f.getup * 100) / 100,
+      pelvis: [f.rider[0], f.rider[1], f.rider[2]].map((v) => Math.round(v * 100) / 100),
+      active: ragdollsActive(),
+    };
+  }
+
+  /** Bike points (BN x 3) in the pivot space of the upright bike: wheels, bottom bracket, grips, saddle. */
+  private restPoints(): Float32Array {
+    if (this.bikeRest) return this.bikeRest;
+    const r = this.rig;
+    const out = new Float32Array(BN * 3);
+    const c = r.contacts;
+    const cranks = r.bike.getObjectByName('Cranks');
+    if (c && r.wheels.length >= 2 && cranks) {
+      r.root.updateMatrixWorld(true);
+      const inv = _m4.copy(r.pivot.matrixWorld).invert();
+      const nodes = [r.wheels[1], r.wheels[0], cranks, c.gripL, c.gripR, c.seat];
+      nodes.forEach((n, i) => {
+        n.getWorldPosition(_v).applyMatrix4(inv);
+        out[i * 3] = _v.x;
+        out[i * 3 + 1] = _v.y;
+        out[i * 3 + 2] = _v.z;
+      });
+    } else BIKE_POINTS.forEach(([x, y, z], i) => out.set([x, y - r.pivotHeight, z], i * 3));
+    this.bikeRest = out;
+    return out;
+  }
+
+  /** Kind of a crash: from the race simulation when it says, else guessed from the motion before it. */
+  private crashKind(p: RiderPose): CrashKind {
+    const k = (p as RiderPose & { crashKind?: number }).crashKind;
+    if (k && k > 0 && k <= 4) return k as CrashKind;
+    if (this.last.air < 0.3) return CRASH.casing;
+    const w = motionWorld();
+    if (w && w.near(p.x, p.z, 1.2).length) return CRASH.tree;
+    return Math.abs(p.roll) > 0.3 ? CRASH.washout : CRASH.otb;
+  }
+
+  /** Start the ragdoll from the last riding frame (before this frame's pose is applied). */
+  private startCrash(p: RiderPose, viewer?: Vector3): boolean {
+    const ch = this.character;
+    if (!ch || !ch.ragdollReady || !motionWorld()) return false;
+    const q = currentMotionQuality();
+    if (viewer && _w.set(p.x, p.y, p.z).distanceTo(viewer) > q.range) return false;
+    const r = this.rig;
+    const pts = new Float32Array(RN * 3);
+    const vel = new Float32Array(RN * 3);
+    ch.ragdollStart(pts, vel);
+    const rest = this.restPoints();
+    r.root.updateMatrixWorld(true);
+    const bike = new Float32Array(BN * 3);
+    for (let i = 0; i < BN; i++) {
+      _v.set(rest[i * 3], rest[i * 3 + 1], rest[i * 3 + 2]).applyMatrix4(r.pivot.matrixWorld);
+      bike.set([_v.x, _v.y, _v.z], i * 3);
+    }
+    const L = this.last;
+    const ok = this.crashMotion.begin(
+      { kind: this.crashKind(p), points: pts, vel, bike, bikeVel: [L.vx, L.vy, L.vz], yaw: p.yaw, roll: p.roll, seed: (Math.round(p.x * 10) * 73856093) ^ (Math.round(p.z * 10) * 19349663) },
+      Math.max(L.speed, Math.hypot(L.vx, L.vz)),
+    );
+    return ok;
+  }
+
+  /** Place the bike from the crash frame's bike points (blending back upright during the get-up). */
+  private placeCrashBike(f: CrashFrame) {
+    const r = this.rig;
+    const rest = this.restPoints();
+    r.root.updateMatrixWorld(true);
+    // World rotation: current basis times the inverse of the rest basis.
+    const Rw = bikeBasis(f.bike, _m4).multiply(_m5.copy(bikeBasis(rest, new Matrix4())).transpose());
+    const mid = (a: ArrayLike<number>) =>
+      _v.set((a[BP.AxF * 3] + a[BP.AxR * 3]) / 2, (a[BP.AxF * 3 + 1] + a[BP.AxR * 3 + 1]) / 2, (a[BP.AxF * 3 + 2] + a[BP.AxR * 3 + 2]) / 2);
+    const restMid = mid(rest).clone().applyMatrix4(Rw);
+    const worldMid = mid(f.bike).clone();
+    Rw.setPosition(worldMid.sub(restMid));
+    // Bike local = inverse(pivot world) * bike world.
+    const local = _m5.copy(r.pivot.matrixWorld).invert().multiply(Rw);
+    const pos = new Vector3();
+    const scl = new Vector3();
+    local.decompose(pos, _q, scl);
+    if (f.getup > 0) {
+      const u = f.getup;
+      const e = u * u * (3 - 2 * u);
+      pos.lerp(new Vector3(), e);
+      _q.slerp(new Quaternion(), e);
+    }
+    r.bike.position.copy(pos);
+    r.bike.quaternion.copy(_q);
+  }
+
   /** `viewer`: the camera position, for the level of detail of the rider model. */
   update(p: RiderPose, dt: number, viewer?: Vector3) {
     const r = this.rig;
     this.time += dt;
+    // Crash start: the ragdoll starts from the last riding frame, before this frame changes the pose.
+    if (p.crash > 0 && !this.crashing) {
+      this.crashing = true;
+      if (!this.crashExternal) this.startCrash(p, viewer);
+    } else if (p.crash <= 0 && this.crashing) {
+      this.crashing = false;
+      this.crashMotion.end();
+      r.bike.quaternion.identity();
+    }
+    const ragdoll = p.crash > 0 && (this.crashExternal !== null || this.crashMotion.active);
+    if (p.crash > 0) {
+      if (this.crashExternal) this.crashMotion.setExternal(this.crashExternal);
+      else this.crashMotion.update(dt, p.crash, p.x, p.z);
+    }
+    this.crashExternal = null;
+    // Motion of the pose (for the next crash start).
+    const L = this.last;
+    if (p.crash <= 0 && dt > 0) {
+      if (!Number.isNaN(L.x)) {
+        const k = 1 / dt;
+        L.vx += ((p.x - L.x) * k - L.vx) * 0.5;
+        L.vy += ((p.y - L.y) * k - L.vy) * 0.5;
+        L.vz += ((p.z - L.z) * k - L.vz) * 0.5;
+      }
+      // Seconds since the wheels were last in the air.
+      L.air = p.grounded ? L.air + dt : 0;
+      L.speed = p.speed;
+    }
+    L.x = p.x;
+    L.y = p.y;
+    L.z = p.z;
     r.root.position.set(p.x, p.y, p.z);
     r.root.rotation.set(p.grounded ? p.pitch : p.pitch, -p.yaw, p.roll);
     r.pivot.rotation.set(p.flip, -p.spin, 0);
@@ -171,7 +336,14 @@ export class RiderView {
         r.body.position.y -= 0.22 * g;
       }
     }
-    if (p.crash > 0) {
+    if (ragdoll) {
+      r.root.rotation.x = 0;
+      r.root.rotation.z = 0;
+      r.pivot.rotation.set(0, 0, 0);
+      r.root.updateMatrixWorld(true);
+      this.placeCrashBike(this.crashMotion.frame);
+      this.character?.showCrash(this.crashMotion.frame);
+    } else if (p.crash > 0) {
       const t = p.crash;
       r.root.rotation.x = 0;
       r.root.rotation.z = 0;

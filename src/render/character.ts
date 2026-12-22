@@ -28,6 +28,9 @@ import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
 import { bindToModel, clothMaterial, dhHelmet, firstPersonMask, fpValue, neckBrace, prepareKit } from './riderKit';
 import { riderMaterials, type RiderMaterials } from './riderModel';
+import { RagdollSkeleton } from './ragdollPose';
+import { J, RN } from '../motion/ragdoll';
+import type { CrashFrame } from '../motion/crash';
 
 /**
  * Body regions for the kit colours, from the bone that moves each vertex most.
@@ -336,7 +339,170 @@ export class CharacterRider {
       const b = this.bones[n];
       if (b) this.rest.set(b, b.quaternion.clone());
     }
+    // Ragdoll mapping: measured on the bind pose (before any clip plays).
+    this.model.updateMatrixWorld(true);
+    this.ragSkel = new RagdollSkeleton((n) => this.bones[n as BoneName] ?? (this.model.getObjectByName(n) as Bone | undefined));
+    this.ragSkel.bind();
+    this.skinned = this.findSkinned();
     this.startClips(ch);
+  }
+
+  // ------------------------------------------------------------------ crash ragdoll
+
+  private ragSkel: RagdollSkeleton;
+  private skinned: SkinnedMesh | null = null;
+  /** Joint points of the last two frames (world), for the velocities at the crash moment. */
+  private pts = new Float32Array(RN * 3);
+  private ptsPrev = new Float32Array(RN * 3);
+  private ptsDt = 0;
+  private ptsCount = 0;
+  /** The crash frame to show in this update (set by the view before update), and the state of the get-up. */
+  private crashShow: CrashFrame | null = null;
+  private inRagdoll = false;
+  private getup: { action: AnimationAction | null; local: Map<Object3D, Quaternion>; pelvisPos: Vector3; pelvisQuat: Quaternion; anchor: Vector3; yaw: number } | null = null;
+
+  private findSkinned(): SkinnedMesh | null {
+    let out: SkinnedMesh | null = null;
+    this.model.traverse((o) => {
+      if (!out && (o as SkinnedMesh).isSkinnedMesh) out = o as SkinnedMesh;
+    });
+    return out;
+  }
+
+  /** True when this rider can be shown as a ragdoll (the skeleton has every joint). */
+  get ragdollReady(): boolean {
+    return this.ragSkel.ok && this.ptsCount >= 2;
+  }
+
+  /** Joint points (world) and their velocities (m/s) of the last riding frame: the start of a crash. */
+  ragdollStart(points: Float32Array, vel: Float32Array) {
+    points.set(this.pts);
+    const k = this.ptsDt > 1e-4 ? 1 / this.ptsDt : 0;
+    for (let i = 0; i < RN * 3; i++) vel[i] = Math.max(-40, Math.min(40, (this.pts[i] - this.ptsPrev[i]) * k));
+  }
+
+  /** Show this crash frame in the next update (null: no ragdoll, the canned crash or riding). */
+  showCrash(f: CrashFrame | null) {
+    this.crashShow = f;
+  }
+
+  private capturePoints(dt: number) {
+    this.ptsPrev.set(this.pts);
+    this.ragSkel.capture(this.pts);
+    this.ptsDt = dt;
+    this.ptsCount = Math.min(2, this.ptsCount + 1);
+  }
+
+  /** All bones back to the bind pose (the clips then write over it). */
+  private resetSkeleton() {
+    this.skinned?.skeleton.pose();
+    this.hasSaved = false;
+  }
+
+  /** The ragdoll pose, then the get-up clip blended in from it while the body moves to the bike. */
+  private updateCrash(f: CrashFrame) {
+    if (!this.inRagdoll) {
+      this.inRagdoll = true;
+      this.getup = null;
+      for (const n of ['Death01', 'Sitting_Exit', 'GetUp', 'GetUp_Back', 'Hit_Chest']) this.actions.get(n)?.stop();
+      this.blendWeight('Driving_Loop', 0);
+      this.blendWeight('Sitting_Idle_Loop', 0);
+      this.ik = 0;
+      this.hasSaved = false;
+      this.holder.position.set(0, 0, 0);
+      this.holder.quaternion.identity();
+      this.setDrape(0);
+    }
+    if (f.getup <= 0 || !this.skinned) {
+      this.holder.position.set(0, 0, 0);
+      this.holder.quaternion.identity();
+      this.holder.updateMatrixWorld(true);
+      this.ragSkel.apply(f.rider);
+      return;
+    }
+    if (!this.getup) this.startGetUp(f);
+    const G = this.getup!;
+    const u = f.getup;
+    const e = u * u * (3 - 2 * u);
+    // The body moves from where it lies to the bike (the pivot), turning to the bike's heading.
+    this.pivot.updateMatrixWorld(true);
+    const a = this.pivot.worldToLocal(G.anchor.clone());
+    this.holder.position.copy(a).multiplyScalar(1 - e);
+    this.holder.position.y = Math.min(this.holder.position.y, 0);
+    const pq = this.pivot.getWorldQuaternion(new Quaternion());
+    const want = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), G.yaw);
+    const local = pq.clone().invert().multiply(want);
+    this.holder.quaternion.copy(local).slerp(new Quaternion(), e);
+    this.holder.updateMatrixWorld(true);
+    // Clip pose at this point of the get-up.
+    this.resetSkeleton();
+    if (G.action) {
+      G.action.time = Math.min(G.action.getClip().duration - 1e-3, u * G.action.getClip().duration);
+      this.mixer.update(0);
+    }
+    // Blend in from the ragdoll pose over the first third.
+    const w = Math.min(1, u / 0.3);
+    const ws = w * w * (3 - 2 * w);
+    if (ws < 1) {
+      const pel = this.bones.pelvis;
+      for (const [bone, q] of G.local) bone.quaternion.copy(q.clone().slerp(bone.quaternion, ws));
+      if (pel) {
+        // The pelvis keeps its world place from the ragdoll (its parent has moved with the holder).
+        pel.parent!.updateMatrixWorld(true);
+        const lp = pel.parent!.worldToLocal(G.pelvisPos.clone());
+        const pw = pel.parent!.getWorldQuaternion(new Quaternion());
+        const lq = pw.invert().multiply(G.pelvisQuat);
+        pel.position.copy(lp.lerp(pel.position, ws));
+        pel.quaternion.copy(lq.slerp(pel.quaternion, ws));
+      }
+    }
+  }
+
+  private startGetUp(f: CrashFrame) {
+    const p = f.rider;
+    // Apply the last ragdoll pose and keep it as the start of the blend.
+    this.holder.position.set(0, 0, 0);
+    this.holder.quaternion.identity();
+    this.holder.updateMatrixWorld(true);
+    this.ragSkel.apply(p);
+    const local = new Map<Object3D, Quaternion>();
+    for (const n of BONES) {
+      const b = this.bones[n];
+      if (b && n !== 'pelvis') local.set(b, b.quaternion.clone());
+    }
+    const pel = this.bones.pelvis!;
+    const pelvisPos = pel.getWorldPosition(new Vector3());
+    const pelvisQuat = pel.getWorldQuaternion(new Quaternion());
+    // Lying face down or on the back: the chest's forward direction (hips to shoulders frame) points down or up.
+    const up = new Vector3(p[J.Chest * 3] - p[J.Pelvis * 3], p[J.Chest * 3 + 1] - p[J.Pelvis * 3 + 1], p[J.Chest * 3 + 2] - p[J.Pelvis * 3 + 2]);
+    const right = new Vector3(p[J.ShR * 3] - p[J.ShL * 3], p[J.ShR * 3 + 1] - p[J.ShL * 3 + 1], p[J.ShR * 3 + 2] - p[J.ShL * 3 + 2]);
+    const fwd = new Vector3().crossVectors(up, right);
+    const prone = fwd.y < 0;
+    // Facing of the clip: along the body, from the pelvis toward the head.
+    const yaw = Math.atan2(-(p[J.Head * 3] - p[J.Pelvis * 3]), -(p[J.Head * 3 + 2] - p[J.Pelvis * 3 + 2]));
+    let lowest = Infinity;
+    for (let i = 0; i < RN; i++) lowest = Math.min(lowest, p[i * 3 + 1]);
+    const anchor = new Vector3(p[J.Pelvis * 3], lowest - 0.06, p[J.Pelvis * 3 + 2]);
+    const action = this.actions.get(prone ? 'GetUp' : 'GetUp_Back') ?? this.actions.get('GetUp') ?? this.actions.get('Sitting_Exit') ?? null;
+    if (action) {
+      action.reset();
+      action.setLoop(LoopOnce, 1);
+      action.clampWhenFinished = true;
+      action.setEffectiveTimeScale(0);
+      action.setEffectiveWeight(1);
+      action.play();
+    }
+    this.getup = { action, local, pelvisPos, pelvisQuat, anchor, yaw };
+  }
+
+  /** The crash is over: back to the riding pose (the clips and the IK take over, fading in). */
+  private endCrash() {
+    this.inRagdoll = false;
+    this.getup?.action?.stop();
+    this.getup = null;
+    this.holder.position.set(0, 0, 0);
+    this.holder.quaternion.identity();
+    this.resetSkeleton();
   }
 
   /** The code-made rider (the old Quaternius body with a loose kit, helmet, brace and shoes). */
@@ -636,6 +802,21 @@ export class CharacterRider {
   }
 
   update(p: RiderPose, dt: number, viewer?: Vector3) {
+    const show = this.crashShow;
+    this.crashShow = null;
+    if (show) {
+      this.time += dt;
+      this.updateLod(viewer);
+      this.updateCrash(show);
+      this.ptsCount = 0;
+      return;
+    }
+    if (this.inRagdoll) this.endCrash();
+    this.updateRide(p, dt, viewer);
+    this.capturePoints(dt);
+  }
+
+  private updateRide(p: RiderPose, dt: number, viewer?: Vector3) {
     this.time += dt;
     this.updateLod(viewer);
     const crashing = p.crash > 0;

@@ -11,6 +11,7 @@ import { ChaseCamera } from './render/camera';
 import { HELMET_LAYER } from './render/character';
 import { HelmetCamera, type CameraMount } from './render/helmetCam';
 import { RiderView } from './render/riderView';
+import { setMotionTrack } from './motion/world';
 import { SpeedLines } from './render/speedlines';
 import { RaceProps } from './render/raceProps';
 import { Venue, venueDebug } from './render/venue';
@@ -663,6 +664,7 @@ export class Game {
     this.world?.dispose();
     this.releaseNodes?.();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
+    setMotionTrack(this.track, () => this.r.quality.level);
     // The far-tree pictures belong to the tree species they were made from: new species need new pictures.
     if (this.impostors !== undefined && this.impostorTrees !== this.assets.trees()) {
       for (const i of this.impostors) i?.dispose();
@@ -2121,6 +2123,11 @@ export class Game {
       },
       /** Knock the local rider down (to check the tumble and the remount). */
       crashLocal: () => this.local?.sim?.knockDown('Test crash') ?? false,
+      /** The crash ragdoll, suspension and replay state of the local rider. */
+      motion: () => this.local?.view.motionDebug() ?? null,
+      /** Knock the local rider down with a crash of one kind (the ragdoll starts differently for each). */
+      crashAs: (kind: 'otb' | 'washout' | 'casing' | 'tree') =>
+        this.local?.sim?.knockDown({ otb: 'Over the bars', washout: 'Washed out', casing: 'Cased it', tree: 'Hit a tree' }[kind] ?? 'Test crash') ?? false,
       setMode: (m: GameMode) => {
         this.settings.mode = m;
         this.mode = m;

@@ -4,8 +4,12 @@ import type { RiderInput } from '../input/types';
 import { TUNING as T, speedTuning, type GameMode, type SpeedTuning } from './tuning';
 import { FEEL, armPumpBrake, armPumpStep, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
+<<<<<<< HEAD
 import { Rng } from '../util/rng';
 import type { Line, SurfaceKind } from '../track/sections/types';
+=======
+import { crashKindOf } from '../motion/ragdoll';
+>>>>>>> 4cb21bf (Ragdoll crashes: a small Verlet ragdoll for the rider and a tumbling bike)
 
 export type SimEvent =
   | { type: 'takeoff'; scrub: boolean }
@@ -57,6 +61,8 @@ export interface RiderPose {
   grounded: boolean;
   /** Foot-down (dab) animation amount, 0..1. */
   foot: number;
+  /** Kind of the current crash for the ragdoll (see motion/ragdoll.ts CRASH); absent for remote riders and ghosts. */
+  crashKind?: number;
 }
 
 const GRAB_NAMES = ['Seat Snatch', 'Sky Reach', 'Tuck Grab'];
@@ -116,6 +122,8 @@ export class BikeSim {
   crashTimer = 0;
   /** Tumble time of the current crash (s). */
   crashTime = 0;
+  /** Kind of the current crash (render only: the ragdoll's start). */
+  crashKind = 0;
   ghostTimer = 0;
   offTrackTimer = 0;
   private farTimer = 0;
@@ -411,6 +419,7 @@ export class BikeSim {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return;
     this.crashed = true;
     this.crashTimer = 0;
+    this.crashKind = crashKindOf(reason);
     const v = Math.max(this.speed, Math.hypot(this.vel.x, this.vel.z));
     this.crashTime = clamp(T.crashTimeMin + v / T.crashSpeedTime, T.crashTimeMin, T.crashTimeMax);
     // A rider knocked sideways slides sideways.
@@ -1064,6 +1073,7 @@ export class BikeSim {
     out.boosting = this.boosting;
     out.grounded = this.grounded;
     out.foot = this.foot;
+    out.crashKind = this.crashed ? this.crashKind : 0;
     return out;
   }
 }
