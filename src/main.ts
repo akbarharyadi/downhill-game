@@ -12,7 +12,10 @@ import { setHashedCutouts } from './render/materials';
 import { Gyro } from './input/gyro';
 import { isMobileDevice } from './util/device';
 import { MobileSupport } from './ui/mobile';
-import { MANIFEST_OF, chooseAssetSet } from './ui/loadGate';
+import { MANIFEST_OF, chooseAssetSet, type AssetSet } from './ui/loadGate';
+import { requestPersistence } from './assets/store';
+import { initStorageSettings } from './ui/storage';
+import { registerServiceWorker } from './sw-register';
 
 async function boot() {
   const ui = new UI();
@@ -43,18 +46,39 @@ async function boot() {
     return;
   }
 
-  // On a phone the loading screen shows the download size first, and the player can pick the Lite set.
-  const set = await chooseAssetSet(mobile);
-  // Download every file in the asset manifest. The menu opens only when this ends.
-  ui.setLoading('Loading assets…');
-  const assets = new AssetLibrary();
-  assets.manifestUrl = MANIFEST_OF[set];
-  assets.mipSkip = renderer.quality.textureMipSkip ?? 0;
+  // One library per asset set. A set is inspected first: how much of it is stored in the browser already.
+  const libs = new Map<AssetSet, AssetLibrary>();
+  const libFor = (set: AssetSet) => {
+    let l = libs.get(set);
+    if (!l) {
+      l = new AssetLibrary();
+      l.manifestUrl = MANIFEST_OF[set];
+      l.mipSkip = renderer.quality.textureMipSkip ?? 0;
+      libs.set(set, l);
+    }
+    return l;
+  };
+  // On a phone the loading screen shows the download size first (for a first download or a large update only),
+  // and the player can pick the Lite set.
+  const set = await chooseAssetSet(mobile, async (s) => {
+    const i = await libFor(s).inspect();
+    return i && { missingBytes: i.missingBytes, totalBytes: i.totalBytes };
+  });
+  const assets = libFor(set);
+  const need = await assets.inspect();
+  const mb = (n: number) => `${(n / 1048576).toFixed(1)} MB`;
+  // Every file stored: no download, only the decode. Some stored: download the changed files. None: the first download.
+  ui.setLoading(
+    !need ? 'Loading assets…' : need.missingFiles === 0 ? 'Preparing…' : need.missingBytes < need.totalBytes * 0.98 ? `Downloading the update (${mb(need.missingBytes)})…` : 'Loading assets…',
+  );
+  const t0 = performance.now();
   let failed = await assets.load(renderer.renderer, (p) => ui.loadProgress(p));
   while (failed.length && (await ui.loadFailed(failed))) {
     ui.setLoading('Retrying…');
     failed = await assets.retryFailed();
   }
+  // After a download with no failed file, ask the browser to keep the stored files.
+  if (!failed.length && need && need.missingFiles > 0) void requestPersistence();
   ui.setLoading('Building the mountain…');
   await new Promise((r) => setTimeout(r, 30));
   assets.finalize();
@@ -68,6 +92,9 @@ async function boot() {
   // Phone support: tilt settings and permission, fullscreen, dynamic resolution, debug overlay.
   new MobileSupport(ui, input, renderer, gyro);
   console.info(`[downhill] renderer backend: ${renderer.backend}`);
+  console.info(`[downhill] assets: ${need ? `${need.missingFiles}/${need.files} files from the network` : 'no manifest info'}, ${Math.round(performance.now() - t0)} ms`);
+  initStorageSettings();
+  registerServiceWorker();
 }
 
 boot();

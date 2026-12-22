@@ -33,6 +33,7 @@ import { addFirstPersonValues, gripPose, isRiderModel } from '../render/riderMod
 import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
+import { AssetStore, assetHref } from './store';
 import { cameraVelocity, leafShading, registerCutout, surfaceMaterial } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
@@ -48,7 +49,12 @@ export interface LoadProgress {
   /** 0..1, item count blended with the bytes of files in flight. */
   fraction: number;
   current: string;
+  /** Bytes downloaded from the network so far (files read from the store do not count). */
   bytes: number;
+  /** Bytes the network has to deliver for this load (0 when every file is stored). */
+  downloadTotal: number;
+  /** Files that came from the store. */
+  stored: number;
   failed: string[];
 }
 
@@ -99,6 +105,8 @@ interface Task {
   path: string;
   kind: FileKind;
   label: string;
+  /** Content hash from the manifest: the store key is path + hash. */
+  hash?: string;
 }
 
 /** Drop the largest mip levels of a compressed texture (smaller in memory and cheaper to sample). */
@@ -167,7 +175,10 @@ export class AssetLibrary {
   private renderer: WebGPURenderer | null = null;
   private gltfLoader: Promise<GLTFLoader> | null = null;
   private ktx2Loader: Promise<KTX2Loader> | null = null;
-  private progress: LoadProgress = { done: 0, total: 0, fraction: 0, current: '', bytes: 0, failed: [] };
+  private progress: LoadProgress = { done: 0, total: 0, fraction: 0, current: '', bytes: 0, downloadTotal: 0, stored: 0, failed: [] };
+  private store: AssetStore | null = null;
+  private storeOpened = false;
+  private manifestReady = false;
   private inFlight = new Map<string, number>();
   private onProgress: (p: LoadProgress) => void = () => {};
   readonly log: string[] = [];
@@ -179,7 +190,7 @@ export class AssetLibrary {
   async load(renderer: WebGPURenderer, onProgress: (p: LoadProgress) => void): Promise<string[]> {
     this.renderer = renderer;
     this.onProgress = onProgress;
-    this.progress = { done: 0, total: 1, fraction: 0, current: this.manifestUrl, bytes: 0, failed: [] };
+    this.progress = { done: 0, total: 1, fraction: 0, current: this.manifestUrl, bytes: 0, downloadTotal: 0, stored: 0, failed: [] };
     this.emit();
     if (!(await this.loadManifest())) {
       // The player can retry or continue with procedural assets.
@@ -192,21 +203,86 @@ export class AssetLibrary {
     const tasks = this.planTasks();
     this.progress.done = 1;
     this.progress.total = 1 + tasks.length;
+    this.progress.downloadTotal = (await this.missing(tasks)).bytes;
     this.emit();
     await this.runTasks(tasks);
+    await this.pruneStore();
     return this.progress.failed;
   }
 
-  /** Fetch and parse manifest.json, with the same attempts as other files. */
+  /**
+   * What a load of this manifest needs from the network: the bytes and files not in the store yet.
+   * Loads the manifest (the stored copy when the network is slow). Null when the manifest cannot be read.
+   */
+  async inspect(): Promise<{ files: number; missingFiles: number; totalBytes: number; missingBytes: number } | null> {
+    if (!(await this.loadManifest())) return null;
+    const tasks = this.planTasks();
+    const miss = await this.missing(tasks);
+    const totalBytes = tasks.reduce((a, t) => a + (this.manifest.files?.[t.path]?.bytes ?? 0), 0);
+    return { files: tasks.length, missingFiles: miss.files, totalBytes, missingBytes: miss.bytes };
+  }
+
+  private async openStore(): Promise<AssetStore | null> {
+    if (!this.storeOpened) {
+      this.storeOpened = true;
+      this.store = await AssetStore.open();
+    }
+    return this.store;
+  }
+
+  private async missing(tasks: Task[]): Promise<{ files: number; bytes: number }> {
+    const store = await this.openStore();
+    let files = 0;
+    let bytes = 0;
+    for (const t of tasks) {
+      if (store && t.hash && (await store.has(assetHref(t.path, t.hash)))) continue;
+      files++;
+      bytes += this.manifest.files?.[t.path]?.bytes ?? 0;
+    }
+    return { files, bytes };
+  }
+
+  /** After a full load: drop stored files whose hash is not in the manifest any more. */
+  private async pruneStore() {
+    if (!this.store || this.progress.failed.length || !this.manifest.files) return;
+    const keep = new Set<string>();
+    for (const [path, f] of Object.entries(this.manifest.files)) keep.add(assetHref(path, f.hash));
+    for (const m of ['manifest.json', 'manifest-lite.json']) keep.add(assetHref(m));
+    const n = await this.store.prune(keep);
+    if (n) this.log.push(`store: removed ${n} old files`);
+  }
+
+  /**
+   * Fetch and parse the manifest, with the same attempts as other files. The manifest is always checked on the
+   * network (it holds the hashes). With a stored copy the wait is short, so a player with no network still starts.
+   */
   private async loadManifest(): Promise<boolean> {
-    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+    if (this.manifestReady) return true;
+    const store = await this.openStore();
+    const key = assetHref(this.manifestUrl);
+    const stored = store ? await store.get(key) : null;
+    const attempts = stored ? 1 : ATTEMPTS;
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
-        const buf = await this.download(this.manifestUrl, { cache: 'no-cache' }, false);
-        this.manifest = { ...EMPTY_MANIFEST, ...JSON.parse(new TextDecoder().decode(buf)) };
+        const buf = await this.download(this.manifestUrl, { cache: 'no-cache' }, false, stored ? 4000 : IDLE_MS);
+        const parsed = JSON.parse(new TextDecoder().decode(buf));
+        this.manifest = { ...EMPTY_MANIFEST, ...parsed };
+        this.manifestReady = true;
+        if (store) void store.put(key, buf, 'application/json');
         return true;
       } catch (err) {
         this.log.push(`manifest.json: attempt ${attempt} failed (${(err as Error).message})`);
-        if (attempt < ATTEMPTS) await new Promise((r) => setTimeout(r, 400 * attempt * attempt));
+        if (attempt < attempts) await new Promise((r) => setTimeout(r, 400 * attempt * attempt));
+      }
+    }
+    if (stored) {
+      try {
+        this.manifest = { ...EMPTY_MANIFEST, ...JSON.parse(new TextDecoder().decode(stored)) };
+        this.manifestReady = true;
+        this.log.push('manifest: using the stored copy (no network)');
+        return true;
+      } catch {
+        /* fall through */
       }
     }
     return false;
@@ -226,8 +302,10 @@ export class AssetLibrary {
       const tasks = this.planTasks();
       this.progress.total = 1 + tasks.length;
       this.progress.done = 1;
+      this.progress.downloadTotal = (await this.missing(tasks)).bytes;
       this.emit();
       await this.runTasks(tasks);
+      await this.pruneStore();
       return this.progress.failed;
     }
     const tasks = this.failed;
@@ -235,6 +313,7 @@ export class AssetLibrary {
     this.progress.done -= tasks.length;
     this.emit();
     await this.runTasks(tasks);
+    await this.pruneStore();
     return this.progress.failed;
   }
 
@@ -276,7 +355,7 @@ export class AssetLibrary {
     const add = (path: string | null | undefined, kind: FileKind, label: string) => {
       if (!path || seen.has(path)) return;
       seen.add(path);
-      tasks.push({ path, kind, label });
+      tasks.push({ path, kind, label, hash: m.files?.[path]?.hash });
     };
     add(m.hdri, 'hdri', 'Sky (HDRI)');
     for (const s of SURFACES) {
@@ -335,13 +414,13 @@ export class AssetLibrary {
   }
 
   /** Fetch with byte progress. The default fetch cache mode uses the browser HTTP cache. */
-  private async download(path: string, init: RequestInit = {}, track = true): Promise<ArrayBuffer> {
+  private async download(path: string, init: RequestInit = {}, track = true, idleMs = IDLE_MS): Promise<ArrayBuffer> {
     // Abort when no byte arrives for IDLE_MS (a stalled connection).
     const ctl = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const arm = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => ctl.abort(), IDLE_MS);
+      timer = setTimeout(() => ctl.abort(), idleMs);
     };
     try {
       arm();
@@ -372,15 +451,33 @@ export class AssetLibrary {
       }
       return out.buffer;
     } catch (err) {
-      if (ctl.signal.aborted) throw new Error(`no data for ${IDLE_MS / 1000} s`);
+      if (ctl.signal.aborted) throw new Error(`no data for ${idleMs / 1000} s`);
       throw err;
     } finally {
       clearTimeout(timer);
     }
   }
 
+  /** The bytes of a file: from the store when its hash is stored, else from the network (and then stored). */
+  private async fetchTask(t: Task): Promise<ArrayBuffer> {
+    const store = this.store;
+    if (store && t.hash) {
+      const key = assetHref(t.path, t.hash);
+      const hit = await store.get(key);
+      if (hit) {
+        this.progress.stored++;
+        return hit;
+      }
+      const buf = await this.download(`${t.path}?v=${t.hash}`);
+      // Store before the decoder takes the buffer (a transcoder worker can detach it).
+      if (!(await store.put(key, buf, mimeFor(t.path)))) this.log.push(`${t.path}: could not be stored`);
+      return buf;
+    }
+    return this.download(t.path);
+  }
+
   private async loadFile(t: Task): Promise<unknown> {
-    const buf = await this.download(t.path);
+    const buf = await this.fetchTask(t);
     if (t.kind === 'sound') return buf;
     if (t.kind === 'gltf') {
       // External buffers and images resolve relative to the file's folder.

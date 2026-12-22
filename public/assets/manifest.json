@@ -183,5 +183,231 @@
       "sounds/music.ogg",
       "sounds/music.mp3"
     ]
+  },
+  "files": {
+    "hdri/.gitkeep": {
+      "hash": "e3b0c44298fc",
+      "bytes": 0
+    },
+    "hdri/kloofendal_48d_partly_cloudy_puresky_2k.hdr": {
+      "hash": "5244534e9cf5",
+      "bytes": 5451493
+    },
+    "models/.gitkeep": {
+      "hash": "e3b0c44298fc",
+      "bytes": 0
+    },
+    "models/bike_enduro_dh.glb": {
+      "hash": "9d069286bc43",
+      "bytes": 457632
+    },
+    "models/birch_evolveduk.glb": {
+      "hash": "74273b4e6506",
+      "bytes": 426808
+    },
+    "models/conifer_sereib.glb": {
+      "hash": "14780d824fb3",
+      "bytes": 2201268
+    },
+    "models/dead_tree_trunk.glb": {
+      "hash": "4bda41296ad9",
+      "bytes": 1733848
+    },
+    "models/dry_branches_medium_01.glb": {
+      "hash": "cc3a7b513e81",
+      "bytes": 1884780
+    },
+    "models/fern_02.glb": {
+      "hash": "c1c600753187",
+      "bytes": 906200
+    },
+    "models/fern_polypody.glb": {
+      "hash": "08b3c90fd12d",
+      "bytes": 643764
+    },
+    "models/pine_roots.glb": {
+      "hash": "2e59e32381d5",
+      "bytes": 3679152
+    },
+    "models/pine_wenedi.glb": {
+      "hash": "ab9d06d5abd3",
+      "bytes": 747460
+    },
+    "models/rider_anims.glb": {
+      "hash": "080d95e60b29",
+      "bytes": 3171060
+    },
+    "models/rider_body.glb": {
+      "hash": "81020eb5e88b",
+      "bytes": 136000
+    },
+    "models/rider_mtb.glb": {
+      "hash": "ae1fc144fc75",
+      "bytes": 18460452
+    },
+    "models/rock_07.glb": {
+      "hash": "3fab11fb2321",
+      "bytes": 1437756
+    },
+    "models/rock_09.glb": {
+      "hash": "461e022f1f0e",
+      "bytes": 1408640
+    },
+    "models/rock_moss_set_01.glb": {
+      "hash": "7cce045c4be4",
+      "bytes": 1310708
+    },
+    "models/tree_stump_01.glb": {
+      "hash": "736dd9bce586",
+      "bytes": 1833392
+    },
+    "models/tree_stump_02.glb": {
+      "hash": "f9d55575c2dd",
+      "bytes": 1845196
+    },
+    "sounds/.gitkeep": {
+      "hash": "e3b0c44298fc",
+      "bytes": 0
+    },
+    "sounds/crowd.mp3": {
+      "hash": "66ddb396e53b",
+      "bytes": 180525
+    },
+    "sounds/crowd.ogg": {
+      "hash": "91e97a4cab61",
+      "bytes": 221792
+    },
+    "sounds/freehub.mp3": {
+      "hash": "25c2e0d7c31a",
+      "bytes": 120525
+    },
+    "sounds/freehub.ogg": {
+      "hash": "6c98cdad74a5",
+      "bytes": 125975
+    },
+    "sounds/land.mp3": {
+      "hash": "1b502d8d7066",
+      "bytes": 19917
+    },
+    "sounds/land.ogg": {
+      "hash": "4ae63d98ea69",
+      "bytes": 20029
+    },
+    "sounds/music.mp3": {
+      "hash": "134881e968b9",
+      "bytes": 2151925
+    },
+    "sounds/music.ogg": {
+      "hash": "5f0ab42efe1f",
+      "bytes": 2070635
+    },
+    "sounds/tyres.mp3": {
+      "hash": "0f823e4a4bcb",
+      "bytes": 240813
+    },
+    "sounds/tyres.ogg": {
+      "hash": "15dfd02a0cca",
+      "bytes": 163974
+    },
+    "sounds/wind.mp3": {
+      "hash": "97a254dbbcb6",
+      "bytes": 300525
+    },
+    "sounds/wind.ogg": {
+      "hash": "1e2d1c7cc439",
+      "bytes": 222282
+    },
+    "textures/.gitkeep": {
+      "hash": "e3b0c44298fc",
+      "bytes": 0
+    },
+    "textures/bark_albedo.ktx2": {
+      "hash": "c9690579c772",
+      "bytes": 210622
+    },
+    "textures/bark_nra.ktx2": {
+      "hash": "5a13db5e5df6",
+      "bytes": 1293304
+    },
+    "textures/dirt_albedo.ktx2": {
+      "hash": "8fe712e6a9a2",
+      "bytes": 906297
+    },
+    "textures/dirt_nra.ktx2": {
+      "hash": "3a698b660916",
+      "bytes": 5418137
+    },
+    "textures/forest_albedo.ktx2": {
+      "hash": "5679c281b5ed",
+      "bytes": 1029438
+    },
+    "textures/forest_nra.ktx2": {
+      "hash": "d7dcd0373203",
+      "bytes": 5591497
+    },
+    "textures/grass_albedo.ktx2": {
+      "hash": "fc8b631f2859",
+      "bytes": 1025718
+    },
+    "textures/grass_nra.ktx2": {
+      "hash": "0977c8f87e9c",
+      "bytes": 5368458
+    },
+    "textures/gravel_albedo.ktx2": {
+      "hash": "252dfbd63b4b",
+      "bytes": 961013
+    },
+    "textures/gravel_nra.ktx2": {
+      "hash": "c442adf8f09b",
+      "bytes": 5498970
+    },
+    "textures/leaves_albedo.ktx2": {
+      "hash": "09be7d5811da",
+      "bytes": 1001850
+    },
+    "textures/leaves_nra.ktx2": {
+      "hash": "e447b0299757",
+      "bytes": 5476133
+    },
+    "textures/mud_albedo.ktx2": {
+      "hash": "d7c8024e51a3",
+      "bytes": 819018
+    },
+    "textures/mud_nra.ktx2": {
+      "hash": "b7d0e0f13f17",
+      "bytes": 5365680
+    },
+    "textures/rock_albedo.ktx2": {
+      "hash": "f3793fec718a",
+      "bytes": 862829
+    },
+    "textures/rock_nra.ktx2": {
+      "hash": "4cb698b4c717",
+      "bytes": 5332989
+    },
+    "textures/slab_albedo.ktx2": {
+      "hash": "d12e0e4aa520",
+      "bytes": 82642
+    },
+    "textures/slab_nra.ktx2": {
+      "hash": "5069bcfd5bbd",
+      "bytes": 275326
+    },
+    "textures/trail_albedo.ktx2": {
+      "hash": "df7c18f7bb05",
+      "bytes": 915352
+    },
+    "textures/trail_nra.ktx2": {
+      "hash": "a5be3683fe06",
+      "bytes": 5506575
+    },
+    "textures/tread_albedo.ktx2": {
+      "hash": "dffc5b4bd13b",
+      "bytes": 54527
+    },
+    "textures/tread_nra.ktx2": {
+      "hash": "3597fd230865",
+      "bytes": 221198
+    }
   }
 }

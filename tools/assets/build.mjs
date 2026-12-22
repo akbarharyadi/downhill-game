@@ -101,6 +101,7 @@ async function main() {
   if (steps.has('hdri')) (await import('./hdri.mjs')).buildHdri(args);
   if (steps.has('audio')) (await import('./audio.mjs')).buildAudio(args);
   const m = writeManifest(args);
+  (await import('./hash.mjs')).writeFileHashes();
   console.log(`manifest.json: ${Object.keys(m.textures).length} texture sets, ${Object.values(m.models).flat().filter(Boolean).length} models, ${Object.keys(m.sounds).length} sounds`);
   checkSizes();
 }

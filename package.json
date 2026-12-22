@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && node tools/assets/hash.mjs && vite build",
     "preview": "vite preview",
+    "assets:hash": "node tools/assets/hash.mjs",
+    "icons": "node tools/icons.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

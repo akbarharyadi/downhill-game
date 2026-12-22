@@ -208,12 +208,16 @@ export class UI {
     $('loading-text').textContent = text;
   }
 
-  /** Download progress: bar, "3 / 12 files · 45% · 12.4 MB", current item. */
-  loadProgress(p: { done: number; total: number; fraction: number; current: string; bytes: number }) {
+  /**
+   * Load progress: bar, "3 / 12 files · 45%", current item. When files come over the network it shows
+   * "12.4 / 38.0 MB downloaded" (the update size); when everything is stored it shows only the file count.
+   */
+  loadProgress(p: { done: number; total: number; fraction: number; current: string; bytes: number; downloadTotal?: number }) {
     $('load-fill').style.width = `${Math.round(p.fraction * 100)}%`;
-    const mb = p.bytes > 0 ? ` · ${(p.bytes / 1048576).toFixed(1)} MB` : '';
+    const mb = (n: number) => (n / 1048576).toFixed(1);
+    const net = p.downloadTotal ? ` · ${mb(Math.min(p.bytes, p.downloadTotal))} / ${mb(p.downloadTotal)} MB downloaded` : p.bytes > 0 ? ` · ${mb(p.bytes)} MB` : '';
     const cur = p.current ? ` · ${p.current}` : '';
-    $('load-detail').textContent = `${p.done} / ${p.total} files · ${Math.round(p.fraction * 100)}%${mb}${cur}`;
+    $('load-detail').textContent = `${p.done} / ${p.total} files · ${Math.round(p.fraction * 100)}%${net}${cur}`;
   }
 
   /** Show failed files with Retry and Continue. Resolves true for retry. */

@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'public', 'assets');
 const full = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
 
-const lite = structuredClone(full);
+const lite = structuredClone(full); // (carries the `files` hash map of manifest.json; run hash.mjs after changing a file)
 // The detail maps (normal, roughness, occlusion) are most of the download: the game uses a flat one instead.
 for (const e of Object.values(lite.textures ?? {})) if (e) delete e.nra;
 // The new rider model is the largest model file: the old rider body is the fallback.

@@ -10,7 +10,9 @@
     <meta name="format-detection" content="telephone=no" />
     <meta name="description" content="Downhill: an arcade mountain-bike downhill racer in the browser." />
     <title>Downhill</title>
-    <link rel="icon" href="data:," />
+    <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
   </head>
   <body>
     <div id="app">
@@ -103,6 +105,13 @@
                 <label>Download set <select id="in-assets"><option value="full">Full</option><option value="lite">Lite</option></select></label>
               </div>
               <div class="ctl-note">The download set applies the next time the page loads.</div>
+            </div>
+            <div class="phone-box hidden" id="storage-settings">
+              <div class="row ctl-head"><b>Downloaded assets</b><span class="ctl-note" id="storage-status"></span></div>
+              <div class="row">
+                <button id="btn-clear-assets" class="small">Clear downloaded assets</button>
+              </div>
+              <div class="ctl-note" id="storage-note">The browser keeps the game files, so the next visit does not download them again.</div>
             </div>
             <div class="controls-box">
               <div class="row ctl-head"><b>Controls</b>
