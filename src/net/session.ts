@@ -129,6 +129,7 @@ export class NetSession {
       peer.on('open', (id) => {
         s.selfId = id;
         const conn = peer.connect(ROOM_PREFIX + code, { reliable: true, serialization: 'json' });
+        guardConnection(conn);
         s.hostConn = conn;
         conn.on('open', () => conn.send({ t: 'hello', name, v: PROTOCOL_VERSION } satisfies Msg));
         conn.on('data', (raw) => {
@@ -169,6 +170,7 @@ export class NetSession {
       c.close();
       return;
     }
+    guardConnection(c);
     this.pending.add(c);
     // A connection that sends no valid hello in 5 s is closed.
     const helloTimer = setTimeout(() => {
@@ -370,6 +372,24 @@ export class NetSession {
       /* already closed */
     }
   }
+}
+
+/**
+ * PeerJS decodes a raw message before our handler runs, and it throws on some bad input
+ * (for example the JSON text "null"). An uncaught throw would only log an error, but we drop the message quietly.
+ * This wraps a PeerJS internal; when the name is missing, nothing changes.
+ */
+function guardConnection(c: DataConnection) {
+  const o = c as unknown as { _handleDataMessage?: (e: unknown) => void };
+  const orig = o._handleDataMessage;
+  if (typeof orig !== 'function') return;
+  o._handleDataMessage = (e) => {
+    try {
+      orig.call(c, e);
+    } catch {
+      /* bad message: dropped */
+    }
+  };
 }
 
 export const AI_NAMES = ['Granite', 'Switchback', 'Loam Wolf', 'Ridge Runner', 'Scree', 'Pinecone'];
