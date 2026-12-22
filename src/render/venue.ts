@@ -52,7 +52,6 @@ const _z = new Vector3();
 const _up = new Vector3(0, 1, 0);
 const _m = new Matrix4();
 const _bb = new Box3();
-const _sh = new Matrix4();
 
 /** Matrix with the origin at `a`, local +X toward `b` (scaled by |ab| / refLen), local +Y as close to up as possible. */
 function spanMatrix(out: Matrix4, a: Vector3, b: Vector3, refLen: number): Matrix4 {
@@ -106,6 +105,7 @@ export class Venue {
   private footprints: { x0: number; x1: number; z0: number; z1: number }[] = [];
   /** Lines of sight to the board (track coordinates s and d, and absolute heights): no spectator stands in them. */
   private sight: { s0: number; d0: number; y0: number; s1: number; d1: number; y1: number }[] = [];
+  private arches: { s: number; y0: number; stretch: number }[] = [];
   private boardMode = 'none';
   private boardScore = 0;
   private pieces: { name: string; mx: number; mz: number; c: number; box: Box3 }[] = [];
@@ -857,22 +857,64 @@ export class Venue {
     banner(tr.finishS - 30, 1);
     done(fence, fencePosts, eyelets, ...banners);
 
-    // --- Split arches.
-    const arch = inst('split_arch', this.course.splits.length, true);
+    // --- Split arches. The beam and the banner stay level. Each arch has its own copy of the mesh: the legs are stretched (or
+    // shortened) to the ground on each side, and the arch moves along the track (up to 4 m) to the flattest place between its legs.
+    const archSrc = piece('split_arch');
     const archBanner = inst('split_arch_banner', this.course.splits.length, true);
-    for (const s of this.course.splits) {
-      // The legs stand 6.5 m apart: on a banked stretch a shear (y += m x) brings both legs to the ground. Local x is d.
+    let archMat: MeshStandardNodeMaterial | null = null;
+    if (archSrc) {
+      archMat = this.materials.get(archSrc.material as Material) ?? null;
+      if (!archMat) {
+        archMat = venueMaterial(archSrc.material as Material);
+        this.materials.set(archSrc.material as Material, archMat);
+        this.own.push(archMat);
+      }
+    }
+    for (const s0 of this.course.splits) {
+      let s = s0;
+      let cost = Infinity;
+      for (let o = -4; o <= 4; o += 0.5) {
+        const c = Math.abs(this.world.groundSD(s0 + o, 3.25) - this.world.groundSD(s0 + o, -3.25)) + 0.04 * Math.abs(o);
+        if (c < cost) {
+          cost = c;
+          s = s0 + o;
+        }
+      }
       const gl = this.world.groundSD(s, -3.25);
       const gr = this.world.groundSD(s, 3.25);
-      const m = Math.max(-0.8, Math.min(0.8, (gr - gl) / 6.5));
+      const y0 = (gl + gr) / 2;
       const p = tr.pointXZ(s, 0);
-      _m.makeRotationY(-tr.yawAt(s));
-      _m.multiply(_sh.set(1, 0, 0, 0, m, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1));
-      _m.setPosition(p.x, (gl + gr) / 2, p.z);
-      push(arch, _m);
+      _m.makeRotationY(-tr.yawAt(s)).setPosition(p.x, y0, p.z);
       push(archBanner, _m);
+      this.arches.push({ s, y0, stretch: Math.abs(gr - gl) / 2 });
+      if (!archSrc || !archMat) continue;
+      // The legs follow the ground: the vertices below the beam move by the height of the ground under them (linear across the arch).
+      const geo = archSrc.geometry.clone();
+      const pos = geo.getAttribute('position');
+      const out = new Float32Array(pos.count * 3);
+      const slope = (gr - gl) / 6.5;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        const y = pos.getY(i);
+        // x is d (local +X is d). The legs reach 0.05 m into the ground.
+        const drop = slope * x - 0.05;
+        out[i * 3] = x;
+        out[i * 3 + 1] = y + drop * Math.max(0, 1 - y / 3.2);
+        out[i * 3 + 2] = pos.getZ(i);
+      }
+      geo.setAttribute('position', new BufferAttribute(out, 3));
+      geo.computeBoundingSphere();
+      geo.computeBoundingBox();
+      this.own.push({ dispose: () => geo.dispose() } as Material);
+      const m = new Mesh(geo, archMat);
+      m.name = 'split_arch';
+      m.position.set(p.x, y0, p.z);
+      m.rotation.y = -tr.yawAt(s);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.group.add(m);
     }
-    done(arch, archBanner);
+    done(archBanner);
 
     // --- Flags at the edges of the crowd spots (wind from the `_wind` vertex attribute).
     const flagSrc = [piece('flag_feather'), piece('flag_rect')];
@@ -971,10 +1013,10 @@ export class Venue {
         deckPoke = Math.max(deckPoke, g - this.startY);
         deckLift = Math.max(deckLift, this.startY - g);
       }
-    // The split arches: the ground under the middle of the arch above or below the line between the legs.
-    const archMid = this.course.splits.map((s) => Math.abs(this.world.groundSD(s, 0) - (this.world.groundSD(s, -3.25) + this.world.groundSD(s, 3.25)) / 2));
+    // The split arches: the beam is level; a leg is stretched or shortened by at most this much to reach the ground.
+    const archStretch = Math.max(0, ...this.arches.map((a) => a.stretch));
     const r = (v: number) => Math.round(v * 100) / 100;
-    return { finishPokeMax: r(pokeMax), finishWorst: worst, finishLiftMax: r(liftMax), finishLiftWorst: worstLift, deckPoke: r(deckPoke), deckLift: r(deckLift), archMidMax: r(Math.max(0, ...archMid)) };
+    return { finishPokeMax: r(pokeMax), finishWorst: worst, finishLiftMax: r(liftMax), finishLiftWorst: worstLift, deckPoke: r(deckPoke), deckLift: r(deckLift), archLegStretchMax: r(archStretch) };
   }
 
   /** Debug: where the board screen stands (world centre and track coordinates). */
@@ -1001,6 +1043,7 @@ export class Venue {
       lamps: this.lamps.length,
       board: this.boardInfo(),
       boardMode: this.boardMode,
+      arches: this.arches.map((a) => ({ s: Math.round(a.s * 10) / 10, stretch: Math.round(a.stretch * 100) / 100 })),
       boardScore: this.boardScore,
       gateOpen: this.gateOpen,
       footprints: this.footprints,
