@@ -116,6 +116,16 @@ check('client split index out of range', parseClientMsg({ t: 'split', i: MAX_SPL
 check('client split index not whole', parseClientMsg({ t: 'split', i: 1.5, time: 60 }) === null);
 check('client split NaN or string time', parseClientMsg({ t: 'split', i: 1, time: NaN }) === null && parseClientMsg({ t: 'split', i: 1, time: '60' }) === null);
 check('client split negative time', parseClientMsg({ t: 'split', i: 1, time: -1 }) === null);
+// The assist flag (protocol 4).
+check('protocol version bumped for the assist flag', PROTOCOL_VERSION >= 4);
+check('finish carries the assist flag', (parseClientMsg({ t: 'finish', time: 200, score: 0, pen: 0, as: true }) as { as?: boolean } | null)?.as === true);
+check('finish without the flag is unassisted', (parseClientMsg({ t: 'finish', time: 200, score: 0, pen: 0 }) as { as?: boolean } | null)?.as === undefined);
+check('finish with a non-boolean flag is unassisted', (parseClientMsg({ t: 'finish', time: 200, score: 0, as: 'yes' }) as { as?: boolean } | null)?.as === undefined);
+check('client split carries the assist flag', (parseClientMsg({ t: 'split', i: 1, time: 50, pen: 0, as: true }) as { as?: boolean } | null)?.as === true);
+check('host split carries the assist flag', (parseHostMsg({ t: 'split', id: 'a', i: 0, time: 40, as: true }) as { as?: boolean } | null)?.as === true);
+check('host split without the flag', (parseHostMsg({ t: 'split', id: 'a', i: 0, time: 40 }) as { as?: boolean } | null)?.as === undefined);
+check('result row keeps the flag', sanitiseResults([{ ...p, time: 100, score: 0, as: true }])?.[0].as === true);
+check('result row with a bad flag is refused', sanitiseResults([{ ...p, time: 100, score: 0, as: 'x' }]) === null);
 check('host split ok', parseHostMsg({ t: 'split', id: 'a', i: 0, time: 40 })?.t === 'split');
 check('host split without id', parseHostMsg({ t: 'split', i: 0, time: 40 }) === null);
 check('host hot seat ok', (parseHostMsg({ t: 'hotseat', hot: { name: 'A<b>', time: 200 } }) as { hot?: { name: string } } | null)?.hot?.name === 'Ab');

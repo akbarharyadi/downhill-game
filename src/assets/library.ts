@@ -35,7 +35,7 @@ import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedu
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
 import { AssetStore, assetHref } from './store';
 import { verifyAsset } from './verify';
-import { cameraVelocity, leafShading, registerCutout, surfaceMaterial } from '../render/materials';
+import { cameraVelocity, leafShading, registerCutout, surfaceMaterial, withoutNodeRecord } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const ATTEMPTS = 3;
@@ -67,6 +67,11 @@ export interface SurfaceSet {
   scale: number;
   /** True when the set comes from files, false for the procedural fallback. */
   real: boolean;
+  /**
+   * The texture nodes of materials that read this set (registered by `surfaceTexture`). When the real files arrive after
+   * the game started, `swapSurface` puts them into these nodes: no material is built again.
+   */
+  nodes?: { albedo: { value: Texture }[]; nra: { value: Texture }[] };
 }
 
 /** Tree levels of detail: index 0 is the most detailed. Each level is a list of instanced parts. */
@@ -199,6 +204,15 @@ export class AssetLibrary {
   private inFlight = new Map<string, number>();
   private onProgress: (p: LoadProgress) => void = () => {};
   readonly log: string[] = [];
+  /** Background mode (a first visit): models and the sky are kept as bytes and decoded between runs; textures swap in live. */
+  private defer = false;
+  private deferred = new Map<string, { task: Task; buf: ArrayBuffer }>();
+  private deferredPending = 0;
+  /** Surfaces whose real textures arrived and wait for their swap (one per frame). */
+  private swapQueue: Surface[] = [];
+  private soundsPending = 0;
+  /** Called when something arrived in background mode. */
+  events: { onSounds?: () => void; onModelsReady?: () => void; onDone?: (failed: string[]) => void } = {};
 
   /**
    * Download the manifest and every file it lists. Resolves with the labels of
@@ -225,6 +239,131 @@ export class AssetLibrary {
     await this.runTasks(tasks);
     await this.pruneStore();
     return this.progress.failed;
+  }
+
+  /**
+   * First visit: start the downloads and return at once. The game runs on the procedural fallbacks (call `finalize()`
+   * after this). Textures swap in as they arrive (`tickUpgrades`, one surface per frame); models, the sky and sounds are
+   * kept and applied between runs (`applyDeferred`) so that no frame has to decode a large file.
+   * Returns false when the manifest cannot be read (the game then stays on the fallbacks).
+   */
+  async startBackground(renderer: WebGPURenderer, onProgress: (p: LoadProgress) => void): Promise<boolean> {
+    this.renderer = renderer;
+    this.onProgress = onProgress;
+    this.defer = true;
+    if (!(await this.loadManifest())) return false;
+    const tasks = this.planTasks().sort((a, b) => priority(a) - priority(b));
+    this.progress = { done: 0, total: tasks.length, fraction: 0, current: '', bytes: 0, downloadTotal: (await this.missing(tasks)).bytes, stored: 0, failed: [] };
+    this.deferredPending = tasks.filter((t) => t.kind === 'gltf' || t.kind === 'hdri').length;
+    this.soundsPending = tasks.filter((t) => t.kind === 'sound').length;
+    this.emit();
+    void this.runTasks(tasks).then(async () => {
+      await this.pruneStore();
+      this.events.onDone?.(this.progress.failed);
+    });
+    return true;
+  }
+
+  /** True when every model and the sky are downloaded and wait to be decoded (background mode). */
+  hasDeferredReady(): boolean {
+    return this.deferred.size > 0 && this.deferredPending <= 0;
+  }
+
+  /** True while files are still downloading or decoding in background mode. */
+  get backgroundBusy(): boolean {
+    return this.defer && this.progress.done < this.progress.total;
+  }
+
+  /**
+   * Decode the models and the sky that arrived in background mode, one file per turn, and build the model parts again
+   * (trees, rocks, scatter, bike, rider, sky). The caller then builds the world again. Call it when no run is going.
+   */
+  async applyDeferred(): Promise<boolean> {
+    const items = [...this.deferred.values()];
+    if (!items.length) return false;
+    this.deferred.clear();
+    for (const { task, buf } of items) {
+      try {
+        this.files.set(task.path, await this.decodeFile(task, buf));
+      } catch (err) {
+        this.log.push(`${task.path}: could not be decoded (${(err as Error).message})`);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    this.refreshModels();
+    return true;
+  }
+
+  /** Parts that model files replaced (procedural trees and rocks). */
+  private retired: InstancePart[] = [];
+
+  /** Free the parts that `applyDeferred` replaced. Call it after the world was built again from the new parts. */
+  releaseRetired() {
+    const live = new Set<unknown>();
+    for (const t of this.treeSpecies ?? []) for (const l of t.lods) for (const p of l) live.add(p.geometry), live.add(p.material);
+    for (const parts of this.scatterParts.values()) for (const l of parts) for (const p of l) live.add(p.geometry), live.add(p.material);
+    for (const p of this.retired) {
+      if (!live.has(p.geometry)) p.geometry.dispose();
+      if (!live.has(p.material) && !([...this.materials.values()] as unknown[]).includes(p.material)) p.material.dispose();
+    }
+    this.retired = [];
+  }
+
+  /** Build the parts that come from model files and the sky again (the surfaces are swapped live). */
+  private refreshModels() {
+    // The world that is on screen still uses the old parts: they are freed by `releaseRetired`, after the world is built again.
+    for (const t of this.treeSpecies ?? []) if (!t.real) for (const l of t.lods) this.retired.push(...l);
+    for (const parts of this.scatterParts.values()) for (const l of parts) this.retired.push(...l);
+    this.scatterParts.clear();
+    this.treeSpecies = this.buildTrees();
+    this.bikeTemplate = this.buildBikeTemplate();
+    for (const g of SCATTER_GROUPS) {
+      const parts = this.buildVariants(g);
+      if (parts.length) this.scatterParts.set(g, markShared(parts));
+    }
+    this.character = this.buildCharacter();
+    this.sky = this.buildSky();
+    this.log.push(`assets applied: trees ${this.treeSpecies.map((t) => t.id).join('+')}, bike ${this.bikeTemplate ? 'file' : 'procedural'}, rider ${this.character ? 'character' : 'procedural'}, sky ${this.sky.real ? 'HDRI' : 'procedural'}`);
+  }
+
+  /** Call once per frame. Swaps the real textures of one surface (when some arrived) into the materials. Returns true when it did. */
+  tickUpgrades(): boolean {
+    const s = this.swapQueue.shift();
+    return s !== undefined && this.swapSurface(s);
+  }
+
+  /** Put the real textures of a surface that used the procedural fallback into the nodes that read it. */
+  private swapSurface(s: Surface): boolean {
+    const set = this.surfaces.get(s);
+    const e = this.manifest.textures?.[s];
+    if (!set || set.real || !e?.albedo) return false;
+    const albedo = this.files.get(e.albedo) as Texture | undefined;
+    const nra = e.nra ? (this.files.get(e.nra) as Texture | undefined) : flatNra();
+    if (!albedo || !nra) return false;
+    set.albedo = albedo;
+    set.nra = nra;
+    set.real = true;
+    for (const n of set.nodes?.albedo ?? []) n.value = albedo;
+    for (const n of set.nodes?.nra ?? []) n.value = nra;
+    return true;
+  }
+
+  /** A file arrived in background mode: queue its surface, count the sounds and the models. */
+  private noteLoaded(t: Task, ok: boolean) {
+    if (!this.defer) return;
+    if (t.kind === 'gltf' || t.kind === 'hdri') {
+      this.deferredPending--;
+      if (this.deferredPending <= 0 && this.deferred.size > 0) this.events.onModelsReady?.();
+    } else if (t.kind === 'sound') {
+      this.soundsPending--;
+      if (this.soundsPending <= 0) this.events.onSounds?.();
+    } else if (ok) {
+      for (const s of SURFACES) {
+        const e = this.manifest.textures?.[s];
+        if (!e || (e.albedo !== t.path && e.nra !== t.path)) continue;
+        if (this.files.has(e.albedo!) && (!e.nra || this.files.has(e.nra)) && !this.swapQueue.includes(s)) this.swapQueue.push(s);
+      }
+    }
   }
 
   /**
@@ -419,7 +558,8 @@ export class AssetLibrary {
         let ok = false;
         for (let attempt = 1; attempt <= ATTEMPTS && !ok; attempt++) {
           try {
-            this.files.set(t.path, await this.loadFile(t));
+            const v = await this.loadFile(t);
+            if (v !== DEFERRED) this.files.set(t.path, v);
             ok = true;
           } catch (err) {
             this.log.push(`${t.path}: attempt ${attempt} failed (${(err as Error).message})`);
@@ -432,6 +572,7 @@ export class AssetLibrary {
           this.failed.push(t);
           this.progress.failed.push(t.label);
         }
+        this.noteLoaded(t, ok);
         this.emit();
       }
     };
@@ -524,6 +665,11 @@ export class AssetLibrary {
 
   private async loadFile(t: Task): Promise<unknown> {
     const got = await this.fetchTask(t);
+    // Background mode: models and the sky wait as bytes; they are decoded between runs.
+    if (this.defer && (t.kind === 'gltf' || t.kind === 'hdri')) {
+      this.deferred.set(t.path, { task: t, buf: got.buf });
+      return DEFERRED;
+    }
     try {
       return await this.decodeFile(t, got.buf);
     } catch (err) {
@@ -614,10 +760,12 @@ export class AssetLibrary {
     const albedo = entry?.albedo ? (this.files.get(entry.albedo) as Texture | undefined) : undefined;
     const nra = entry?.nra ? (this.files.get(entry.nra) as Texture | undefined) : undefined;
     if (albedo && nra) return { albedo, nra, scale: entry?.scale ?? FALLBACK[s].scale, real: true };
-    // The Lite set has the colour map only: flat normal, mid roughness and no occlusion.
-    if (albedo) return { albedo, nra: flatNra(), scale: entry?.scale ?? FALLBACK[s].scale, real: true };
+    // The Lite set has the colour map only: flat normal, mid roughness and no occlusion. When the manifest has a detail
+    // map that did not arrive yet (background mode), the set is not real: `swapSurface` puts both maps in when it does.
+    if (albedo) return { albedo, nra: flatNra(), scale: entry?.scale ?? FALLBACK[s].scale, real: !entry?.nra };
+    // The scale of the manifest also applies to the fallback, so a later swap of the real files does not change the mapping.
     const p = this.procedural(FALLBACK[s].kind);
-    return { albedo: p.albedo!, nra: p.nra, scale: FALLBACK[s].scale, real: false };
+    return { albedo: p.albedo!, nra: p.nra, scale: entry?.scale ?? FALLBACK[s].scale, real: false };
   }
 
   surface(s: Surface): SurfaceSet {
@@ -630,7 +778,7 @@ export class AssetLibrary {
   material(s: Surface): Material {
     const cached = this.materials.get(s);
     if (cached) return cached;
-    const m = surfaceMaterial(this.surface(s));
+    const m = withoutNodeRecord(() => surfaceMaterial(this.surface(s)));
     m.userData.shared = true;
     this.materials.set(s, m);
     return m;
@@ -879,6 +1027,21 @@ export class AssetLibrary {
     return { root, pivot, bike, wheels: [wr, wf], body, pivotHeight: PIVOT_Y, steer: get('Steer'), wheelRadius: tpl.userData.wheelRadius as number, contacts };
   }
 
+  /** Which parts are real and which are procedural (the debug hook and the checks of the background mode). */
+  debugState() {
+    return {
+      surfacesReal: SURFACES.filter((s) => this.surfaces.get(s)?.real).length,
+      surfaces: SURFACES.length,
+      trees: this.treeSpecies?.map((t) => t.id) ?? [],
+      bike: !!this.bikeTemplate,
+      rider: !!this.character,
+      sky: !!this.sky?.real,
+      deferred: this.deferred.size,
+      queued: this.swapQueue.length,
+      progress: { done: this.progress.done, total: this.progress.total, bytes: this.progress.bytes },
+    };
+  }
+
   /** Sizes and triangle counts of the loaded models, for the debug hook. */
   debugInfo() {
     const sz = (parts: InstancePart[]) =>
@@ -945,7 +1108,7 @@ function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number, sat
   const skyUp = vec3(0, 1, 0).transformDirection(cameraViewMatrix);
   m.normalNode = up > 0 ? mix(normalViewGeometry, skyUp, up).normalize() : normalViewGeometry;
   // Trees (up = 0): sway of the crown and flutter; ferns: a smaller sway. Both glow when backlit.
-  leafShading(m, up === 0 ? { sway: 0.08, ref: 12, flutter: 0.015, glow: 0.07 } : { sway: 0.04, ref: 0.8, flutter: 0.01, glow: 0.05 });
+  leafShading(m, up === 0 ? { sway: 0.08, ref: 12, flutter: 0.015, glow: 0.07 } : { sway: 0.04, ref: 0.8, flutter: 0.01, glow: 0.05, push: 0.55 });
   m.mrtNode = mrt({ velocity: cameraVelocity() });
   return m;
 }
@@ -1137,4 +1300,22 @@ function markShared(variants: InstancePart[][]): InstancePart[][] {
       p.material.userData.shared = true;
     }
   return variants;
+}
+
+/** What a deferred file returns from loadFile: the bytes wait for `applyDeferred`. */
+const DEFERRED = Symbol('deferred');
+
+/** Download order in background mode: the ground textures first (they show at once), then sounds, bike, rider, trees, sky, scatter. */
+const SURFACE_ORDER = ['trail', 'forest', 'dirt', 'grass', 'rock', 'gravel', 'mud', 'leaves', 'bark', 'tread', 'slab'];
+function priority(t: Task): number {
+  if (t.kind === 'texture' || t.kind === 'texture-linear') {
+    const i = SURFACE_ORDER.findIndex((s) => t.label.startsWith(`${s} `));
+    return i < 0 ? 15 : i;
+  }
+  if (t.kind === 'sound') return t.label.includes('music') ? 80 : 20;
+  if (t.label === 'Bike') return 30;
+  if (t.label.startsWith('Rider')) return 31;
+  if (t.label.startsWith('Tree')) return 35;
+  if (t.kind === 'hdri') return 36;
+  return 50;
 }

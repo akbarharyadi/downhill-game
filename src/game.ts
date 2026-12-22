@@ -1,6 +1,7 @@
 import { Vector3 } from 'three/webgpu';
 import { Track, TRACK_STEP } from './track/track';
 import { World } from './render/world';
+import { recordSurfaceNodes } from './render/materials';
 import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
@@ -26,6 +27,12 @@ import { MotionWatch, REF_FLOOR, believedTime, checkHit, checkSplit, creditedPro
 import type { HitData, HotSeatInfo } from './net/protocol';
 import type { GameMode } from './physics/tuning';
 import { RaceRun } from './race/run';
+import { Juice, juiceQuality } from './render/juice';
+import { applyAssists, isAssisted, parseAssists, washWarning, PRESETS, type Assists } from './race/assist';
+import { dailyKeyOfText, dailySeed, dailySeedText, dayKey } from './race/daily';
+import type { Challenge } from './race/link';
+import { parseSeedText } from './race/seedtext';
+import { DailyHub } from './ui/dailyHub';
 import { loadHotSeat } from './race/records';
 import { ACTIONS, bindKey, bindPad, bindingText, keyAllowed, keyConflict, keyName, resetBindings, saveBindings, swapKey, type Action } from './input/bindings';
 import type { Device } from './input/input';
@@ -35,7 +42,7 @@ import { UI } from './ui/ui';
 import { NetSession, AI_NAMES, DEFAULT_BROKER } from './net/session';
 import { SnapshotBuffer } from './net/interp';
 import { decodePose, encodePose, type NetState, type PlayerInfo, type ResultRow } from './net/protocol';
-import { Rng, hashSeed } from './util/rng';
+import { Rng } from './util/rng';
 import { clamp } from './util/math';
 
 type Phase = 'boot' | 'menu' | 'lobby' | 'countdown' | 'race' | 'results';
@@ -52,6 +59,8 @@ interface RiderEntry {
   pose: RiderPose;
   buffer?: SnapshotBuffer;
   finishTime: number | null;
+  /** The rider uses assists that change the controls (ours from the settings, a remote rider's from its messages). */
+  assisted: boolean;
   score: number;
   lastStateAt: number;
   /** Host: the most progress (track s) that this remote rider could really have made. */
@@ -86,6 +95,10 @@ interface Settings {
   tips: boolean;
   /** Personal-best and leader ghosts in Race. */
   ghosts: boolean;
+  /** Riding assists (Race). */
+  assists: Assists;
+  /** Blue and orange split colours with signs. */
+  colorBlind: boolean;
 }
 
 const STEP = 1 / 120;
@@ -96,9 +109,7 @@ const RACE_COUNTDOWN = 6.3;
 const RIDER_NAMES = ['Rider', 'Shredder', 'Dropper', 'Flowline'];
 
 export function parseSeed(text: string): number {
-  const t = text.trim().toUpperCase();
-  if (/^\d{1,9}$/.test(t)) return Number(t);
-  return hashSeed(t || 'DOWNHILL');
+  return parseSeedText(text);
 }
 
 function randomSeedText(): string {
@@ -113,6 +124,7 @@ export class Game {
   private world: World | null = null;
   private atmosphere: Atmosphere | null = null;
   private impostors: (Impostor | null)[] | undefined = undefined;
+  private impostorTrees: unknown = null;
   /** Debug and screenshot hook: a fixed camera in track coordinates (s, d, height) looking at another point. */
   private debugCam: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null = null;
   /** Debug and screenshot hook: camera beside the local rider (metres to the right, up, ahead). */
@@ -189,6 +201,22 @@ export class Game {
   /** A rebinding in progress in Settings. */
   private rebinding: { action: Action; slot: number; device: 'keyboard' | 'gamepad'; until: number } | null = null;
   private lastCountBeep = 99;
+  /** The daily, challenge, share and assist parts of the menu and the results. */
+  private hub!: DailyHub;
+  /** What the current solo Race is: the daily day, a challenge, the assists locked at the start. */
+  private soloRun: { daily: string | null; challenge: Challenge | null; seedText: string } | null = null;
+  private runAssists: Assists = { ...PRESETS.pro };
+  private washAt = 0;
+  private challengeNext: Challenge | null = null;
+  /** Roost, landing dust, fern bend and camera shake. */
+  private juice!: Juice;
+  private roughUntil = 0;
+  /** Background assets: the models are being applied (decoded, then the world is built again). */
+  private upgrading: Promise<void> | null = null;
+  /** The models changed while a room or a race was on: the world is built again at the next menu or results screen. */
+  private worldPending = false;
+  /** Frees the texture nodes of the current world (see recordSurfaceNodes). */
+  private releaseNodes: (() => void) | null = null;
 
   constructor(
     private r: Renderer,
@@ -210,6 +238,26 @@ export class Game {
 
   start() {
     this.bindUi();
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this;
+    this.hub = new DailyHub({
+      assists: this.settings.assists,
+      get colorBlind() {
+        return self.settings.colorBlind;
+      },
+      set colorBlind(v: boolean) {
+        self.settings.colorBlind = v;
+      },
+      save: () => this.saveSettings(),
+      startDaily: () => this.startDaily(),
+      startChallenge: (ch) => this.startChallenge(ch),
+      seedText: () => this.ui.el.seed.value || this.settings.seed,
+      track: () => this.track,
+      riderName: () => this.playerName(),
+    });
+    this.hub.bind();
+    this.juice = new Juice(juiceQuality(this.settings.quality));
+    this.r.scene.add(this.juice.group);
     this.buildTrack(parseSeed(this.settings.seed));
     this.phase = 'menu';
     this.ui.show('menu');
@@ -234,6 +282,10 @@ export class Game {
       mode: saved.mode === 'h2h' ? 'h2h' : 'race',
       tips: saved.tips ?? true,
       ghosts: saved.ghosts ?? true,
+      // A new player starts on Normal (the wash-out warning on). A player with saved settings from before assists existed keeps
+      // the old behaviour: every assist off, no warning, until they choose a preset.
+      assists: saved.assists === undefined && Object.keys(saved).length > 0 ? { ...PRESETS.pro } : saved.assists === undefined ? { ...PRESETS.normal } : parseAssists(saved.assists),
+      colorBlind: saved.colorBlind === true,
     };
   }
 
@@ -301,6 +353,7 @@ export class Game {
     e.quality.addEventListener('change', () => {
       s.quality = (e.quality.value as QualityLevel) || 'medium';
       this.r.setQuality(qualityPreset(s.quality));
+      this.juice?.setQuality(juiceQuality(s.quality));
       // The textures are decoded already: a different texture detail (mip skip) applies on the next load.
       // The crowd files are not loaded when the quality at load time had no crowd: a quality with a crowd needs a reload.
       const needsCrowdFiles = this.assets.skipCrowd && crowdBudget(this.r.quality) !== null;
@@ -542,8 +595,15 @@ export class Game {
     if (!force && this.track && this.track.seed === seed >>> 0 && this.world) return;
     const t0 = performance.now();
     this.world?.dispose();
+    this.releaseNodes?.();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
+    // The far-tree pictures belong to the tree species they were made from: new species need new pictures.
+    if (this.impostors !== undefined && this.impostorTrees !== this.assets.trees()) {
+      for (const i of this.impostors) i?.dispose();
+      this.impostors = undefined;
+    }
     if (this.impostors === undefined) {
+      this.impostorTrees = this.assets.trees();
       this.impostors = this.assets.trees().map((sp) => {
         try {
           return bakeImpostor(this.r.renderer, sp);
@@ -553,7 +613,12 @@ export class Game {
         }
       });
     }
+    const stopRecord = recordSurfaceNodes();
     this.world = new World(this.track, this.assets, this.r.quality.world, this.impostors);
+    this.releaseNodes = stopRecord();
+    // Models that arrived in background mode are in this world now: the parts they replaced can go.
+    this.worldPending = false;
+    this.assets.releaseRetired();
     this.r.scene.add(this.world.group);
     this.atmosphere?.dispose();
     this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere, this.r.haze);
@@ -607,9 +672,84 @@ export class Game {
     return this.settings.name;
   }
 
+  /** Today's daily: the seed field shows the daily seed, the mode is Race, and the result is recorded as ranked or practice. */
+  private startDaily() {
+    this.hub.dismissChallenge();
+    this.ui.el.seed.value = dailySeedText(dayKey(Date.now()));
+    this.ui.el.modeRace.checked = true;
+    this.ui.el.modeRace.dispatchEvent(new Event('change'));
+    this.startSolo();
+  }
+
+  /** A friend's challenge: their seed (the daily seed when they rode the daily), Race mode, their ghost as the target. */
+  private startChallenge(ch: Challenge) {
+    this.challengeNext = ch;
+    this.ui.el.seed.value = ch.day && dailySeed(ch.day) === ch.seed ? dailySeedText(ch.day) : `#${ch.seed}`;
+    this.ui.el.modeRace.checked = true;
+    this.ui.el.modeRace.dispatchEvent(new Event('change'));
+    this.startSolo();
+  }
+
+  /** Background assets: models and the sky that arrived are applied between runs, never during one. */
+  private maybeUpgradeWorld(): Promise<void> | null {
+    if (!this.upgrading && this.assets.hasDeferredReady()) {
+      this.upgrading = this.upgradeWorld().finally(() => {
+        this.upgrading = null;
+      });
+    }
+    return this.upgrading;
+  }
+
+  /** True when no run is on and no room is open: the world may be built again. */
+  private canRebuildWorld() {
+    return !this.net && (this.phase === 'menu' || this.phase === 'results');
+  }
+
+  /** Build the world again from the new models, and free what they replaced. */
+  private rebuildWorld() {
+    this.buildTrack(this.track.seed, true);
+  }
+
+  /** Counts the solo starts that wait for a model upgrade: a newer one, or a room, cancels the older. */
+  private soloToken = 0;
+
+  private async upgradeWorld() {
+    this.ui.downloadChip('Loading the new models…', 1);
+    try {
+      await this.assets.applyDeferred();
+      this.r.setEnvironment(this.assets);
+      // The player may have started a room or a race while the files decoded: then the world waits for the next menu.
+      if (this.canRebuildWorld()) this.rebuildWorld();
+      else this.worldPending = true;
+    } catch (err) {
+      console.warn('[downhill] applying the downloaded models failed', err);
+    }
+    this.ui.downloadChip(this.assets.backgroundBusy ? 'Downloading…' : null, 1);
+  }
+
   private startSolo() {
+    // Models that arrived while the player rode are applied before the next run.
+    const up = this.maybeUpgradeWorld();
+    if (up) {
+      this.ui.toast('Loading the new models…', 2);
+      // The solo start goes on only when the player is still where they were (not in a room or a race meanwhile).
+      const phase = this.phase;
+      const token = ++this.soloToken;
+      void up.then(() => {
+        if (token === this.soloToken && this.phase === phase && !this.net) this.startSolo();
+      });
+      return;
+    }
+    this.soloToken++;
     this.leaveNet();
-    this.buildTrack(parseSeed(this.ui.el.seed.value || this.settings.seed));
+    const seedText = (this.ui.el.seed.value || this.settings.seed).trim();
+    const seed = parseSeed(seedText);
+    // A challenge applies to its own seed only. The daily counts when the seed text is today's.
+    const ch = this.challengeNext ?? (this.hub.challenge && this.hub.challenge.seed === seed ? this.hub.challenge : null);
+    this.challengeNext = null;
+    const dk = dailyKeyOfText(seedText);
+    this.soloRun = { daily: dk !== null && dk === dayKey(Date.now()) ? dk : null, challenge: ch && ch.seed === seed ? ch : null, seedText };
+    this.buildTrack(seed);
     this.selfId = 'me';
     const players: PlayerInfo[] = [{ id: 'me', name: this.playerName(), slot: 0 }];
     for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
@@ -675,24 +815,33 @@ export class Game {
       },
       state: (id, st) => this.onRemoteState(id, st),
       canFinish: (id, time, pen) => this.acceptFinish(id, time, pen),
-      finish: (id, time, score) => {
+      finish: (id, time, score, assisted) => {
         const e = this.riders.find((r) => r.id === id);
         if (e && e.finishTime === null) {
+          if (e.kind === 'remote' && !e.isAi) e.assisted = assisted;
           e.finishTime = time;
           e.score = score;
           if (e.kind === 'remote') this.race?.finished(e, time);
         }
       },
       canSplit: (id, i, time, pen) => this.acceptSplit(id, i, time, pen),
-      split: (id, i, time) => {
+      split: (id, i, time, assisted) => {
         const e = this.riders.find((r) => r.id === id);
-        if (e && e.kind === 'remote') this.race?.remoteSplit(id, e.name, i, time, this.local);
+        if (e && e.kind === 'remote') {
+          if (!e.isAi && assisted) e.assisted = true;
+          this.race?.remoteSplit(id, e.name, i, time, this.local);
+        }
       },
       hotseat: (hot) => {
         this.race?.setRoomHotSeat(hot);
       },
       results: (rows, final) => {
         this.hostRows = rows;
+        // The host knows who rides with assists: a client that missed a split still learns it here.
+        for (const row of rows) {
+          const e = this.riders.find((r) => r.id === row.id);
+          if (e && e.kind === 'remote' && !e.isAi && row.as) e.assisted = true;
+        }
         this.resultsFinal = final;
         if (this.phase === 'results') this.showResults();
       },
@@ -781,9 +930,14 @@ export class Game {
 
   private setupRace(players: PlayerInfo[], simulateAi: boolean, countdown?: number, mode: GameMode = this.mode) {
     this.clearRace();
+    // A room race is not a solo run: the daily, the challenge and the seed text of the last solo run do not apply.
+    if (this.net) this.soloRun = null;
     this.mode = mode;
     this.ui.setMode(mode);
     const race = mode === 'race';
+    // The assists are fixed for the whole run.
+    this.runAssists = race ? { ...this.settings.assists } : { ...PRESETS.pro };
+    this.ui.setAssisted(race && isAssisted(this.runAssists));
     countdown ??= race ? RACE_COUNTDOWN : COUNTDOWN;
     const tr = this.track;
     const profiles = makeAiProfiles(tr.seed, 6);
@@ -801,6 +955,7 @@ export class Game {
         view,
         pose: emptyPose(),
         finishTime: null,
+        assisted: p.id === this.selfId && race && isAssisted(this.runAssists),
         score: 0,
         lastStateAt: performance.now(),
         credS: tr.startS,
@@ -853,7 +1008,10 @@ export class Game {
         ghosts: this.settings.ghosts,
         tips: this.settings.tips,
         solo: !net,
-        sendSplit: net ? (id, i, time, pen) => !this.hostLost && net.sendSplit(id, i, time, pen) : undefined,
+        assists: this.runAssists,
+        daily: !net ? this.soloRun?.daily ?? null : null,
+        challenge: !net ? this.soloRun?.challenge ?? null : null,
+        sendSplit: net ? (id, i, time, pen, assisted) => !this.hostLost && net.sendSplit(id, i, time, pen, assisted) : undefined,
       });
       if (net?.isHost) this.startReference(tr.seed);
       for (const r of this.riders) {
@@ -1028,6 +1186,8 @@ export class Game {
         this.r.camera.layers.enable(HELMET_LAYER);
         this.r.setHelmetLens(false);
       }
+      this.hub.tickMenu(now);
+      this.juice.update(dt, null);
       this.cam.flyover(this.clock, dt);
       this.r.followSun(this.r.camera.position);
       this.audio.update(0, false, true, false, false);
@@ -1035,6 +1195,10 @@ export class Game {
     } else if (!this.paused) {
       this.updateRace(dt * this.debugSpeed, now);
     }
+    // First visit: real textures swap in one surface per frame, and only when the frame is not slow.
+    if (dt < 0.03) this.assets.tickUpgrades();
+    if (this.canRebuildWorld() && this.worldPending) this.rebuildWorld();
+    else if (this.phase === 'menu') this.maybeUpgradeWorld();
     this.ui.tick(dt);
     if (this.debugCam) {
       const c = this.debugCam;
@@ -1055,6 +1219,7 @@ export class Game {
       this.r.camera.position.set(p.x - fz * c.right + fx * c.ahead, p.y + c.up, p.z + fx * c.right + fz * c.ahead);
       this.r.camera.lookAt(p.x, p.y + 0.9, p.z);
     }
+    this.juice.applyShake(this.r.camera, dt);
     this.r.camera.updateMatrixWorld();
     // A camera jump (respawn, reset) gives one frame of huge motion vectors: no blur on that frame.
     if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
@@ -1063,7 +1228,15 @@ export class Game {
     this.venue?.update(dt, this.r.camera, this.local?.pose.s ?? -1e9, this.phase === 'race');
     this.atmosphere?.update(this.r.camera, this.riders, this.phase === 'race' || this.phase === 'results' ? dt : 0);
     this.r.render();
+    // Boot timing (time since the navigation started): the first frames of the game are drawn.
+    if (this.frames < 3) {
+      this.frames++;
+      const b = (window as unknown as { __boot?: Record<string, number> }).__boot;
+      if (b) b[`frame${this.frames}`] = Math.round(performance.now());
+    }
   }
+
+  private frames = 0;
 
   /** Debug: simulation speed-up for the browser checks (1 = real time). */
   private debugSpeed = 1;
@@ -1116,6 +1289,8 @@ export class Game {
         else this.audio.play('beep', 2);
         this.venue?.startBeep(beeps + 1, beeps, 'GO');
         this.race?.start(local);
+        const bootStats = (window as unknown as { __boot?: Record<string, number> }).__boot;
+        if (bootStats && bootStats.go === undefined) bootStats.go = Math.round(performance.now());
         this.ui.countdown('GO!');
         setTimeout(() => this.ui.countdown(''), 700);
       } else {
@@ -1149,7 +1324,7 @@ export class Game {
         if (r.kind === 'ai') inp = r.ctl!.update(STEP);
         else if (r.sim.finished) inp = this.coastInput();
         else if (this.autopilotOn && this.autopilot) inp = this.autopilot.update(STEP);
-        else inp = input;
+        else inp = r.kind === 'local' && racing ? applyAssists(this.runAssists, input, r.sim, this.track) : input;
         if (r.sim.crashed) this.debugHeld.delete(r.id);
         const held = this.debugHeld.size > 0 && this.debugHeld.has(r.id);
         r.sim.step(inp, STEP, locked || held);
@@ -1161,6 +1336,11 @@ export class Game {
       if (!locked && !racing) this.contactStep(now);
     }
     if (steps === 10) this.acc = 0;
+    if (racing && this.phase === 'race' && this.runAssists.warn && local?.sim && washWarning(local.sim) && now - this.washAt > 900) {
+      this.washAt = now;
+      this.input.rumble(0.6, 0.8, 160);
+      this.ui.washFlash();
+    }
 
     // Poses: own riders from the sim, remote ones from the snapshot buffer.
     for (const r of this.riders) {
@@ -1264,8 +1444,27 @@ export class Game {
     }
 
     this.dropSilentPeers(now);
+    this.updateJuice(dt, now);
     this.updateHud(now);
     this.updateResults(dt);
+  }
+
+  /** Roost, dust and the bend of the ferns follow the local rider; they stop when nothing rides. */
+  private updateJuice(dt: number, now: number) {
+    const l = this.local;
+    const sim = l?.sim;
+    if (!l || !sim || this.phase === 'countdown' || sim.finished) {
+      this.juice.update(dt, null);
+      return;
+    }
+    this.juice.update(dt, {
+      pose: l.pose,
+      brake: this.frameInput.brake,
+      bank: this.track.bankAt(sim.s),
+      steer: this.frameInput.steer,
+      slide: sim.slide,
+      rough: now < this.roughUntil,
+    });
   }
 
   private coastInput(): RiderInput {
@@ -1294,7 +1493,7 @@ export class Game {
         if (isLocal) {
           this.ui.toast(`FINISH!  ${formatSplit(r.finishTime)}`, 2.5);
           this.audio.play('beep', 2);
-          this.net?.sendFinish(this.raceTime, r.score, pen);
+          this.net?.sendFinish(this.raceTime, r.score, pen, r.assisted);
         }
         this.race?.finished(r, r.finishTime);
         continue;
@@ -1305,6 +1504,12 @@ export class Game {
         case 'land':
           r.view.impact(ev.impact / 12);
           this.audio.play('land', ev.impact / 12);
+          this.juice.landing(r.pose, ev.impact);
+          if (ev.impact > 9) {
+            // A big landing: a deep thump and a short shake of the camera.
+            this.juice.shake(clamp((ev.impact - 7) / 10, 0.2, 1));
+            this.audio.thump(clamp((ev.impact - 7) / 10, 0.3, 1));
+          }
           this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
           this.helmetCam.kick(clamp(ev.impact / 14, 0, 1));
           this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
@@ -1333,6 +1538,7 @@ export class Game {
           this.ui.trick('Dab!', null, true);
           break;
         case 'roughBrake':
+          this.roughUntil = performance.now() + 500;
           this.input.rumble(0.2, 0.75, 110);
           break;
         case 'style':
@@ -1765,6 +1971,7 @@ export class Game {
       name: r.name,
       slot: r.slot,
       ai: r.isAi,
+      ...(r.assisted ? { as: true } : {}),
       time: r.finishTime,
       score: r.kind === 'remote' ? r.score : r.sim?.totalScore ?? r.score,
     }));
@@ -1805,7 +2012,8 @@ export class Game {
     if (this.net?.isHost && !this.hostLost && this.mode === 'race') {
       // The room's hot seat: the best finisher across the room's races.
       for (const r of this.riders) {
-        if (r.finishTime === null || (this.roomHot && this.roomHot.time <= r.finishTime)) continue;
+        // An assisted run never takes the hot seat.
+        if (r.finishTime === null || r.assisted || (this.roomHot && this.roomHot.time <= r.finishTime)) continue;
         this.roomHot = { name: r.name, time: r.finishTime };
         this.net.publishHotSeat(this.roomHot);
         this.race?.setRoomHotSeat(this.roomHot);
@@ -1825,7 +2033,12 @@ export class Game {
     const rows = this.isOwner() || !this.hostRows ? this.localRows() : this.hostRows;
     const canRestart = this.isOwner();
     this.race?.updateResultHot();
-    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, this.race ? { hot: this.race.resultHot, pb: this.race.resultPb } : undefined);
+    const race = this.race;
+    const dk = this.soloRun?.daily ?? null;
+    // In a room the seed is the room's: the host's own text, or the number for a guest.
+    const seedText = this.soloRun?.seedText ?? (this.net && !this.net.isHost ? String(this.track.seed) : this.ui.el.seed.value || this.settings.seed);
+    if (race) this.hub.setRun(race.lastRun ? race : null, this.track.seed, seedText, this.net ? null : dk);
+    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, race ? { hot: race.resultHot, pb: race.resultPb, challenge: race.resultChallenge, assisted: race.assisted, daily: race.lastRun && !this.net ? this.hub.dailyLine(race.daily, dk, race.assisted) : '', canShare: !!race.lastRun } : undefined);
   }
 
   // ================================================================== debug / test hooks
@@ -1938,6 +2151,8 @@ export class Game {
       },
       venueSkinned: (n: number) => this.venue?.debugSkinned(n),
       venueGround: () => this.venue?.groundReport() ?? null,
+      assetState: () => this.assets.debugState(),
+      juice: () => ({ alive: this.juice.alive, brake: this.frameInput.brake, speed: this.local?.pose.speed ?? 0 }),
       sideCamera: (v: { right: number; up: number; ahead: number } | null) => {
         this.sideCam = v;
       },

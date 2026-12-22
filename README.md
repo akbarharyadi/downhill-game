@@ -125,11 +125,28 @@ The same actions work on every input. "Hold" means that the action lasts while t
 - The keyboard brake gets harder the longer you hold it: a tap brakes lightly, about half a second brakes fully. The gamepad triggers are analog.
 - A phone can steer with tilt (the "Touch + tilt" column) or with the left virtual stick (the "Touch (stick)" column). See "Play on a phone".
 
+## Daily challenge, challenge links and assists
+
+The full rules are in `docs/SPEC-race.md`, section "Daily, links, assists".
+
+![The menu with the Daily button](docs/screenshots/daily/menu-daily.jpg)
+
+- **Fast first ride.** On a first visit the game does not wait for the 99 MB download. The menu takes input after about 3 s on a 10 Mbit/s link. The ground textures swap in while you ride. A chip at the bottom shows the download. Models and the sky apply before your next run. A returning player loads the stored files as before. `?staged=0` forces the old load.
+- **Daily.** The "Daily" button starts a Race on the seed of the UTC date. It shows the date and the time to the next daily. Your first finished run of the day is the ranked result. Later runs are practice. The menu shows your best of today and your streak.
+- **Challenge a friend.** After a run, "Challenge a friend" makes a link with the seed, your time, your splits and your ghost in the URL fragment (`#c=...`, at most about 8 KB). The friend opens it, sees a banner and races your ghost. A run that is too long for a link goes into a `.json` file ("Open a challenge file" in the menu). The game checks every part of a link and shows a message for a bad one.
+- **Result card.** "Share result card" makes an image with your time, splits, speed trap, seed or daily, name and a map. It uses the Web Share API with files where the browser has it, else it downloads a PNG.
+- **Assists.** Settings has the presets Easy, Normal and Pro and four toggles: brake assist, wash-out warning, auto-pump and steering assist. An assisted run gets an icon and has its own records. It never replaces your best time or your ranked daily result. A colour-blind option changes the split colours to blue and orange.
+- **Juice.** Roost on hard braking and in berms, dust on landings, ferns that bend when you pass, and a camera shake and a thump on big landings. Low and Mobile switch the particles and the fern bend off.
+
+![Race result with the daily line and the share buttons](docs/screenshots/daily/results-daily.jpg)
+
+Checks for this part: `npx tsx src/race/daily.test.ts`, `npx tsx src/race/link.test.ts` and `npx tsx src/race/assist.test.ts`.
+
 ## Play on a phone
 
 Open the game in the browser of the phone. The game picks the Mobile quality preset on its own.
 
-1. The loading screen shows the download size (about 99 MB). Choose the full set, or the Lite set (about 38 MB: colour maps only and the simple rider). The game saves the choice. "Download set" in Settings changes it for the next load.
+1. The loading screen shows the download size (about 99 MB). Choose the full set, or the Lite set (about 38 MB: colour maps only and the simple rider). The game saves the choice. "Download set" in Settings changes it for the next load. After the choice the game starts at once and the files download while you ride.
 2. Tap "Play fullscreen" in the menu. On Android the game then locks the screen to landscape. iOS Safari does not allow this: turn the phone to landscape by hand. In portrait the game shows a "Rotate your phone" hint (tap "Continue in portrait" to hide it).
 3. Hold the phone like a steering wheel. Turn it to the left or right to steer. Tilt the top away from you for weight forward, and toward you for weight back. The right thumb has Pedal, Brake and Pump. In Head-to-head the right side also has Shove, Boost, Flip, Spin and Grab.
 4. The neutral position is the way you hold the phone at GO. Tap "Recenter" (bottom left) at any time to set it again.

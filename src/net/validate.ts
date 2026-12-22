@@ -90,7 +90,8 @@ export function sanitiseResults(a: unknown): ResultRow[] | null {
     if (time !== null && (typeof time !== 'number' || !Number.isFinite(time) || time < 0 || time > MAX_TIME)) return null;
     const score = x.score;
     if (typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > MAX_SCORE) return null;
-    out.push({ ...p, time: time as number | null, score });
+    if (x.as !== undefined && typeof x.as !== 'boolean') return null;
+    out.push({ ...p, ...(x.as ? { as: true } : {}), time: time as number | null, score });
   }
   return out;
 }
@@ -127,13 +128,13 @@ export function parseClientMsg(raw: unknown): Msg | null {
     case 'finish': {
       if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME) return null;
       const score = finite(raw.score) ? Math.min(MAX_SCORE, Math.max(0, raw.score)) : 0;
-      return { t: 'finish', id: '', time: raw.time, score, pen: penalty(raw.pen) };
+      return { t: 'finish', id: '', time: raw.time, score, pen: penalty(raw.pen), ...(raw.as === true ? { as: true } : {}) };
     }
     case 'split': {
       // Any `id` in the message is ignored: the host takes the sender from the connection.
       if (!Number.isInteger(raw.i) || (raw.i as number) < 0 || (raw.i as number) >= MAX_SPLITS) return null;
       if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME) return null;
-      return { t: 'split', id: '', i: raw.i as number, time: raw.time, pen: penalty(raw.pen) };
+      return { t: 'split', id: '', i: raw.i as number, time: raw.time, pen: penalty(raw.pen), ...(raw.as === true ? { as: true } : {}) };
     }
     case 'hit': {
       // Any `from` in the message is ignored: the host takes the sender from the connection.
@@ -191,7 +192,7 @@ export function parseHostMsg(raw: unknown): Msg | null {
     case 'split': {
       if (!isStr(raw.id, MAX_ID) || !raw.id || !Number.isInteger(raw.i) || (raw.i as number) < 0 || (raw.i as number) >= MAX_SPLITS) return null;
       if (!finite(raw.time) || raw.time < 0 || raw.time > MAX_TIME * 2) return null;
-      return { t: 'split', id: raw.id, i: raw.i as number, time: raw.time, pen: 0 };
+      return { t: 'split', id: raw.id, i: raw.i as number, time: raw.time, pen: 0, ...(raw.as === true ? { as: true } : {}) };
     }
     case 'hotseat': {
       if (raw.hot === null) return { t: 'hotseat', hot: null };

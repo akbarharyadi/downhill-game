@@ -68,14 +68,7 @@ export class GameAudio {
     this.makeLoop('crowd', 'lowpass', false);
     this.makeSkid();
     for (const name of ['land', 'crash', 'boost', 'beep']) this.loadSample(name);
-    this.loadSample('music').then((buf) => {
-      if (!buf || !this.ctx) return;
-      const s = this.ctx.createBufferSource();
-      s.buffer = buf;
-      s.loop = true;
-      s.connect(this.musicGain);
-      s.start();
-    });
+    this.loadSample('music').then((buf) => this.startMusic(buf));
   }
 
   /** A looping voice: the sound file when there is one, else noise (when `synth`), else silence. */
@@ -97,20 +90,51 @@ export class GameAudio {
       src.start();
       voice.src = src;
     }
-    this.loadSample(name).then((buf) => {
-      if (!buf) return;
-      voice.src?.stop();
-      const s = ctx.createBufferSource();
-      s.buffer = buf;
-      s.loop = true;
-      // Skip encoder padding at both ends; the files are crossfaded at the loop point.
-      s.loopStart = Math.min(0.03, buf.duration * 0.01);
-      s.loopEnd = buf.duration - Math.min(0.03, buf.duration * 0.01);
-      s.connect(filter);
-      s.start(0, Math.random() * buf.duration * 0.5);
-      voice.src = s;
-      voice.sample = true;
-    });
+    this.loadSample(name).then((buf) => buf && this.useLoopSample(voice, buf));
+  }
+
+  /** Play a sound file in a loop voice, in place of the synth noise. */
+  private useLoopSample(voice: LoopVoice, buf: AudioBuffer) {
+    const ctx = this.ctx!;
+    voice.src?.stop();
+    const s = ctx.createBufferSource();
+    s.buffer = buf;
+    s.loop = true;
+    // Skip encoder padding at both ends; the files are crossfaded at the loop point.
+    s.loopStart = Math.min(0.03, buf.duration * 0.01);
+    s.loopEnd = buf.duration - Math.min(0.03, buf.duration * 0.01);
+    s.connect(voice.filter);
+    s.start(0, Math.random() * buf.duration * 0.5);
+    voice.src = s;
+    voice.sample = true;
+  }
+
+  /**
+   * Sound files that arrived after the context was made (a first visit downloads them while the player rides):
+   * decode them and use them in place of the synth sounds.
+   */
+  reloadSamples() {
+    if (!this.ctx) return;
+    for (const name of ['wind', 'tyres', 'freehub', 'crowd']) {
+      const voice = this.loops.get(name);
+      if (voice && !voice.sample) void this.loadSample(name).then((buf) => buf && this.useLoopSample(voice, buf));
+    }
+    for (const name of ['land', 'crash', 'boost', 'beep']) if (!this.samples.has(name)) void this.loadSample(name);
+    if (!this.musicOn) {
+      void this.loadSample('music').then((buf) => this.startMusic(buf));
+    }
+  }
+
+  private musicOn = false;
+
+  private startMusic(buf: AudioBuffer | null) {
+    if (!buf || !this.ctx || this.musicOn) return;
+    this.musicOn = true;
+    const s = this.ctx.createBufferSource();
+    s.buffer = buf;
+    s.loop = true;
+    s.connect(this.musicGain);
+    s.start();
   }
 
   /** A tyre skid: band-passed noise, louder with the slide. */
@@ -291,6 +315,14 @@ export class GameAudio {
         this.tone(190, 0.1, 0.12, 'sawtooth', 120);
         break;
     }
+  }
+
+  /** A big landing: a deep thump under the landing sound (`amount` 0..1). */
+  thump(amount: number) {
+    if (!this.ctx) return;
+    const a = clamp(amount, 0.2, 1);
+    this.tone(62, 0.32, 0.5 * a, 'sine', 26);
+    this.noiseBurst(0.14, 260, 0.3 * a, 'lowpass', 90);
   }
 
   /** A takedown: a low hit and a rising sting. */

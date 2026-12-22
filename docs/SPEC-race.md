@@ -73,6 +73,56 @@ Rules:
 - Text commentator lines on events ("in the green by 0.8 at split 2", "big moment!", "takes the hot seat").
 - Crowd at hard sections and splits with cowbells, air horns and chainless chainsaws.
 
+## Daily, links, assists
+
+### Fast first ride
+
+- A first visit has nothing in the asset store. The game does not wait for the download. It starts on the procedural fallbacks (ground, trees, rock, sky, simple rider and bike). The menu takes input after about 3 s on a 10 Mbit/s link, and the Race can start at once.
+- The real files download in the background, four at a time. The order is: ground textures, sounds, bike, rider, trees, sky, scatter models. A small chip at the bottom shows "Downloading 43% · 38 MB / 99 MB".
+- Ground textures swap into the materials while the player rides. One surface swaps per frame, and only when the last frame took less than 30 ms. The texture nodes of a surface are registered in its `SurfaceSet` (`surfaceTexture` in `render/materials.ts`), so no material is built again. The fallback uses the texture scale of the manifest, so the mapping does not change at the swap.
+- Models, the sky and the sounds do not swap during a run. The models and the sky stay as bytes until a run ends. In the menu, or before the next run, the game decodes them one file at a time, builds the world again and shows "Loading the new models…". The sounds are decoded when the last sound file arrives (`GameAudio.reloadSamples`). This way no frame has to parse a large model file.
+- A returning player (the files are stored) loads as before. `?staged=0` forces the old load, `?staged=1` forces the background mode. `window.__boot` (debug) has the boot times: `menu`, `frame1`, `frame2`, `go`.
+
+### Daily challenge
+
+- The daily seed is the hash of the text `DAILY-YYYY-MM-DD` with the UTC date (`race/daily.ts`). Every player on the same UTC date gets the same track. The seed does not depend on the time zone.
+- The menu has a "Daily" button. It shows the UTC date, the time to the next daily, the best time of today and the streak.
+- The first finished run of a day on the daily seed is the ranked result. It is stored in `localStorage` (`downhill.daily`). Later finished runs of that day are practice. They can improve "best today". They never change the ranked result.
+- The streak is the number of days in a row with a ranked result. A day that is not finished yet does not break it.
+- The results screen says if the run was ranked or practice.
+
+### Challenge links and the result card
+
+- "Challenge a friend" makes a URL with the seed, the mode, the day (for a daily), your time, splits, speed trap and your ghost. The data is in the fragment: `#c=<base64url>`. The fragment never goes to a server.
+- Format: a gzip container (`CompressionStream`) with a magic number, a JSON header and the ghost samples (17 bytes each), written as base64url. The ghost is sampled every 2nd, 3rd, 4th ... sample until the value is at most 8000 characters. A real 3 min 20 s run needs about 7400 characters (2 samples a second).
+- If the ghost is too long for a link, the game saves a `.json` file with the full ghost. The friend opens it with "Open a challenge file" in the menu.
+- A link is untrusted input. `decodeChallenge` checks the characters, the length (at most 16000 characters), the size after gzip (at most 600 KB), the magic number, every field of the header (type, range), the number of splits, the exact size of the ghost data, every position (inside 50 km) and that the ghost length fits the time. A name loses control characters and markup. Any failure gives a short message: "This challenge link is damaged or not from Downhill." The game does not run on a bad link.
+- A good link shows a banner in the menu: "NAME rode the daily of DATE in 3:12.45". "Race this challenge" loads that seed. The friend's ghost rides as the target. The split bubble and the Tab panel compare with the friend's splits ("TARGET NAME"). The results screen says who was faster.
+- The result card is a 1200 x 630 canvas image: time, splits, speed trap, daily date or seed, rider name, ranked or practice, an assisted mark, and a small map of the course with the split points. "Share result card" shares the image as a file with the Web Share API where the browser supports files. Else it downloads a PNG.
+
+### Assists and difficulty
+
+- Presets: Easy (all four on), Normal (wash-out warning only) and Pro (none). Four toggles change the preset to Custom.
+- Brake assist brakes before a corner that is faster than the grip allows. Auto-pump holds pump on the back side of rollers and landings. Steering assist adds a small steer toward the line (the rider's own steering has priority). The wash-out warning rumbles, vibrates and flashes the screen edge when the grip budget is almost used up.
+- A run with brake assist, auto-pump or steering assist is an assisted run. The HUD and the results screen show an assist icon. The wash-out warning only informs: it does not mark a run.
+- Records are separate. An assisted run saves its own personal best (`downhill.pba.<seed>`, with its ghost and an assist code such as `BPS`). It never replaces the unassisted best. It never takes the hot seat. On the daily it has its own ranked slot, so it never replaces the unassisted ranked result. The assists are fixed when a run starts.
+- Defaults: a new player starts on Normal. A player whose saved settings come from before assists existed keeps the old behaviour (every assist off, no warning) until they choose a preset.
+- Rooms: a client sends an assist flag with its split and finish messages (protocol version 4). The host passes the flag to the other clients with the split, and puts it in the result rows. An assisted rider never takes the room hot seat. Results and the standings panel (Tab) show the assist icon. The flag is the rider's own word, like the finish time before the host check.
+- Auto-pump starts to hold at the same slope where the simulation counts a pump (more than 0.05 rad). It never releases a hold within 2.5 m of a jump lip, so it does not cause a take-off.
+- The download starts in the background (the game does not wait) when more than about 10 MB is still missing, so a first visit that ended early does not make the next visit wait.
+- The challenge link is the page address without its query string, plus the fragment.
+- The colour-blind option changes the split colours to blue (ahead) and orange (behind). The delta text keeps its sign, with a real minus sign.
+
+### Juice
+
+All of these follow the quality level. Mobile and Low have no particles and no fern bend.
+
+| Effect | Ultra / High | Medium | Low / Mobile |
+|---|---|---|---|
+| Roost (dark loam) on hard braking and in berms, dust on landings | 300 / 200 particles | 110 particles | off |
+| Ferns bend away from the rider (vertex offset, `foliagePush`) | on | 80% | off |
+| Camera shake and a deep audio thump on a landing harder than 9 m/s | full | 80% | 50% (shake) |
+
 ## Later rounds
 
 - Section-based track generator (start straight, fast open with rollers and doubles, woods tech with roots and off-camber, rock garden, steep chute, berm series, flat turns, drops and step-downs, road gap, wooden features, compression, finish jump) with A-lines and B-lines, still seeded and deterministic.

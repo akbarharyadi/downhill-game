@@ -33,6 +33,8 @@ import { cameraVelocity, registerCutout } from './materials';
 export interface Impostor {
   geometry: BufferGeometry;
   material: Material;
+  /** Free the picture, the quads and the material (when the trees it shows are replaced). */
+  dispose(): void;
 }
 
 /**
@@ -104,7 +106,15 @@ export function bakeImpostor(renderer: WebGPURenderer, trees: TreeLods): Imposto
   material.mrtNode = mrt({ velocity: cameraVelocity() });
   registerCutout(material);
   material.userData.shared = true;
-  return { geometry, material };
+  return {
+    geometry,
+    material,
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+      rt.dispose();
+    },
+  };
 }
 
 interface TreeInstance {

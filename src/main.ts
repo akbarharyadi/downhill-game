@@ -1,6 +1,7 @@
 import './ui/style.css';
 import './ui/race.css';
 import './ui/mobile.css';
+import './ui/daily.css';
 import { bindingText, loadBindings, type Action } from './input/bindings';
 import { AssetLibrary } from './assets/library';
 import { crowdBudget } from './render/crowd';
@@ -17,6 +18,9 @@ import { MANIFEST_OF, chooseAssetSet, type AssetSet } from './ui/loadGate';
 import { requestPersistence } from './assets/store';
 import { initStorageSettings } from './ui/storage';
 import { registerServiceWorker } from './sw-register';
+
+/** More than this many bytes still to download: the game starts first and the files arrive while the player rides. */
+const BACKGROUND_BYTES = 10e6;
 
 /** The quality the player saved (the game reads it later; the textures need it before). */
 function savedQuality(): QualityLevel | null {
@@ -86,10 +90,23 @@ async function boot() {
     !need ? 'Loading assets…' : need.missingFiles === 0 ? 'Preparing…' : need.missingBytes < need.totalBytes * 0.98 ? `Downloading the update (${formatSize(need.missingBytes)})…` : 'Loading assets…',
   );
   const t0 = performance.now();
-  let failed = await assets.load(renderer.renderer, (p) => ui.loadProgress(p));
-  while (failed.length && (await ui.loadFailed(failed))) {
-    ui.setLoading('Retrying…');
-    failed = await assets.retryFailed();
+  // A first visit (nothing stored) does not wait for the download: the game starts on the procedural fallbacks and the
+  // files arrive while the player rides. `?staged=0` waits as before, `?staged=1` forces the background mode.
+  const stagedParam = new URLSearchParams(location.search).get('staged');
+  // The choice is by the bytes still missing, not by a share of the files: a first visit that was cut short stored many
+  // small files and few large ones, and the next visit must not wait for the large ones.
+  const bigDownload = !!need && need.files > 0 && need.missingBytes > BACKGROUND_BYTES;
+  let background = stagedParam === '1' || (bigDownload && stagedParam !== '0');
+  let failed: string[] = [];
+  if (background) {
+    background = await assets.startBackground(renderer.renderer, (p) => downloadChip(ui, p));
+    if (!background) console.warn('[downhill] the asset manifest could not be read: the game runs on the procedural assets');
+  } else {
+    failed = await assets.load(renderer.renderer, (p) => ui.loadProgress(p));
+    while (failed.length && (await ui.loadFailed(failed))) {
+      ui.setLoading('Retrying…');
+      failed = await assets.retryFailed();
+    }
   }
   // After a download with no failed file, ask the browser to keep the stored files.
   // The permission prompt of some browsers (Firefox) must follow a user action: ask on the next tap or key press.
@@ -108,16 +125,41 @@ async function boot() {
   renderer.setEnvironment(assets);
 
   const audio = new GameAudio((n) => assets.soundData(n));
+  if (background) {
+    assets.events.onSounds = () => audio.reloadSamples();
+    assets.events.onDone = (bad) => {
+      if (bad.length) {
+        ui.downloadChip(`${bad.length} file${bad.length > 1 ? 's' : ''} did not download`, 1);
+        setTimeout(() => ui.downloadChip(null), 8000);
+      } else if (assets.hasDeferredReady()) ui.downloadChip('Downloaded. The models load before your next run.', 1);
+      else ui.downloadChip(null);
+    };
+  }
   const input = new InputManager();
   input.gyro = gyro;
+  const boot: Record<string, number> = { staged: background ? 1 : 0 };
+  (window as unknown as { __boot: Record<string, number> }).__boot = boot;
   const game = new Game(renderer, assets, ui, input, audio);
   game.start();
+  // Time (ms since the navigation started) when the menu can take the first input.
+  boot.menu = Math.round(performance.now());
   // Phone support: tilt settings and permission, fullscreen, dynamic resolution, debug overlay.
   new MobileSupport(ui, input, renderer, gyro);
   console.info(`[downhill] renderer backend: ${renderer.backend}`);
   console.info(`[downhill] assets: ${need ? `${need.missingFiles}/${need.files} files from the network` : 'no manifest info'}, ${Math.round(performance.now() - t0)} ms`);
   initStorageSettings();
   registerServiceWorker();
+}
+
+/** The download chip while the files arrive in the background (at most four updates a second). */
+let chipAt = 0;
+function downloadChip(ui: UI, p: { done: number; total: number; fraction: number; bytes: number; downloadTotal: number }) {
+  const now = performance.now();
+  if (now - chipAt < 250 && p.done < p.total) return;
+  chipAt = now;
+  if (p.done >= p.total) return;
+  const size = p.downloadTotal ? ` · ${formatSize(Math.min(p.bytes, p.downloadTotal))} / ${formatSize(p.downloadTotal)}` : '';
+  ui.downloadChip(`Downloading ${Math.round(p.fraction * 100)}%${size}`, p.fraction);
 }
 
 boot();

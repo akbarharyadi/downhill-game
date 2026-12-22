@@ -25,9 +25,11 @@ export interface GhostRun {
   z0: number;
   data: string;
   date: number;
+  /** Assists that changed the controls in this run (B brake, P pump, S steer); absent or empty for an unassisted run. */
+  as?: string;
 }
 
-const BYTES = 17;
+export const BYTES = 17;
 
 /** Records a rider's pose at a fixed rate. */
 export class GhostRecorder {
@@ -176,13 +178,13 @@ export class GhostPlayer {
   }
 }
 
-function toBase64(b: Uint8Array): string {
+export function toBase64(b: Uint8Array): string {
   let s = '';
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
   return btoa(s);
 }
 
-function fromBase64(s: string): Uint8Array {
+export function fromBase64(s: string): Uint8Array {
   const bin = atob(s);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -190,7 +192,7 @@ function fromBase64(s: string): Uint8Array {
 }
 
 /** True for a string that atob accepts: base64 characters, padded to a multiple of 4. */
-function isBase64(s: unknown): s is string {
+export function isBase64(s: unknown): s is string {
   return typeof s === 'string' && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s);
 }
 
@@ -200,6 +202,7 @@ export function isGhostRun(v: unknown, seed: number): v is GhostRun {
   const r = v as Record<string, unknown>;
   return (
     r.v === 1 &&
+    (r.as === undefined || (typeof r.as === 'string' && /^[BPS]{0,3}$/.test(r.as))) &&
     isBase64(r.data) &&
     typeof r.n === 'number' &&
     Number.isInteger(r.n) &&

@@ -3,6 +3,10 @@ import { formatSize } from '../util/device';
 import { TEAM_CSS } from '../render/riderView';
 import type { PlayerInfo, ResultRow } from '../net/protocol';
 
+/** The small shield mark that shows an assisted rider in results and standings (static markup). */
+export const ASSIST_MARK =
+  '<span class="assist-mark" title="Assisted run" role="img" aria-label="assisted"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l6 2v4c0 4-3 7-6 8-3-1-6-4-6-8V3z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v6M5 8h6" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></span>';
+
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 export type ScreenName = 'loading' | 'menu' | 'lobby' | 'results' | 'pause' | 'help' | 'none';
@@ -97,6 +101,28 @@ export class UI {
     this.el.solo.textContent = mode === 'race' ? 'Start run' : 'Race solo vs 3 riders';
     this.el.host.textContent = mode === 'race' ? 'Host race' : 'Host head-to-head';
     $('res-col4').textContent = mode === 'race' ? 'Gap' : 'Tricks';
+  }
+
+  /** The assisted-run mark in the HUD. */
+  setAssisted(on: boolean) {
+    $('hud-assist').classList.toggle('hidden', !on);
+  }
+
+  /** A short red flash at the screen edges: the front is about to wash out. */
+  washFlash() {
+    const e = $('hud-wash');
+    e.classList.add('on');
+    window.setTimeout(() => e.classList.remove('on'), 320);
+  }
+
+  /** The download chip: the files that still download while the player rides. Null hides it. */
+  downloadChip(text: string | null, fraction = 0) {
+    const chip = $('dl-chip');
+    chip.classList.toggle('hidden', text === null);
+    if (text === null) return;
+    const t = $('dl-text');
+    if (t.textContent !== text) t.textContent = text;
+    $('dl-fill').style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
   }
 
   /** One-line key reminder on the loading screen (HTML from our own strings only). */
@@ -460,12 +486,17 @@ export class UI {
 
   // ------------------------------------------------------------------ results
 
-  results(rows: ResultRow[], selfId: string, final: boolean, canRestart: boolean, race?: { hot: string; pb: string }) {
+  results(rows: ResultRow[], selfId: string, final: boolean, canRestart: boolean, race?: { hot: string; pb: string; challenge?: string; assisted?: boolean; daily?: string; canShare?: boolean }) {
     $('res-title').textContent = final ? 'RESULTS' : 'RESULTS (riders still on course)';
     const body = $('res-body');
     body.innerHTML = '';
     $('res-hot').innerHTML = race?.hot ?? '';
-    $('res-pb').textContent = race?.pb ?? '';
+    $('res-pb').textContent = [race?.pb, race?.challenge].filter(Boolean).join(' ');
+    const dl = $('res-daily');
+    dl.innerHTML = race?.daily ?? '';
+    dl.classList.toggle('hidden', !race?.daily);
+    $('res-assist').classList.toggle('hidden', !race?.assisted);
+    $('res-share').classList.toggle('hidden', !race?.canShare);
     const best = rows.find((r) => r.time !== null)?.time ?? null;
     rows.forEach((r, i) => {
       const tr = document.createElement('tr');
@@ -480,12 +511,17 @@ export class UI {
       cells.forEach((c, k) => {
         const td = document.createElement('td');
         td.textContent = c;
-        if (k === 1) td.style.color = TEAM_CSS[r.slot % TEAM_CSS.length];
+        if (k === 1) {
+          td.style.color = TEAM_CSS[r.slot % TEAM_CSS.length];
+          if (r.as) td.insertAdjacentHTML('beforeend', ASSIST_MARK);
+        }
         tr.appendChild(td);
       });
       body.appendChild(tr);
     });
-    $('res-wait').textContent = canRestart ? '' : final ? 'Waiting for the host…' : '';
+    // A share note (see DailyHub.note) stays for a few seconds.
+    const wait = $('res-wait');
+    if (Number(wait.dataset.until ?? 0) <= Date.now()) wait.textContent = canRestart ? '' : final ? 'Waiting for the host…' : '';
     this.el.again.style.display = canRestart ? '' : 'none';
   }
 }
