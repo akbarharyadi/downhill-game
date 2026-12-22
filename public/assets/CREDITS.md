@@ -16,6 +16,7 @@ Each set is two KTX2 files: `<id>_albedo.ktx2` (colour) and `<id>_nra.ktx2` (nor
 | `forest_*` | Forest Leaves 04 | Poly Haven | https://polyhaven.com/a/forest_leaves_04 | CC0 | 2K, KTX2, maps packed |
 | `rock_*` | Rock Face 03 | Poly Haven | https://polyhaven.com/a/rock_face_03 | CC0 | 2K, KTX2, maps packed |
 | `mud_*` | Brown Mud 02 | Poly Haven | https://polyhaven.com/a/brown_mud_02 | CC0 | 2K, KTX2, maps packed |
+| `leaves_*` | Brown Mud Leaves 01 | Poly Haven | https://polyhaven.com/a/brown_mud_leaves_01 | CC0 | 2K, KTX2, maps packed |
 | `grass_*` | Ground 037 | ambientCG | https://ambientcg.com/view?id=Ground037 | CC0 | 2K, KTX2, maps packed |
 | `bark_*` | Dead Tree Trunk (its bark texture) | Poly Haven | https://polyhaven.com/a/dead_tree_trunk | CC0 | 1K, KTX2, maps packed |
 

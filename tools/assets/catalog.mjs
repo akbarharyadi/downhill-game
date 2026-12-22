@@ -15,6 +15,8 @@ export const TEXTURES = [
   { id: 'grass', src: { acg: 'Ground037' }, scale: 3.6 },
   { id: 'rock', src: { ph: 'rock_face_03' }, scale: 7 },
   { id: 'mud', src: { ph: 'brown_mud_02' }, scale: 3.4 },
+  // Leaf litter on mud: the loose edges of the singletrack.
+  { id: 'leaves', src: { ph: 'brown_mud_leaves_01' }, scale: 2.6 },
   // Bark for the trees and the kickers, taken from the Poly Haven dead tree trunk scan.
   { id: 'bark', src: { phModel: 'dead_tree_trunk' }, scale: 1.4, size: 1024 },
 ];

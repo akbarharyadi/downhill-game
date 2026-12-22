@@ -303,6 +303,13 @@ export class Track {
     return this.sampleArr(this.jumpW, s) > 0.05;
   }
 
+  /** True on a jump face: the run-up, the lip, a tabletop or a dirt back side (no roots or stones there). */
+  onJumpFace(s: number): boolean {
+    for (const k of this.kickers) if (s > k.s0 - 14 && s < k.s0 + k.len + k.back + 3) return true;
+    for (const t of this.tabletops) if (s > t.s0 - 14 && s < t.s0 + t.up + t.top + t.down + 3) return true;
+    return false;
+  }
+
   /** Roots across the line, stones set into it and rock gardens. */
   private generateDetail() {
     const rng = new Rng(this.seed ^ 0x2007);
@@ -312,10 +319,10 @@ export class Track {
     for (let s = 260; s < L; ) {
       const len = rng.range(16, 32);
       let ok = !nearGate(s) && !nearGate(s + len);
-      for (let u = s - 10; u < s + len + 10 && ok; u += 4) if (this.inJumpZone(u)) ok = false;
+      for (let u = s - 10; u < s + len + 10 && ok; u += 4) if (this.onJumpFace(u)) ok = false;
       if (ok) {
         this.rockGardens.push({ s0: s, s1: s + len });
-        s += len + rng.range(180, 330);
+        s += len + rng.range(150, 280);
       } else s += 20;
     }
     const addStone = (s: number, d: number, r: number, h: number) =>
@@ -326,26 +333,26 @@ export class Track {
       for (let k = 0; k < count; k++) {
         const s = rng.range(g.s0, g.s1);
         const hw = this.halfWidthAt(s);
-        const r = 0.1 + 0.26 * Math.pow(rng.next(), 1.6);
-        addStone(s, rng.range(-hw + 0.1, hw - 0.1), r, r * rng.range(0.22, 0.42));
+        const r = 0.12 + 0.28 * Math.pow(rng.next(), 1.6);
+        addStone(s, rng.range(-hw + 0.1, hw - 0.1), r, r * rng.range(0.3, 0.55));
       }
     }
     // Loose embedded stones along the rest of the line.
     for (let s = 120; s < L; s += rng.range(5, 14)) {
-      if (this.inJumpZone(s) || nearGate(s)) continue;
+      if (this.onJumpFace(s) || nearGate(s)) continue;
       const hw = this.halfWidthAt(s);
       const r = rng.range(0.07, 0.18);
       addStone(s, rng.range(-hw + 0.15, hw - 0.15), r, r * rng.range(0.25, 0.4));
     }
     // Roots: single roots and small groups crossing the line at an angle.
-    for (let s = 140; s < L; s += rng.range(14, 42)) {
-      if (this.inJumpZone(s) || nearGate(s)) continue;
+    for (let s = 140; s < L; s += rng.range(12, 34)) {
+      if (this.onJumpFace(s) || nearGate(s)) continue;
       const count = rng.int(1, 3);
       let rs = s;
       for (let k = 0; k < count; k++) {
         const hw = this.halfWidthAt(rs);
         const a = rng.range(-0.75, 0.75);
-        const r = rng.range(0.03, 0.06) * (rng.chance(0.15) ? 1.45 : 1);
+        const r = rng.range(0.05, 0.085) * (rng.chance(0.15) ? 1.3 : 1);
         this.roots.push({ s: rs, d: rng.range(-0.4, 0.4), a, r, len: (2 * hw) / Math.cos(a) + 1.4 });
         rs += rng.range(0.6, 2.6);
       }
@@ -415,11 +422,20 @@ export class Track {
     return out;
   }
 
-  /** Track surface height at (s, d) for |d| <= half width, without kickers and ground detail. */
+  /**
+   * Track surface height at (s, d) for |d| <= half width, without kickers and ground detail. A berm is banked and
+   * curves up toward its outer edge (a concave wall of dirt).
+   */
   trackSurfaceY(s: number, d: number): number {
     const hw = this.halfWidthAt(s);
     const dd = clamp(d, -hw, hw);
-    return this.centreY(s) - dd * Math.tan(this.bankAt(s));
+    const b = this.bankAt(s);
+    let y = this.centreY(s) - dd * Math.tan(b);
+    if (b !== 0 && Math.sign(dd) === -Math.sign(b)) {
+      const u = Math.abs(dd) / hw;
+      y += 0.45 * (Math.abs(b) / 0.46) * u * u;
+    }
+    return y;
   }
 
   /**
@@ -471,9 +487,11 @@ export class Track {
     return h;
   }
 
-  kickerHeight(s: number, d: number): number {
+  /** Kicker height at (s, d). `onlyDirt` leaves out the wooden kickers (they are separate meshes). */
+  kickerHeight(s: number, d: number, onlyDirt = false): number {
     for (const k of this.kickers) {
       if (s < k.s0 || s > k.s0 + k.len + k.back) continue;
+      if (onlyDirt && k.kind === 'wood') continue;
       const half = k.width / 2;
       const ad = Math.abs(d - k.d);
       if (k.kind === 'wood') {
@@ -687,7 +705,7 @@ export class Track {
 
   /** Open clearings in the forest (low forest noise). */
   isClearing(x: number, z: number): boolean {
-    return fbm2(x * 0.0065, z * 0.0065, this.seed + 17, 3) < -0.3;
+    return fbm2(x * 0.0065, z * 0.0065, this.seed + 17, 3) < -0.38;
   }
 
   private generateObstacles() {
@@ -702,10 +720,12 @@ export class Track {
       for (const side of [-1, 1]) {
         // Trees right at the trail edge and thinning out up the hillside.
         const count = rng.int(0, 2);
-        for (let k = 0; k < count; k++) {
+        const edge = rng.chance(0.4) ? 1 : 0;
+        for (let k = 0; k < count + edge; k++) {
           const sc = rng.range(0.7, 1.4);
           const r = 0.3 * sc;
-          let e = 1.35 + r + COLLISION_REACH * Math.pow(rng.next(), 2.1);
+          // The extra tree stands within a few metres of the edge, so the forest frames the trail.
+          let e = k >= count ? 1.35 + r + rng.range(0, 3.2) : 1.35 + r + COLLISION_REACH * Math.pow(rng.next(), 2.1);
           if (jump && e < 4.5) e += 3;
           if (nearGate && e < 3) e += 2.5;
           const p = this.pointXZ(s + rng.range(-1, 1), side * (hw + e));

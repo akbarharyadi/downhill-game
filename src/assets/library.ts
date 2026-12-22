@@ -101,6 +101,7 @@ const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
   grass: { kind: 'grass', scale: 7 },
   rock: { kind: 'rock', scale: 6 },
   mud: { kind: 'dirt', scale: 4 },
+  leaves: { kind: 'dirt', scale: 4 },
   bark: { kind: 'wood', scale: 2.4 },
 };
 

@@ -37,6 +37,11 @@
       "nra": "textures/mud_nra.ktx2",
       "scale": 3.4
     },
+    "leaves": {
+      "albedo": "textures/leaves_albedo.ktx2",
+      "nra": "textures/leaves_nra.ktx2",
+      "scale": 2.6
+    },
     "bark": {
       "albedo": "textures/bark_albedo.ktx2",
       "nra": "textures/bark_nra.ktx2",
