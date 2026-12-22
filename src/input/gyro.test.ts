@@ -100,6 +100,15 @@ for (const ang of [90, 270, 0, 180]) {
 check('flat phone is not valid', !tiltFromUp({ x: 0.01, y: 0.02, z: 0.999 }).valid);
 check('upright phone is valid', tiltFromUp({ x: 0, y: 1, z: 0 }).valid);
 
+// The W3C ranges are beta -180..180 and gamma -90..90, so a phone leaning past upright is reported on the other branch
+// (beta beyond 90). It is the same pose and must give the same tilt.
+{
+  const t1 = tiltFromEuler(0, -104, 90); // outside the real range, as a direct maths value
+  const t2 = tiltFromEuler(180, 76, 90); // the same pose on the other branch
+  check('the other Euler branch gives the same tilt', near(t1.roll, t2.roll, 1e-6) && near(t1.pitch, t2.pitch, 1e-6), `${t2.pitch.toFixed(2)}`);
+  check('top toward the player (beta past 90) reads negative pitch', near(t2.pitch, -14, 0.05) && near(t2.roll, 0, 0.05), t2.pitch.toFixed(2));
+}
+
 // ------------------------------------------------------------------ dead zone, sensitivity, curve
 check('inside the dead zone gives 0', shapeAxis(2.9, 3, 30, 1) === 0);
 check('just outside the dead zone is small', shapeAxis(3.5, 3, 30, 1) > 0 && shapeAxis(3.5, 3, 30, 1) < 0.05);

@@ -330,6 +330,11 @@ export class Renderer {
     this.resize();
   }
 
+  /** The dynamic render scale in use (for the debug overlay). */
+  get renderScale() {
+    return this.resScale;
+  }
+
   /** The pixel ratio in use (for the debug overlay). */
   get pixelRatio() {
     return this.renderer.getPixelRatio();

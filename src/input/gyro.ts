@@ -266,9 +266,9 @@ export class Gyro {
   }
 
   /**
-   * Find out if the device has the sensor. Browsers that ask for permission (iOS) answer without events, so the
-   * state is "needs-permission" until the player taps. Elsewhere a real sensor sends an event with values soon;
-   * a desktop browser sends none, or one with null values.
+   * Find out if the device has the sensor. A real sensor sends an event with values soon (a desktop browser sends
+   * none, or one with null values). A browser that asks for permission (iOS Safari, newer Chrome) sends nothing
+   * until the player has allowed it, so with no event the state is "needs-permission" until the player taps.
    */
   async probe(timeoutMs = 1500): Promise<GyroState> {
     if (typeof window === 'undefined' || !('DeviceOrientationEvent' in window)) {
@@ -276,10 +276,8 @@ export class Gyro {
       return this.state;
     }
     const doe = window.DeviceOrientationEvent as unknown as IosOrientationEvent;
-    if (typeof doe.requestPermission === 'function') {
-      this.setState('needs-permission');
-      return this.state;
-    }
+    const asks = typeof doe.requestPermission === 'function';
+    if (asks) timeoutMs = Math.min(timeoutMs, 700);
     this.listen();
     await new Promise<void>((resolve) => {
       const t0 = performance.now();
@@ -289,7 +287,7 @@ export class Gyro {
       };
       tick();
     });
-    this.setState(this.haveSample ? 'ready' : 'unsupported');
+    this.setState(this.haveSample ? 'ready' : asks ? 'needs-permission' : 'unsupported');
     return this.state;
   }
 

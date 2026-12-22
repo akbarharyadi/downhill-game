@@ -82,3 +82,10 @@ body:not(.gyro-on) #btn-recenter, body:not(.gyro-on) #tilt-meter { display: none
   .menu-card .brand { font-size: 36px; }
   .tag { margin: 2px 0 8px; }
 }
+
+/* The speed and the score sit left of the camera, help and pause icons on a touch screen. */
+body.is-mobile .hud-tr { right: calc(176px + env(safe-area-inset-right)); }
+@media (max-height: 460px) {
+  /* The start button stays in reach while the menu card scrolls. */
+  #menu #btn-solo { position: sticky; bottom: -1px; z-index: 2; box-shadow: 0 -12px 14px -4px rgba(12, 16, 22, 0.95); }
+}

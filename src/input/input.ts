@@ -110,6 +110,11 @@ export class InputManager {
     return v;
   }
 
+  /** The input of the last poll. */
+  get current(): RiderInput {
+    return this.out;
+  }
+
   /** True for this frame when the action was just pressed. */
   pressed(a: Action): boolean {
     return this.edges.has(a);
@@ -244,7 +249,7 @@ export class InputManager {
 
   /** Rumble the active gamepad where supported (and vibrate the phone). */
   rumble(strong: number, weak: number, ms: number) {
-    if (this.vibrate && this.lastDevice !== 'gamepad' && typeof navigator.vibrate === 'function' && Math.max(strong, weak) >= 0.35) {
+    if (this.vibrate && this.lastDevice !== 'gamepad' && typeof navigator.vibrate === 'function' && strong >= 0.35) {
       // Hard hits (a crash) get a double pulse; small ones one short pulse.
       navigator.vibrate(strong >= 0.9 && ms >= 300 ? [Math.round(ms * 0.45), 50, Math.round(ms * 0.45)] : clamp(Math.round(ms * (0.5 + strong * 0.5)), 20, 400));
     }
