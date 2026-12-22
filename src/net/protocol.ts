@@ -38,9 +38,13 @@ export type Msg =
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-export function encodePose(p: RiderPose, finishTime: number | null, score: number): NetState {
+/**
+ * Pose to the network. `groundPitch` is the pitch of the ground without the root/stone detail
+ * (BikeSim.groundPitch); receivers add the detail from their own deterministic track.
+ */
+export function encodePose(p: RiderPose, finishTime: number | null, score: number, groundPitch: number = p.pitch): NetState {
   return [
-    r3(p.x), r3(p.y), r3(p.z), r3(p.yaw), r3(p.pitch), r3(p.roll), r3(p.flip), r3(p.spin),
+    r3(p.x), r3(p.y), r3(p.z), r3(p.yaw), r3(groundPitch), r3(p.roll), r3(p.flip), r3(p.spin),
     r3(p.grab), p.grabKind, r3(p.crouch), r3(p.crash), p.ghost ? 1 : 0, r3(p.speed), r3(p.s),
     p.boosting ? 1 : 0, p.grounded ? 1 : 0, finishTime ?? -1, score,
   ];

@@ -695,6 +695,13 @@ export class Track {
     return this.heightFrom(x, z, this.nearest(x, z, hint), withKickers, withDetail);
   }
 
+  /** Wheelbase pitch over the root and stone detail at (s, d): front wheel 0.62 m ahead, rear wheel 0.62 m behind. */
+  detailPitch(s: number, d: number): number {
+    const hf = this.groundDetail(s + 0.62, d) + this.obstacleDetail(s + 0.62, d);
+    const hr = this.groundDetail(s - 0.62, d) + this.obstacleDetail(s - 0.62, d);
+    return Math.atan2(hf - hr, 1.24);
+  }
+
   /** Height at track coordinates (s, d), as the physics sees it. */
   heightSD(s: number, d: number, withKickers = true, withDetail = true): number {
     const p = this.pointXZ(s, d);

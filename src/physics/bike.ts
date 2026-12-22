@@ -213,7 +213,8 @@ export class BikeSim {
         this.lastCheckpoint++;
         this.events.push({ type: 'checkpoint', index: this.lastCheckpoint });
       }
-      if (this.s >= tr.finishS && Math.abs(this.d) < sf.halfWidth + 8) {
+      // The finish counts only after every checkpoint.
+      if (this.s >= tr.finishS && Math.abs(this.d) < sf.halfWidth + 8 && this.lastCheckpoint >= tr.checkpoints.length - 1) {
         this.finished = true;
         this.events.push({ type: 'finish' });
       }
@@ -309,9 +310,7 @@ export class BikeSim {
     this.pos.set(nx, sf.h, nz);
     this.lastBump = sf.bump;
     // Wheelbase pitch over the detail: front wheel 0.62 m ahead, rear wheel 0.62 m behind.
-    const hf = tr.groundDetail(sf.s + 0.62, sf.d) + tr.obstacleDetail(sf.s + 0.62, sf.d);
-    const hr = tr.groundDetail(sf.s - 0.62, sf.d) + tr.obstacleDetail(sf.s - 0.62, sf.d);
-    this.detailPitch = Math.atan2(hf - hr, 1.24);
+    this.detailPitch = tr.detailPitch(sf.s, sf.d);
   }
 
   private takeoff(x: number, y: number, z: number, dt: number) {

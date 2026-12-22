@@ -10,6 +10,7 @@ import {
   type PlayerInfo,
   type ResultRow,
 } from './protocol';
+import { RateLimiter, cleanName, parseClientMsg, parseHostMsg } from './validate';
 
 export const DEFAULT_BROKER = (import.meta.env.VITE_PEER_BROKER as string | undefined) || 'https://0.peerjs.com/';
 
@@ -30,6 +31,8 @@ export interface SessionEvents {
   start(seed: number, players: PlayerInfo[], countdown: number): void;
   state(id: string, st: NetState): void;
   finish(id: string, time: number, score: number): void;
+  /** Host: may this peer finish now with this time? Called before `finish`. */
+  canFinish(id: string, time: number): boolean;
   results(rows: ResultRow[], final: boolean): void;
   left(id: string): void;
   hostLost(): void;
@@ -53,6 +56,10 @@ export class NetSession {
   inRace = false;
   private peer: Peer;
   private conns = new Map<string, DataConnection>();
+  /** Connections that have no slot yet (no valid hello). */
+  private pending = new Set<DataConnection>();
+  /** Host: the finish time accepted for each peer. */
+  private finished = new Map<string, number>();
   private hostConn: DataConnection | null = null;
   private on: Handlers = {};
   stats = { sent: 0, received: 0 };
@@ -125,7 +132,8 @@ export class NetSession {
         s.hostConn = conn;
         conn.on('open', () => conn.send({ t: 'hello', name, v: PROTOCOL_VERSION } satisfies Msg));
         conn.on('data', (raw) => {
-          const m = raw as Msg;
+          const m = parseHostMsg(raw);
+          if (!m) return;
           if (!done) {
             if (m.t === 'welcome') {
               done = true;
@@ -157,40 +165,73 @@ export class NetSession {
   // ----------------------------------------------------------- host side
 
   private acceptClient(c: DataConnection) {
+    if (this.pending.size >= 8) {
+      c.close();
+      return;
+    }
+    this.pending.add(c);
+    // A connection that sends no valid hello in 5 s is closed.
+    const helloTimer = setTimeout(() => {
+      if (this.conns.get(c.peer) !== c) c.close();
+    }, 5000);
+    const limiter = new RateLimiter(30, 45);
     c.on('data', (raw) => {
-      const m = raw as Msg;
-      this.stats.received++;
-      if (m.t === 'hello') {
-        if (m.v !== PROTOCOL_VERSION) return this.rejectAndClose(c, 'Different game version.');
-        if (this.inRace) return this.rejectAndClose(c, 'A race is running. Try again after it ends.');
-        const humans = this.players.filter((p) => !p.ai);
-        if (humans.length >= MAX_PLAYERS) return this.rejectAndClose(c, 'The room is full.');
-        const used = new Set(this.players.map((p) => p.slot));
-        let slot = 0;
-        while (used.has(slot)) slot++;
-        const info: PlayerInfo = { id: c.peer, name: cleanName(m.name), slot };
-        this.players.push(info);
-        this.conns.set(c.peer, c);
-        c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi } satisfies Msg);
-        this.broadcastLobby();
-        return;
-      }
-      if (!this.conns.has(c.peer)) return;
-      if (m.t === 'state') {
-        // Relay to everyone else, and use it ourselves.
-        const fwd: Msg = { t: 'state', id: c.peer, st: m.st };
-        for (const [id, other] of this.conns) if (id !== c.peer && other.open) other.send(fwd);
-        this.on.state?.(c.peer, m.st);
-      } else if (m.t === 'finish') {
-        this.on.finish?.(c.peer, m.time, m.score);
+      try {
+        if (!limiter.allow()) return;
+        this.stats.received++;
+        const m = parseClientMsg(raw);
+        if (!m) return;
+        if (m.t === 'hello') {
+          // One slot per peer: a second hello (same or other connection) is ignored.
+          if (this.conns.has(c.peer)) return;
+          if (m.v !== PROTOCOL_VERSION) return this.rejectAndClose(c, 'Different game version.');
+          if (this.inRace) return this.rejectAndClose(c, 'A race is running. Try again after it ends.');
+          const humans = this.players.filter((p) => !p.ai);
+          if (humans.length >= MAX_PLAYERS) return this.rejectAndClose(c, 'The room is full.');
+          const used = new Set(this.players.map((p) => p.slot));
+          let slot = 0;
+          while (used.has(slot)) slot++;
+          const info: PlayerInfo = { id: c.peer, name: cleanName(m.name), slot };
+          this.players.push(info);
+          this.conns.set(c.peer, c);
+          this.pending.delete(c);
+          clearTimeout(helloTimer);
+          c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi } satisfies Msg);
+          this.broadcastLobby();
+          return;
+        }
+        if (this.conns.get(c.peer) !== c) return;
+        if (m.t === 'state') {
+          if (!this.inRace) return;
+          // The finish time in a state is set by the host only, from the accepted finish message.
+          const st = m.st.slice();
+          st[17] = this.finished.get(c.peer) ?? -1;
+          // Relay to everyone else, and use it ourselves.
+          const fwd: Msg = { t: 'state', id: c.peer, st };
+          for (const [id, other] of this.conns) if (id !== c.peer && other.open) other.send(fwd);
+          this.on.state?.(c.peer, st);
+        } else if (m.t === 'finish') {
+          if (!this.inRace || this.finished.has(c.peer)) return;
+          if (this.on.canFinish?.(c.peer, m.time) === false) return;
+          this.finished.set(c.peer, m.time);
+          this.on.finish?.(c.peer, m.time, m.score);
+        }
+      } catch {
+        /* a bad message must never stop the host */
       }
     });
-    c.on('close', () => this.dropClient(c.peer));
-    c.on('error', () => this.dropClient(c.peer));
+    const gone = () => {
+      clearTimeout(helloTimer);
+      this.pending.delete(c);
+      // Only the connection that owns the slot frees it.
+      if (this.conns.get(c.peer) === c) this.dropClient(c.peer);
+    };
+    c.on('close', gone);
+    c.on('error', gone);
   }
 
   private rejectAndClose(c: DataConnection, reason: string) {
-    c.send({ t: 'reject', reason } satisfies Msg);
+    if (c.open) c.send({ t: 'reject', reason } satisfies Msg);
     setTimeout(() => c.close(), 300);
   }
 
@@ -241,6 +282,7 @@ export class NetSession {
     }
     this.players = all;
     this.inRace = true;
+    this.finished.clear();
     this.broadcast({ t: 'start', seed: this.seed, players: all, countdown });
     return all;
   }
@@ -331,10 +373,6 @@ export class NetSession {
 }
 
 export const AI_NAMES = ['Granite', 'Switchback', 'Loam Wolf', 'Ridge Runner', 'Scree', 'Pinecone'];
-
-function cleanName(n: string): string {
-  return (n || 'Rider').replace(/[<>]/g, '').trim().slice(0, 16) || 'Rider';
-}
 
 function describe(type: string): string {
   switch (type) {

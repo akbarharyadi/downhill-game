@@ -1,5 +1,5 @@
 import { Vector3 } from 'three/webgpu';
-import { Track } from './track/track';
+import { Track, TRACK_STEP } from './track/track';
 import { World } from './render/world';
 import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
@@ -38,6 +38,8 @@ interface RiderEntry {
   finishTime: number | null;
   score: number;
   lastStateAt: number;
+  /** Host: the most progress (track s) that this remote rider could really have made. */
+  credS: number;
 }
 
 interface Settings {
@@ -53,6 +55,8 @@ interface Settings {
 }
 
 const STEP = 1 / 120;
+/** Fastest progress along the track (m/s) that the host believes from a remote rider. The ground limit is 48. */
+const MAX_PROGRESS_SPEED = 52;
 const COUNTDOWN = 3.5;
 const LANES = [-1.1, 1.1, -3.2, 3.2, -2.1, 2.1];
 
@@ -96,6 +100,10 @@ export class Game {
   private paused = false;
   private net: NetSession | null = null;
   private hostLost = false;
+  /** A broker from the URL (?broker=). It is used for this visit only and never saved. */
+  private urlBroker: string | null = null;
+  /** Debug and test hooks (window.__downhill, ?autopilot=1): dev build or ?debug=1 only. */
+  private debug = false;
   private selfId = 'me';
   private autopilot: AiController | null = null;
   private autopilotOn = false;
@@ -122,9 +130,10 @@ export class Game {
     this.settings = this.loadSettings();
     this.speedlines = new SpeedLines(document.getElementById('app')!);
     const params = new URLSearchParams(location.search);
-    if (params.get('broker')) this.settings.broker = params.get('broker')!;
+    this.debug = import.meta.env.DEV || params.get('debug') === '1';
+    this.urlBroker = params.get('broker')?.trim() || null;
     if (params.get('seed')) this.settings.seed = params.get('seed')!;
-    this.autopilotOn = params.get('autopilot') === '1';
+    this.autopilotOn = this.debug && params.get('autopilot') === '1';
   }
 
   // ================================================================== boot
@@ -155,6 +164,11 @@ export class Game {
     };
   }
 
+  /** The broker in use: the URL one, else the saved one. */
+  private get broker(): string {
+    return this.urlBroker ?? this.settings.broker;
+  }
+
   private saveSettings() {
     try {
       localStorage.setItem('downhill.settings', JSON.stringify(this.settings));
@@ -168,7 +182,7 @@ export class Game {
     const s = this.settings;
     e.name.value = s.name;
     e.seed.value = s.seed;
-    e.broker.value = s.broker;
+    e.broker.value = this.broker;
     e.quality.value = s.quality;
     e.camera.value = s.camera;
     e.sound.checked = s.sound;
@@ -195,6 +209,8 @@ export class Game {
       e.seed.dispatchEvent(new Event('change'));
     });
     e.broker.addEventListener('change', () => {
+      // An edit by the player replaces the URL broker, and only this is saved.
+      this.urlBroker = null;
       s.broker = e.broker.value.trim() || DEFAULT_BROKER;
       this.saveSettings();
     });
@@ -263,7 +279,7 @@ export class Game {
       if (ev.code === 'Escape' && (this.phase === 'race' || this.phase === 'countdown')) this.setPaused(!this.paused);
     });
     this.input.bindTouch(this.ui.touchRoot);
-    this.installDebugApi();
+    if (this.debug) this.installDebugApi();
   }
 
   private setPaused(p: boolean) {
@@ -318,7 +334,7 @@ export class Game {
     this.ui.el.host.disabled = true;
     try {
       const seedText = this.ui.el.seed.value || this.settings.seed;
-      const net = await NetSession.host(this.settings.name, this.settings.broker, parseSeed(seedText));
+      const net = await NetSession.host(this.settings.name, this.broker, parseSeed(seedText));
       this.attachNet(net);
       this.ui.el.lobbySeed.value = seedText;
       this.toLobby();
@@ -337,7 +353,7 @@ export class Game {
     this.leaveNet();
     this.ui.el.join.disabled = true;
     try {
-      const net = await NetSession.join(code, this.settings.name, this.settings.broker);
+      const net = await NetSession.join(code, this.settings.name, this.broker);
       this.attachNet(net);
       this.toLobby();
       this.buildTrack(net.seed);
@@ -368,6 +384,7 @@ export class Game {
         this.setupRace(players, false, Math.max(0.5, countdown - lost));
       },
       state: (id, st) => this.onRemoteState(id, st),
+      canFinish: (id, time) => this.acceptFinish(id, time),
       finish: (id, time, score) => {
         const e = this.riders.find((r) => r.id === id);
         if (e && e.finishTime === null) {
@@ -395,7 +412,7 @@ export class Game {
   private refreshLobby() {
     const net = this.net;
     if (!net) return;
-    this.ui.lobby(net.code, net.players, net.selfId, net.isHost, this.ui.el.lobbySeed.value || this.settings.seed, net.fillAi);
+    this.ui.lobby(net.code, net.players, net.selfId, net.isHost, this.ui.el.lobbySeed.value || this.settings.seed, net.fillAi, brokerHost(this.broker));
   }
 
   private toLobby() {
@@ -466,6 +483,7 @@ export class Game {
         finishTime: null,
         score: 0,
         lastStateAt: performance.now(),
+        credS: tr.startS,
       };
       const lane = LANES[p.slot % LANES.length];
       if (p.id === this.selfId || (p.ai && simulateAi)) {
@@ -520,6 +538,21 @@ export class Game {
     }
   }
 
+  /** Host: is this finish message from a remote rider believable? */
+  private acceptFinish(id: string, time: number): boolean {
+    if (!this.net?.isHost || (this.phase !== 'race' && this.phase !== 'results') || this.resultsFinal) return false;
+    const e = this.riders.find((r) => r.id === id);
+    if (!e || e.kind !== 'remote' || e.isAi || e.finishTime !== null) return false;
+    const tr = this.track;
+    const wall = (performance.now() - this.countdownEnd) / 1000;
+    // The rider's clock starts a little after ours (the start message takes time to arrive).
+    if (!(time <= wall + 2.5) || !(time >= wall * 0.7 - 2.5)) return false;
+    if (time < (tr.finishS - tr.startS) / MAX_PROGRESS_SPEED) return false;
+    // The rider must have reported a position past every checkpoint and at the finish.
+    const lastCp = tr.checkpoints.length ? tr.checkpoints[tr.checkpoints.length - 1] : tr.startS;
+    return e.credS >= lastCp && e.credS >= tr.finishS - 15;
+  }
+
   private removeRider(id: string) {
     const i = this.riders.findIndex((r) => r.id === id);
     if (i < 0) return;
@@ -536,6 +569,11 @@ export class Game {
     const now = performance.now();
     const pose = emptyPose();
     const d = decodePose(st, pose);
+    if (this.net?.isHost) {
+      // Host: remember how far the rider can really be by now (used to check a finish).
+      const wall = Math.max(0, (now - this.countdownEnd) / 1000);
+      e.credS = Math.max(e.credS, Math.min(pose.s, this.track.startS + MAX_PROGRESS_SPEED * wall + 10));
+    }
     e.buffer.push(now, pose);
     e.lastStateAt = now;
     if (d.finishTime !== null && e.finishTime === null) e.finishTime = d.finishTime;
@@ -611,7 +649,6 @@ export class Game {
       } else this.ui.countdown(after <= 3 ? String(after) : '');
     }
     const locked = this.phase === 'countdown';
-    if (!locked) this.raceTime += dt;
 
     // Rubber-band the AI a little around the local rider.
     const ls = local?.sim?.s ?? local?.pose.s ?? 0;
@@ -626,6 +663,8 @@ export class Game {
     while (this.acc >= STEP && steps < 10) {
       this.acc -= STEP;
       steps++;
+      // The race clock is the simulated time, so a slow device is not penalised for dropped steps.
+      if (!locked) this.raceTime += STEP;
       for (const r of this.riders) {
         if (!r.sim) continue;
         let inp: RiderInput;
@@ -643,7 +682,14 @@ export class Game {
     // Poses: own riders from the sim, remote ones from the snapshot buffer.
     for (const r of this.riders) {
       if (r.sim) r.sim.pose(r.pose);
-      else if (r.buffer) r.buffer.sample(now, r.pose);
+      else if (r.buffer) {
+        r.buffer.sample(now, r.pose);
+        // The network sends the pitch of the ground only; add the roots and stones from our own track.
+        if (r.pose.grounded) {
+          const sf = this.track.surface(r.pose.x, r.pose.z, Math.floor(r.pose.s / TRACK_STEP), false, false);
+          r.pose.pitch += this.track.detailPitch(sf.s, sf.d);
+        }
+      }
       r.view.update(r.pose, dt);
     }
 
@@ -711,7 +757,7 @@ export class Game {
         const list: [string, NetState][] = [];
         for (const r of this.riders) {
           if (r.kind === 'local' || (r.kind === 'ai' && this.net.isHost)) {
-            list.push([r.id, encodePose(r.pose, r.finishTime, r.sim?.totalScore ?? 0)]);
+            list.push([r.id, encodePose(r.pose, r.finishTime, r.sim?.totalScore ?? 0, r.sim?.groundPitch)]);
           }
         }
         this.net.sendStates(list);
@@ -958,6 +1004,15 @@ export class Game {
       start: () => this.hostStart(),
     };
     (window as unknown as { __downhill: typeof api }).__downhill = api;
+  }
+}
+
+/** Host name of a broker URL, for the lobby. */
+function brokerHost(url: string): string {
+  try {
+    return new URL(url.includes('://') ? url : `https://${url}`).host;
+  } catch {
+    return url.slice(0, 40);
   }
 }
 

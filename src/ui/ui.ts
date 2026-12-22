@@ -107,8 +107,9 @@ export class UI {
 
   // ------------------------------------------------------------------ lobby
 
-  lobby(code: string, players: PlayerInfo[], selfId: string, isHost: boolean, seedText: string, fillAi: boolean) {
+  lobby(code: string, players: PlayerInfo[], selfId: string, isHost: boolean, seedText: string, fillAi: boolean, broker = '') {
     const l = $('lobby');
+    $('lobby-broker').textContent = broker ? `Broker: ${broker}` : '';
     l.classList.toggle('host', isHost);
     l.classList.toggle('client', !isHost);
     $('room-code').textContent = code;
