@@ -100,7 +100,7 @@ export class RaceRun {
   private started = false;
   /** Result lines for the results screen. */
   /** Finishers of this run, for the board in the finish arena. */
-  private finishLog: { name: string; time: number }[] = [];
+  private finishLog: { name: string; time: number; assisted: boolean }[] = [];
   resultHot = '';
   resultPb = '';
   resultChallenge = '';
@@ -387,12 +387,12 @@ export class RaceRun {
     } else if (!before || time < before.time) {
       this.d.ui.comment(this.comm.line('hotseat', { name: r.name, t: formatTime(time) }), 4);
     }
-    if (time > 0) this.finishLog.push({ name: r.name, time });
+    if (time > 0) this.finishLog.push({ name: r.name, time, assisted: assistedRun });
     this.updateResultHot();
   }
 
   /** The finishers of this run, fastest first. */
-  finishers(): { name: string; time: number }[] {
+  finishers(): { name: string; time: number; assisted: boolean }[] {
     return [...this.finishLog].sort((a, b) => a.time - b.time);
   }
 

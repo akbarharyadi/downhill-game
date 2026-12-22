@@ -39,6 +39,8 @@ import { flagMaterial, lampOff, lampOn, screenMaterial, venueMaterial, venueTeam
 export interface BoardRow {
   name: string;
   time: number;
+  /** The run used assists: the board shows a shield mark. */
+  assisted?: boolean;
 }
 
 /** Colours of the start lights. */
@@ -715,7 +717,7 @@ export class Venue {
   private drawBoard() {
     const b = this.board;
     if (!b) return;
-    const key = `${this.hot?.name}|${this.hot?.time}|${this.rows.map((r) => `${r.name}:${r.time}`).join(',')}`;
+    const key = `${this.hot?.name}|${this.hot?.time}|${this.rows.map((r) => `${r.name}:${r.time}:${r.assisted ? 1 : 0}`).join(',')}`;
     if (key === this.boardKey) return;
     this.boardKey = key;
     const g = b.canvas.getContext('2d');
@@ -751,6 +753,27 @@ export class Venue {
       g.fillStyle = i === 0 ? '#ffd23f' : '#e8edf3';
       g.fillText(`${i + 1}`, 60, y);
       g.fillText(r.name.slice(0, 14), 120, y);
+      if (r.assisted) {
+        // The shield mark of an assisted run, after the name.
+        const x = 120 + g.measureText(r.name.slice(0, 14)).width + 14;
+        g.save();
+        g.strokeStyle = '#7bd0ff';
+        g.lineWidth = 5;
+        g.beginPath();
+        g.moveTo(x + 18, y - 40);
+        g.lineTo(x + 36, y - 33);
+        g.lineTo(x + 36, y - 18);
+        g.quadraticCurveTo(x + 36, y - 6, x + 18, y + 2);
+        g.quadraticCurveTo(x, y - 6, x, y - 18);
+        g.lineTo(x, y - 33);
+        g.closePath();
+        g.moveTo(x + 18, y - 28);
+        g.lineTo(x + 18, y - 10);
+        g.moveTo(x + 9, y - 19);
+        g.lineTo(x + 27, y - 19);
+        g.stroke();
+        g.restore();
+      }
       g.textAlign = 'right';
       g.fillText(formatTime(r.time), W - 60, y);
       g.textAlign = 'left';
