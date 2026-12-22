@@ -466,6 +466,14 @@ export class CharacterRider {
     return true;
   }
 
+  /** World position of the upper back (spine_03), for the chest-mounted camera. */
+  chestPose(pos: Vector3): boolean {
+    const b = this.bones.spine_03;
+    if (!b) return false;
+    b.getWorldPosition(pos);
+    return true;
+  }
+
   /** A hard landing makes the upper body jolt. */
   impact(amount: number) {
     const a = this.actions.get('Hit_Chest');

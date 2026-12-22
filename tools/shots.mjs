@@ -40,6 +40,10 @@ await page.addInitScript(
 );
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
+// Shader compile and validation problems only show in the console.
+page.on('console', (m) => {
+  if (m.type() === 'error' || (m.type() === 'warning' && /shader|WGSL|GLSL|binding|limit|validation/i.test(m.text()))) errors.push(`${m.type()}: ${m.text().slice(0, 300)}`);
+});
 await page.goto(`${url}?debug=1&seed=${encodeURIComponent(seed)}${webgl ? '&renderer=webgl' : ''}${extra}`);
 await page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
 const plan = await page.evaluate((n) => window.__downhill.shotPlan(n), count);

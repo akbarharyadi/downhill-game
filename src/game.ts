@@ -6,7 +6,7 @@ import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
 import { ChaseCamera } from './render/camera';
 import { HELMET_LAYER } from './render/character';
-import { HelmetCamera } from './render/helmetCam';
+import { HelmetCamera, type CameraMount } from './render/helmetCam';
 import { RiderView } from './render/riderView';
 import { SpeedLines } from './render/speedlines';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
@@ -48,7 +48,7 @@ interface Settings {
   broker: string;
   quality: QualityLevel;
   /** Camera view: the helmet camera (first person) or the chase camera. */
-  camera: 'helmet' | 'chase';
+  camera: CameraChoice;
   sound: boolean;
   /** Music volume 0..1. */
   music: number;
@@ -89,6 +89,8 @@ export class Game {
   private cam!: ChaseCamera;
   private helmetCam!: HelmetCamera;
   private firstPerson = false;
+  /** Mount of the first-person camera in use. */
+  private mount: CameraMount = 'helmet';
   private speedlines: SpeedLines;
   private riders: RiderEntry[] = [];
   private local: RiderEntry | null = null;
@@ -160,7 +162,7 @@ export class Game {
       seed: saved.seed || 'PINE42',
       broker: saved.broker || DEFAULT_BROKER,
       quality: saved.quality ?? ((saved as { hq?: boolean }).hq === false || this.touch ? 'low' : 'high'),
-      camera: saved.camera === 'chase' ? 'chase' : 'helmet',
+      camera: parseCamera(saved.camera),
       sound: saved.sound ?? true,
       music: saved.music ?? 0.5,
     };
@@ -219,7 +221,7 @@ export class Game {
     const credits = document.getElementById('credits-dialog') as HTMLDialogElement | null;
     document.getElementById('btn-credits')?.addEventListener('click', () => credits?.showModal());
     e.camera.addEventListener('change', () => {
-      s.camera = e.camera.value === 'chase' ? 'chase' : 'helmet';
+      s.camera = parseCamera(e.camera.value);
       this.saveSettings();
     });
     e.quality.addEventListener('change', () => {
@@ -702,17 +704,27 @@ export class Game {
     if (local) {
       const p = local.pose;
       if (this.input.cameraPressed) {
-        this.settings.camera = this.settings.camera === 'helmet' ? 'chase' : 'helmet';
+        // Helmet -> chest -> chase -> helmet.
+        const order: CameraChoice[] = ['helmet', 'chest', 'chase'];
+        this.settings.camera = order[(order.indexOf(this.settings.camera) + 1) % order.length];
         this.r.setHelmetLens(false);
-        this.ui.toast(this.settings.camera === 'helmet' ? 'Helmet camera' : 'Chase camera', 1);
+        this.ui.toast(`${this.settings.camera[0].toUpperCase()}${this.settings.camera.slice(1)} camera`, 1);
         this.saveSettings();
         this.ui.el.camera.value = this.settings.camera;
       }
       // The chase camera takes over for a crash and the respawn after it, and for the results.
-      const wantHelmet = this.settings.camera === 'helmet' && this.phase !== 'results' && p.crash <= 0 && !p.ghost && !local.sim?.crashed;
+      const mount = this.settings.camera === 'chest' ? 'chest' : 'helmet';
+      const wantHelmet = this.settings.camera !== 'chase' && this.phase !== 'results' && p.crash <= 0 && !p.ghost && !local.sim?.crashed;
       const cv = local.view.character;
       let usingHelmet = false;
-      if (wantHelmet && cv) usingHelmet = this.helmetCam.update(p, dt, cv, p.boosting);
+      if (wantHelmet && cv) {
+        if (mount !== this.mount) {
+          this.mount = mount;
+          this.helmetCam.reset();
+          if (this.firstPerson) this.r.setLens(mount);
+        }
+        usingHelmet = this.helmetCam.update(p, dt, cv, p.boosting, mount);
+      }
       if (usingHelmet !== this.firstPerson) {
         this.firstPerson = usingHelmet;
         cv?.setFirstPerson(usingHelmet);
@@ -722,7 +734,7 @@ export class Game {
           this.r.camera.fov = 68;
           this.r.camera.updateProjectionMatrix();
         }
-        this.r.setHelmetLens(usingHelmet);
+        this.r.setLens(usingHelmet ? mount : 'chase');
         this.helmetCam.reset();
         this.cam.setTrack(this.track);
       }
@@ -970,7 +982,7 @@ export class Game {
    * 1 s, then stop the simulation and let the camera settle. The HUD is hidden. The caller takes the screenshot,
    * then calls shot() again or shotEnd().
    */
-  private async shot(s: number, camera: 'chase' | 'helmet', speed: number) {
+  private async shot(s: number, camera: CameraChoice, speed: number) {
     if (this.phase !== 'race') {
       this.startSolo();
       this.countdownEnd = performance.now();
@@ -997,7 +1009,7 @@ export class Game {
     return {
       s: Math.round(p.s * 10) / 10,
       kmh: Math.round(p.speed * 3.6),
-      camera: this.firstPerson ? 'helmet' : 'chase',
+      camera: this.firstPerson ? this.mount : 'chase',
       backend: this.r.backend,
       quality: this.r.quality.level,
       drawCalls: info.drawCalls,
@@ -1017,7 +1029,7 @@ export class Game {
         jumps: this.track ? { kickers: this.track.kickers.map((k) => k.s0), tabletops: this.track.tabletops.map((t) => t.s0), finishS: this.track.finishS } : null,
         air: this.local?.sim ? { grounded: this.local.sim.grounded, trick: this.local.sim.liveTrick } : null,
         raceTime: this.raceTime,
-        camera: { mode: this.firstPerson ? 'helmet' : 'chase', pos: this.r.camera.position.toArray().map((v) => Math.round(v * 100) / 100), fov: Math.round(this.r.camera.fov) },
+        camera: { mode: this.firstPerson ? this.mount : 'chase', pos: this.r.camera.position.toArray().map((v) => Math.round(v * 100) / 100), fov: Math.round(this.r.camera.fov) },
         pose: this.local ? [this.local.pose.x, this.local.pose.y, this.local.pose.z].map((v) => Math.round(v * 100) / 100) : null,
         world: this.world?.stats,
         render: { drawCalls: this.r.renderer.info.render.drawCalls, triangles: this.r.renderer.info.render.triangles, quality: this.r.quality.level },
@@ -1059,7 +1071,7 @@ export class Game {
         this.debugCam = v;
       },
       shotPlan: (n = 10, seed = 2026) => this.shotPlan(n, seed),
-      shot: (s: number, camera: 'chase' | 'helmet', speed = 11) => this.shot(s, camera, speed),
+      shot: (s: number, camera: CameraChoice, speed = 11) => this.shot(s, camera, speed),
       shotEnd: () => {
         this.shotFreeze = false;
         document.body.classList.remove('debug-shot');
@@ -1070,6 +1082,12 @@ export class Game {
     };
     (window as unknown as { __downhill: typeof api }).__downhill = api;
   }
+}
+
+type CameraChoice = 'helmet' | 'chest' | 'chase';
+
+function parseCamera(v: unknown): CameraChoice {
+  return v === 'chase' || v === 'chest' ? v : 'helmet';
 }
 
 /** Wait for `n` rendered frames. */
