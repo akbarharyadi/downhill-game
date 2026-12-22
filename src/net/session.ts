@@ -31,8 +31,8 @@ export interface SessionEvents {
   start(seed: number, players: PlayerInfo[], countdown: number): void;
   state(id: string, st: NetState): void;
   finish(id: string, time: number, score: number): void;
-  /** Host: may this peer finish now with this time? Called before `finish`. */
-  canFinish(id: string, time: number): boolean;
+  /** Host: may this peer finish now? Returns the time to record, or null to reject. Called before `finish`. */
+  canFinish(id: string, time: number): number | null;
   results(rows: ResultRow[], final: boolean): void;
   left(id: string): void;
   hostLost(): void;
@@ -186,6 +186,8 @@ export class NetSession {
         if (m.t === 'hello') {
           // One slot per peer: a second hello (same or other connection) is ignored.
           if (this.conns.has(c.peer)) return;
+          // Peer ids go into lobby and start messages; clients reject long or AI-like ids.
+          if (!c.peer || c.peer.length > 64 || c.peer.startsWith('ai-')) return this.rejectAndClose(c, 'Invalid player id.');
           if (m.v !== PROTOCOL_VERSION) return this.rejectAndClose(c, 'Different game version.');
           if (this.inRace) return this.rejectAndClose(c, 'A race is running. Try again after it ends.');
           const humans = this.players.filter((p) => !p.ai);
@@ -214,9 +216,10 @@ export class NetSession {
           this.on.state?.(c.peer, st);
         } else if (m.t === 'finish') {
           if (!this.inRace || this.finished.has(c.peer)) return;
-          if (this.on.canFinish?.(c.peer, m.time) === false) return;
-          this.finished.set(c.peer, m.time);
-          this.on.finish?.(c.peer, m.time, m.score);
+          const time = this.on.canFinish ? this.on.canFinish(c.peer, m.time) : m.time;
+          if (time === null) return;
+          this.finished.set(c.peer, time);
+          this.on.finish?.(c.peer, time, m.score);
         }
       } catch {
         /* a bad message must never stop the host */
@@ -386,8 +389,8 @@ function guardConnection(c: DataConnection) {
   o._handleDataMessage = (e) => {
     try {
       orig.call(c, e);
-    } catch {
-      /* bad message: dropped */
+    } catch (err) {
+      console.warn('Dropped a peer message that failed to process', err);
     }
   };
 }

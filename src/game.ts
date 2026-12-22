@@ -56,7 +56,7 @@ interface Settings {
 
 const STEP = 1 / 120;
 /** Fastest progress along the track (m/s) that the host believes from a remote rider. The ground limit is 48. */
-const MAX_PROGRESS_SPEED = 52;
+const MAX_PROGRESS_SPEED = 40; // honest top speed with boost is about 33 m/s
 const COUNTDOWN = 3.5;
 const LANES = [-1.1, 1.1, -3.2, 3.2, -2.1, 2.1];
 
@@ -539,18 +539,20 @@ export class Game {
   }
 
   /** Host: is this finish message from a remote rider believable? */
-  private acceptFinish(id: string, time: number): boolean {
-    if (!this.net?.isHost || (this.phase !== 'race' && this.phase !== 'results') || this.resultsFinal) return false;
+  private acceptFinish(id: string, time: number): number | null {
+    if (!this.net?.isHost || (this.phase !== 'race' && this.phase !== 'results') || this.resultsFinal) return null;
     const e = this.riders.find((r) => r.id === id);
-    if (!e || e.kind !== 'remote' || e.isAi || e.finishTime !== null) return false;
+    if (!e || e.kind !== 'remote' || e.isAi || e.finishTime !== null) return null;
     const tr = this.track;
     const wall = (performance.now() - this.countdownEnd) / 1000;
     // The rider's clock starts a little after ours (the start message takes time to arrive).
-    if (!(time <= wall + 2.5) || !(time >= wall * 0.7 - 2.5)) return false;
-    if (time < (tr.finishS - tr.startS) / MAX_PROGRESS_SPEED) return false;
+    if (!(time <= wall + 2.5)) return null;
     // The rider must have reported a position past every checkpoint and at the finish.
     const lastCp = tr.checkpoints.length ? tr.checkpoints[tr.checkpoints.length - 1] : tr.startS;
-    return e.credS >= lastCp && e.credS >= tr.finishS - 15;
+    if (!(e.credS >= lastCp && e.credS >= tr.finishS - 15)) return null;
+    // A low time is not rejected (a hidden tab or a slow device runs the rider's clock slow),
+    // but it is raised to what the host can believe, so it cannot beat honest riders by much.
+    return Math.max(time, wall * 0.7, (tr.finishS - tr.startS) / MAX_PROGRESS_SPEED);
   }
 
   private removeRider(id: string) {

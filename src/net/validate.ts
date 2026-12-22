@@ -170,13 +170,13 @@ export class RateLimiter {
   constructor(
     private rate = 30,
     private burst = 45,
-    now = Date.now(),
+    now = performance.now(),
   ) {
     this.tokens = burst;
     this.last = now;
   }
   /** True when the message may pass. */
-  allow(now = Date.now()): boolean {
+  allow(now = performance.now()): boolean {
     this.tokens = Math.min(this.burst, this.tokens + ((now - this.last) / 1000) * this.rate);
     this.last = now;
     if (this.tokens < 1) return false;
