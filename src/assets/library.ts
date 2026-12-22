@@ -32,6 +32,8 @@ import { surfaceMaterial } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const ATTEMPTS = 3;
+/** A download is aborted when no byte arrives for this long (ms). Then the attempt and retry path takes over. */
+const IDLE_MS = 20000;
 const PARALLEL = 4;
 
 /** Progress for the loading screen. */
@@ -115,6 +117,7 @@ export class AssetLibrary {
   manifest: AssetManifest = EMPTY_MANIFEST;
   private files = new Map<string, unknown>();
   private failed: Task[] = [];
+  private manifestFailed = false;
   private surfaces = new Map<Surface, SurfaceSet>();
   private proceduralSets = new Map<SurfaceKind, ReturnType<typeof proceduralTextureSet>>();
   private materials = new Map<string, Material>();
@@ -141,11 +144,13 @@ export class AssetLibrary {
     this.onProgress = onProgress;
     this.progress = { done: 0, total: 1, fraction: 0, current: 'manifest.json', bytes: 0, failed: [] };
     this.emit();
-    try {
-      const res = await fetch(`${BASE}manifest.json`, { cache: 'no-cache' });
-      if (res.ok) this.manifest = { ...EMPTY_MANIFEST, ...(await res.json()) };
-    } catch {
-      this.log.push('manifest.json not found: procedural assets only');
+    if (!(await this.loadManifest())) {
+      // The player can retry or continue with procedural assets.
+      this.manifestFailed = true;
+      this.progress.done = 1;
+      this.progress.failed.push('manifest.json');
+      this.emit();
+      return this.progress.failed;
     }
     const tasks = this.planTasks();
     this.progress.done = 1;
@@ -155,11 +160,41 @@ export class AssetLibrary {
     return this.progress.failed;
   }
 
+  /** Fetch and parse manifest.json, with the same attempts as other files. */
+  private async loadManifest(): Promise<boolean> {
+    for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
+      try {
+        const buf = await this.download('manifest.json', { cache: 'no-cache' }, false);
+        this.manifest = { ...EMPTY_MANIFEST, ...JSON.parse(new TextDecoder().decode(buf)) };
+        return true;
+      } catch (err) {
+        this.log.push(`manifest.json: attempt ${attempt} failed (${(err as Error).message})`);
+        if (attempt < ATTEMPTS) await new Promise((r) => setTimeout(r, 400 * attempt * attempt));
+      }
+    }
+    return false;
+  }
+
   /** Try the failed files again. */
   async retryFailed(): Promise<string[]> {
+    this.progress.failed = [];
+    if (this.manifestFailed) {
+      this.emit();
+      if (!(await this.loadManifest())) {
+        this.progress.failed.push('manifest.json');
+        this.emit();
+        return this.progress.failed;
+      }
+      this.manifestFailed = false;
+      const tasks = this.planTasks();
+      this.progress.total = 1 + tasks.length;
+      this.progress.done = 1;
+      this.emit();
+      await this.runTasks(tasks);
+      return this.progress.failed;
+    }
     const tasks = this.failed;
     this.failed = [];
-    this.progress.failed = [];
     this.progress.done -= tasks.length;
     this.emit();
     await this.runTasks(tasks);
@@ -262,30 +297,48 @@ export class AssetLibrary {
   }
 
   /** Fetch with byte progress. The default fetch cache mode uses the browser HTTP cache. */
-  private async download(path: string): Promise<ArrayBuffer> {
-    const res = await fetch(BASE + path);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const total = Number(res.headers.get('content-length')) || 0;
-    if (!res.body) return res.arrayBuffer();
-    const reader = res.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let got = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      got += value.length;
-      this.progress.bytes += value.length;
-      if (total) this.inFlight.set(path, Math.min(0.99, got / total));
-      this.emit();
+  private async download(path: string, init: RequestInit = {}, track = true): Promise<ArrayBuffer> {
+    // Abort when no byte arrives for IDLE_MS (a stalled connection).
+    const ctl = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => ctl.abort(), IDLE_MS);
+    };
+    try {
+      arm();
+      const res = await fetch(BASE + path, { ...init, signal: ctl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length')) || 0;
+      if (!res.body) return await res.arrayBuffer();
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let got = 0;
+      for (;;) {
+        arm();
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        got += value.length;
+        if (track) {
+          this.progress.bytes += value.length;
+          if (total) this.inFlight.set(path, Math.min(0.99, got / total));
+          this.emit();
+        }
+      }
+      const out = new Uint8Array(got);
+      let o = 0;
+      for (const c of chunks) {
+        out.set(c, o);
+        o += c.length;
+      }
+      return out.buffer;
+    } catch (err) {
+      if (ctl.signal.aborted) throw new Error(`no data for ${IDLE_MS / 1000} s`);
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    const out = new Uint8Array(got);
-    let o = 0;
-    for (const c of chunks) {
-      out.set(c, o);
-      o += c.length;
-    }
-    return out.buffer;
   }
 
   private async loadFile(t: Task): Promise<unknown> {
