@@ -10,8 +10,12 @@ export function initStorageSettings() {
   if (!box || !status || !note || !btn || typeof caches === 'undefined' || !import.meta.env.PROD) return;
   box.classList.remove('hidden');
 
+  // Only the newest read may write the text: a read that started before a Clear must not show its old numbers.
+  let seq = 0;
   const refresh = async () => {
+    const mine = ++seq;
     const u = await storageUsage();
+    if (mine !== seq) return;
     if (!u) return void box.classList.add('hidden');
     const persist = u.persisted === null ? '' : u.persisted ? ' · kept (persistent storage)' : ' · the browser may free it when space is low';
     status.textContent = u.files ? `${formatMB(u.bytes)} in ${u.files} files${persist}` : 'Nothing stored';
@@ -19,8 +23,9 @@ export function initStorageSettings() {
   };
   btn.onclick = async () => {
     btn.disabled = true;
+    seq++; // reads that started earlier are out of date now
     await clearAssetStore();
-    note.textContent = 'Cleared. The game downloads the files again the next time the page loads.';
+    note.textContent = 'Cleared. The game downloads the game files again from the network the next time the page loads. The app files (about 2 MB) stay.';
     await refresh();
   };
   void refresh();

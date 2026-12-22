@@ -3,7 +3,7 @@ import './ui/race.css';
 import './ui/mobile.css';
 import { bindingText, loadBindings, type Action } from './input/bindings';
 import { AssetLibrary } from './assets/library';
-import { Renderer, qualityPreset } from './render/renderer';
+import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { UI } from './ui/ui';
 import { InputManager, isTouchDevice } from './input/input';
 import { GameAudio } from './audio/audio';
@@ -16,6 +16,16 @@ import { MANIFEST_OF, chooseAssetSet, type AssetSet } from './ui/loadGate';
 import { requestPersistence } from './assets/store';
 import { initStorageSettings } from './ui/storage';
 import { registerServiceWorker } from './sw-register';
+
+/** The quality the player saved (the game reads it later; the textures need it before). */
+function savedQuality(): QualityLevel | null {
+  try {
+    const q = JSON.parse(localStorage.getItem('downhill.settings') || '{}').quality;
+    return ['low', 'medium', 'high', 'ultra', 'mobile'].includes(q) ? q : null;
+  } catch {
+    return null;
+  }
+}
 
 async function boot() {
   const ui = new UI();
@@ -53,7 +63,8 @@ async function boot() {
     if (!l) {
       l = new AssetLibrary();
       l.manifestUrl = MANIFEST_OF[set];
-      l.mipSkip = renderer.quality.textureMipSkip ?? 0;
+      // The textures load before the game reads its settings, so the saved quality is read here (the boot preset is only the default).
+      l.mipSkip = qualityPreset(savedQuality() ?? renderer.quality.level).textureMipSkip ?? 0;
       libs.set(set, l);
     }
     return l;
@@ -77,7 +88,16 @@ async function boot() {
     failed = await assets.retryFailed();
   }
   // After a download with no failed file, ask the browser to keep the stored files.
-  if (!failed.length && need && need.missingFiles > 0) void requestPersistence();
+  // The permission prompt of some browsers (Firefox) must follow a user action: ask on the next tap or key press.
+  if (!failed.length && need && need.missingFiles > 0) {
+    const ask = () => {
+      removeEventListener('click', ask, true);
+      removeEventListener('keydown', ask, true);
+      void requestPersistence();
+    };
+    addEventListener('click', ask, true);
+    addEventListener('keydown', ask, true);
+  }
   ui.setLoading('Building the mountain…');
   await new Promise((r) => setTimeout(r, 30));
   assets.finalize();

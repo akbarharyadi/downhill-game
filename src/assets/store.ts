@@ -62,6 +62,15 @@ export class AssetStore {
     }
   }
 
+  /** Delete one entry (a file that failed the check or the decoder). */
+  async delete(key: string): Promise<void> {
+    try {
+      await this.cache.delete(key);
+    } catch {
+      /* ignore */
+    }
+  }
+
   /** Delete every entry whose URL is not in `keep` (a file with an old hash, a file that left the manifest). */
   async prune(keep: Set<string>): Promise<number> {
     let n = 0;

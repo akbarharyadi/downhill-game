@@ -296,6 +296,8 @@ export class Game {
     e.quality.addEventListener('change', () => {
       s.quality = (e.quality.value as QualityLevel) || 'medium';
       this.r.setQuality(qualityPreset(s.quality));
+      // The textures are decoded already: a different texture detail (mip skip) applies on the next load.
+      document.getElementById('quality-note')?.classList.toggle('hidden', (this.r.quality.textureMipSkip ?? 0) === this.assets.mipSkip);
       this.saveSettings();
       // The world density depends on the quality: rebuild it.
       this.buildTrack(this.track.seed, true);

@@ -34,6 +34,7 @@ import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, t
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
 import { AssetStore, assetHref } from './store';
+import { verifyAsset } from './verify';
 import { cameraVelocity, leafShading, registerCutout, surfaceMaterial } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
@@ -107,6 +108,8 @@ interface Task {
   label: string;
   /** Content hash from the manifest: the store key is path + hash. */
   hash?: string;
+  /** Size from the manifest: the check before the file is stored. */
+  bytes?: number;
 }
 
 /** Drop the largest mip levels of a compressed texture (smaller in memory and cheaper to sample). */
@@ -355,7 +358,7 @@ export class AssetLibrary {
     const add = (path: string | null | undefined, kind: FileKind, label: string) => {
       if (!path || seen.has(path)) return;
       seen.add(path);
-      tasks.push({ path, kind, label, hash: m.files?.[path]?.hash });
+      tasks.push({ path, kind, label, hash: m.files?.[path]?.hash, bytes: m.files?.[path]?.bytes });
     };
     add(m.hdri, 'hdri', 'Sky (HDRI)');
     for (const s of SURFACES) {
@@ -458,26 +461,51 @@ export class AssetLibrary {
     }
   }
 
-  /** The bytes of a file: from the store when its hash is stored, else from the network (and then stored). */
-  private async fetchTask(t: Task): Promise<ArrayBuffer> {
+  /**
+   * The bytes of a file: from the store when its hash is stored, else from the network (and then stored).
+   * `fromStore` tells loadFile that the bytes are a stored copy, which it deletes when the decoder refuses it.
+   */
+  private async fetchTask(t: Task): Promise<{ buf: ArrayBuffer; key?: string; fromStore: boolean }> {
     const store = this.store;
+    // The ?v=<hash> URL is always used when the hash is known: a changed file has a new URL, so a long HTTP cache lifetime cannot give an old file.
+    const url = t.hash ? `${t.path}?v=${t.hash}` : t.path;
     if (store && t.hash) {
       const key = assetHref(t.path, t.hash);
       const hit = await store.get(key);
       if (hit) {
-        this.progress.stored++;
-        return hit;
+        if (t.bytes === undefined || hit.byteLength === t.bytes) {
+          this.progress.stored++;
+          return { buf: hit, key, fromStore: true };
+        }
+        this.log.push(`${t.path}: stored copy has the wrong size, deleted`);
+        await store.delete(key);
       }
-      const buf = await this.download(`${t.path}?v=${t.hash}`);
+      // The store is the cache: no second copy in the HTTP cache (cache: no-store).
+      const buf = await this.download(url, { cache: 'no-store' });
+      const bad = await verifyAsset(buf, t);
+      if (bad) throw new Error(`the file does not match the manifest (${bad})`);
       // Store before the decoder takes the buffer (a transcoder worker can detach it).
       if (!(await store.put(key, buf, mimeFor(t.path)))) this.log.push(`${t.path}: could not be stored`);
-      return buf;
+      return { buf, key, fromStore: false };
     }
-    return this.download(t.path);
+    const buf = await this.download(url);
+    const bad = t.hash ? await verifyAsset(buf, t) : null;
+    if (bad) throw new Error(`the file does not match the manifest (${bad})`);
+    return { buf, fromStore: false };
   }
 
   private async loadFile(t: Task): Promise<unknown> {
-    const buf = await this.fetchTask(t);
+    const got = await this.fetchTask(t);
+    try {
+      return await this.decodeFile(t, got.buf);
+    } catch (err) {
+      // A stored copy that does not decode is deleted, so the next attempt (or Retry) downloads the file again.
+      if (got.fromStore && got.key) await this.store?.delete(got.key);
+      throw err;
+    }
+  }
+
+  private async decodeFile(t: Task, buf: ArrayBuffer): Promise<unknown> {
     if (t.kind === 'sound') return buf;
     if (t.kind === 'gltf') {
       // External buffers and images resolve relative to the file's folder.

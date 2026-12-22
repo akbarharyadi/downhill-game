@@ -2,7 +2,7 @@
 //
 // 1. App files (index.html, hashed JS/CSS, icons) are stored per build in `downhill-app-<build>`. The page itself is
 //    network-first, so a new deploy shows at once; offline it comes from the store. Hashed files are cache-first.
-//    A new worker waits until the old pages close, so a running game never loses its lazy chunks.
+//    A new worker waits until the old pages close, so a running game never loses its lazy chunks. It stores the page under the scope URL on install, so an offline start works after the first visit and after every update.
 // 2. Game files (assets/<folder>/<file>?v=<hash>) are read from `downhill-assets-v1`, which the page fills
 //    (src/assets/store.ts) and prunes by manifest hash. The worker never writes there and never deletes there.
 const BUILD = '__BUILD__';
@@ -10,10 +10,31 @@ const APP_CACHE = `downhill-app-${BUILD}`;
 const ASSET_CACHE = 'downhill-assets-v1';
 const PRECACHE = __PRECACHE__;
 const GAME_DIRS = /\/assets\/(textures|models|hdri|sounds)\//;
-const PAGE_KEY = new URL('index.html', self.registration.scope).href;
+// The page is stored under the scope URL, the address a player opens (not index.html: Cloudflare Pages redirects /index.html to /, and a navigation cannot use a redirected response).
+const PAGE_KEY = self.registration.scope;
+// Vite puts a content hash into the name of these files: a stored copy with the same URL has the same bytes.
+const HASHED = /\/assets\/[^/]+-[A-Za-z0-9_-]{8}\.(js|css|wasm)$/;
+
+// A new build copies the hashed files from the cache of an older build and downloads only the missing files.
+// The page, the icons and the web app manifest are asked again (a 304 costs almost nothing). The page is stored under PAGE_KEY at once, so the first offline start works.
+async function precache() {
+  const c = await caches.open(APP_CACHE);
+  await Promise.all(
+    PRECACHE.map(async (u) => {
+      const href = new URL(u, self.registration.scope).href;
+      if (HASHED.test(href)) {
+        const old = await caches.match(href);
+        if (old) return void (await c.put(href, old));
+      }
+      const res = await fetch(href, { cache: HASHED.test(href) ? 'default' : 'no-cache', credentials: 'same-origin' });
+      if (!res.ok || res.redirected) throw new Error(`precache ${u}: HTTP ${res.status}${res.redirected ? ' (redirected)' : ''}`);
+      await c.put(href, res);
+    }),
+  );
+}
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(APP_CACHE).then((c) => c.addAll(PRECACHE.map((u) => new Request(new URL(u, self.registration.scope).href, { cache: 'reload' })))));
+  event.waitUntil(precache());
 });
 
 self.addEventListener('activate', (event) => {
