@@ -36,6 +36,18 @@ export interface ModelEntry {
   native?: boolean;
 }
 
+/** The race venue (start, finish, course dressing and crowd). Every file is optional: the code-made props are the fallback. */
+export interface VenueEntry {
+  start?: string;
+  finish?: string;
+  dressing?: string;
+  /** Skinned spectators and props (one skeleton, six clips). */
+  crowd?: string;
+  /** Impostor atlases of the spectators: sRGB colour with coverage, and view-space normal with the team mask in alpha. */
+  impostorAlbedo?: string;
+  impostorNormal?: string;
+}
+
 /** Surface texture sets the game uses. */
 export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark', 'tread', 'slab'] as const;
 export type Surface = (typeof SURFACES)[number];
@@ -55,6 +67,7 @@ export interface AssetManifest {
     /** The downhill bike (nodes Frame, Cranks, WheelR, ForkPivot > Steer, anchors). */
     bike?: ModelEntry | null;
   };
+  venue?: VenueEntry | null;
   /** Sound files by name. A list gives alternative formats; the first one the browser can play is used. */
   sounds?: Record<string, string | string[] | null>;
   /** Content hash and size of every file under assets/ (written by tools/assets/hash.mjs). The download store keys files by it. */

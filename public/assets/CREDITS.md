@@ -39,6 +39,20 @@ All models: meshopt compression, KTX2 textures (1K). Triangle counts are after s
 | `rider_mtb.glb` | Downhill MTB rider (own model) | Our own work, built in Blender; the body is the MakeHuman / MPFB2 base mesh (CC0) with the `young_caucasian_male` skin (MakeHuman system assets, CC0), on the Quaternius Universal Base Characters skeleton (CC0) | https://static.makehumancommunity.org/mpfb/faq/is_it_really_free.html | CC0 | Own meshes and textures: jersey, shorts, helmet with peak, goggles, neck brace, gloves, shoes, knee pads. Two levels of detail (36.8k and 10.8k triangles), 65 joints, jersey morph `AttackDrape`, clip `Grip_Pose`, 2K KTX2 textures (UASTC), meshopt. The game uses it for all riders and keeps `rider_body.glb` as the fallback when the file does not load |
 | `rider_anims.glb` | Universal Animation Library | Quaternius | https://quaternius.com (Universal Animation Library, Standard) | CC0 | Five clips kept: Driving_Loop, Sitting_Idle_Loop, Death01, Sitting_Exit, Hit_Chest |
 
+## Race venue (`models/`)
+
+Our own work, built in Blender with scripts, on CC0 inputs. No credit is needed; we list every source anyway. No real brand, logo or sponsor name is in any texture. The banner and tape graphics are generic patterns made by shader code.
+
+| File | Asset | Author | Source | Licence | Changes |
+| ---- | ----- | ------ | ------ | ------- | ------- |
+| `venue_start.glb` | Start gate: deck, hut, gate bar with timing beam, countdown clock with six lamps | Our own work | Poly Haven rough_wood, weathered_brown_planks, plywood, metal_plate, corrugated_iron (CC0), baked into one atlas | CC0 | KTX2 textures (UASTC), meshopt |
+| `venue_finish.glb` | Finish arena: arch, barriers, hay bales, crash pads, timing board, marshal tent, hot seat | Our own work | Poly Haven textures as above, ambientCG ThatchedRoof001A (CC0) | CC0 | KTX2 textures (UASTC), meshopt |
+| `course_dressing.glb` | Split arch, fence post, tape, mesh fence, flags, banner panels, hay bale, crash pad, barrier | Our own work | Poly Haven textures as above | CC0 | KTX2 textures (UASTC), meshopt |
+| `crowd_spectators.glb` | Ten spectators (clothes, caps, props) on one skeleton with six animation clips | Our own work. The bodies are the MakeHuman / MPFB2 base mesh with MakeHuman system assets (skins, eyes, eyebrows, hair), CC0; the skeleton is from the Quaternius Universal Base Characters (CC0); cloth detail from Poly Haven denim_fabric and knitted_fleece (CC0). Clothes, hats, props and clips are our own | https://static.makehumancommunity.org/mpfb/faq/is_it_really_free.html, https://quaternius.itch.io/universal-base-characters | CC0 | KTX2 textures (UASTC), meshopt |
+| `crowd_impostor_albedo.ktx2`, `crowd_impostor_normal.ktx2` | Impostor atlas of the spectators (8 directions, 8 frames, 20 rows) | Our own work: rendered from `crowd_spectators.glb` | as above | CC0 | KTX2 (ETC1S colour, UASTC normal and team mask) |
+
+The source files and the licence evidence are in `assets-raw/manual/venue/` (`SOURCES.md`, `USAGE.md`), outside the repository.
+
 ## CC BY 4.0 models (`models/`)
 
 These models are licensed under Creative Commons Attribution 4.0 International (http://creativecommons.org/licenses/by/4.0/). We changed them: the "Changes" column lists what we did to each one.

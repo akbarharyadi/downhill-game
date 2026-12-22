@@ -158,6 +158,14 @@
       }
     ]
   },
+  "venue": {
+    "start": "models/venue_start.glb",
+    "finish": "models/venue_finish.glb",
+    "dressing": "models/course_dressing.glb",
+    "crowd": "models/crowd_spectators.glb",
+    "impostorAlbedo": "models/crowd_impostor_albedo.ktx2",
+    "impostorNormal": "models/crowd_impostor_normal.ktx2"
+  },
   "sounds": {
     "tyres": [
       "sounds/tyres.ogg",
