@@ -60,6 +60,32 @@ export class UI {
     $('loading-text').textContent = text;
   }
 
+  /** Download progress: bar, "3 / 12 files · 45% · 12.4 MB", current item. */
+  loadProgress(p: { done: number; total: number; fraction: number; current: string; bytes: number }) {
+    $('load-fill').style.width = `${Math.round(p.fraction * 100)}%`;
+    const mb = p.bytes > 0 ? ` · ${(p.bytes / 1048576).toFixed(1)} MB` : '';
+    const cur = p.current ? ` · ${p.current}` : '';
+    $('load-detail').textContent = `${p.done} / ${p.total} files · ${Math.round(p.fraction * 100)}%${mb}${cur}`;
+  }
+
+  /** Show failed files with Retry and Continue. Resolves true for retry. */
+  loadFailed(labels: string[]): Promise<boolean> {
+    const box = $('load-failed');
+    $('load-failed-list').textContent = `Could not load: ${labels.join(', ')}`;
+    box.classList.remove('hidden');
+    return new Promise((resolve) => {
+      const retry = $('btn-load-retry');
+      const skip = $('btn-load-skip');
+      const done = (v: boolean) => {
+        retry.onclick = skip.onclick = null;
+        box.classList.add('hidden');
+        resolve(v);
+      };
+      retry.onclick = () => done(true);
+      skip.onclick = () => done(false);
+    });
+  }
+
   showHud(on: boolean, touch: boolean) {
     this.hud.classList.toggle('hidden', !on);
     this.touch.classList.toggle('hidden', !(on && touch));

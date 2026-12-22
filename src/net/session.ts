@@ -194,6 +194,12 @@ export class NetSession {
     setTimeout(() => c.close(), 300);
   }
 
+  /** Host: drop a client that went silent (an abrupt close can take long to detect). */
+  dropPeer(id: string) {
+    this.conns.get(id)?.close();
+    this.dropClient(id);
+  }
+
   private dropClient(id: string) {
     if (!this.conns.has(id)) return;
     this.conns.delete(id);

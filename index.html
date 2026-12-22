@@ -12,6 +12,15 @@
       <div id="loading" class="screen show">
         <div class="brand">DOWNHILL</div>
         <div class="loading-text" id="loading-text">Loading…</div>
+        <div class="load-bar"><div id="load-fill"></div></div>
+        <div class="load-detail" id="load-detail"></div>
+        <div class="load-failed hidden" id="load-failed">
+          <div id="load-failed-list"></div>
+          <div class="row">
+            <button id="btn-load-retry" class="primary">Retry</button>
+            <button id="btn-load-skip">Continue without them</button>
+          </div>
+        </div>
       </div>
 
       <!-- Main menu -->

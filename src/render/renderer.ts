@@ -59,12 +59,15 @@ export class Renderer {
     this.resize();
   }
 
-  async init(assets: AssetLibrary) {
+  async init() {
     await this.renderer.init();
     const backend = this.renderer.backend as unknown as { isWebGPUBackend?: boolean };
     this.backend = backend.isWebGPUBackend ? 'WebGPU' : 'WebGL2';
-    await assets.load(this.renderer);
-    const env = await assets.environment(this.sunDir);
+  }
+
+  /** Sky background and image-based lighting from the asset library (HDRI or procedural). */
+  setEnvironment(assets: AssetLibrary) {
+    const env = assets.environment(this.sunDir);
     this.scene.background = env;
     this.scene.environment = env;
     this.scene.environmentIntensity = 0.55;

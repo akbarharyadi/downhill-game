@@ -13,17 +13,28 @@ async function boot() {
   const app = document.getElementById('app')!;
   const touch = isTouchDevice();
   const renderer = new Renderer(app, { pixelRatio: touch ? 1 : 1.75, shadows: !touch });
-  const assets = new AssetLibrary();
   try {
-    await renderer.init(assets);
+    await renderer.init();
   } catch (err) {
     console.warn('Renderer init failed', err);
     ui.setLoading('Could not start WebGPU or WebGL2 in this browser.');
     return;
   }
+
+  // Download every file in the asset manifest. The menu opens only when this ends.
+  ui.setLoading('Loading assets…');
+  const assets = new AssetLibrary();
+  let failed = await assets.load(renderer.renderer, (p) => ui.loadProgress(p));
+  while (failed.length && (await ui.loadFailed(failed))) {
+    ui.setLoading('Retrying…');
+    failed = await assets.retryFailed();
+  }
   ui.setLoading('Building the mountain…');
   await new Promise((r) => setTimeout(r, 30));
-  const audio = new GameAudio((n) => assets.soundUrl(n));
+  assets.finalize();
+  renderer.setEnvironment(assets);
+
+  const audio = new GameAudio((n) => assets.soundData(n));
   const game = new Game(renderer, assets, ui, new InputManager(), audio);
   game.start();
   console.info(`[downhill] renderer backend: ${renderer.backend}`);

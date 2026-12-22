@@ -73,6 +73,7 @@ export class Game {
   phase: Phase = 'boot';
   private raceTime = 0;
   private countdown = 0;
+  private countdownEnd = 0;
   private acc = 0;
   private clock = 0;
   private last = performance.now();
@@ -439,6 +440,8 @@ export class Game {
       this.autopilot = new AiController(tr, this.local.sim, { skill: 1.0, style: 0.7, line: 0, seed: 99 });
     }
     this.raceTime = 0;
+    // Wall-clock countdown, so slow frames do not delay the start relative to other peers.
+    this.countdownEnd = performance.now() + countdown * 1000;
     this.countdown = countdown;
     this.acc = 0;
     this.hostRows = null;
@@ -452,6 +455,19 @@ export class Game {
     this.ui.showHud(true, this.touch);
     this.ui.resetHud();
     this.audio.unlock();
+  }
+
+  /**
+   * A peer that sends nothing for 10 s during the race is treated as dropped, so
+   * the race goes on for the others. The host also closes its connection.
+   */
+  private dropSilentPeers(now: number) {
+    if (!this.net || this.phase === 'countdown') return;
+    for (const r of [...this.riders]) {
+      if (r.kind !== 'remote' || r.finishTime !== null || now - r.lastStateAt < 10000) continue;
+      if (this.net.isHost && !this.hostLost) this.net.dropPeer(r.id);
+      this.removeRider(r.id);
+    }
   }
 
   private removeRider(id: string) {
@@ -503,11 +519,12 @@ export class Game {
 
     if (this.phase === 'countdown') {
       const before = Math.ceil(this.countdown);
-      this.countdown -= dt;
+      this.countdown = (this.countdownEnd - now) / 1000;
       const after = Math.ceil(this.countdown);
       if (after !== before && after > 0 && after <= 3) this.audio.play('beep', 1);
       if (this.countdown <= 0) {
         this.phase = 'race';
+        for (const r of this.riders) r.lastStateAt = now;
         this.audio.play('beep', 2);
         this.ui.countdown('GO!');
         setTimeout(() => this.ui.countdown(''), 700);
@@ -579,6 +596,7 @@ export class Game {
       }
     }
 
+    this.dropSilentPeers(now);
     this.updateHud(now);
     this.updateResults(dt);
   }
@@ -758,6 +776,8 @@ export class Game {
         backend: this.r.backend,
         fps: Math.round(this.fps),
         seed: this.track?.seed,
+        jumps: this.track ? { kickers: this.track.kickers.map((k) => k.s0), tabletops: this.track.tabletops.map((t) => t.s0), finishS: this.track.finishS } : null,
+        air: this.local?.sim ? { grounded: this.local.sim.grounded, trick: this.local.sim.liveTrick } : null,
         raceTime: this.raceTime,
         world: this.world?.stats,
         local: this.local

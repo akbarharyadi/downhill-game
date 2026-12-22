@@ -4,7 +4,7 @@ type OneShot = 'land' | 'crash' | 'boost' | 'beep';
 
 /**
  * WebAudio sound: synthesised wind, tyres and one-shots. A sound file from the
- * asset manifest replaces the synth for that sound when present.
+ * asset manifest (downloaded during loading) replaces the synth for that sound.
  */
 export class GameAudio {
   private ctx: AudioContext | null = null;
@@ -18,7 +18,7 @@ export class GameAudio {
   private muted = false;
   private boostWas = false;
 
-  constructor(private soundUrl: (name: string) => string | null) {}
+  constructor(private soundData: (name: string) => ArrayBuffer | null) {}
 
   /** Create the context on the first user gesture (browser autoplay rules). */
   unlock() {
@@ -77,11 +77,10 @@ export class GameAudio {
   }
 
   private async loadSample(name: string): Promise<AudioBuffer | null> {
-    const url = this.soundUrl(name);
-    if (!url || !this.ctx) return null;
+    const data = this.soundData(name);
+    if (!data || !this.ctx) return null;
     try {
-      const res = await fetch(url);
-      const buf = await this.ctx.decodeAudioData(await res.arrayBuffer());
+      const buf = await this.ctx.decodeAudioData(data);
       this.samples.set(name, buf);
       if (name === 'music') {
         const s = this.ctx.createBufferSource();

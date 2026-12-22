@@ -21,6 +21,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0f141b; tou
 .screen.show { display: flex; }
 #loading { background: #0f141b; }
 .loading-text { color: var(--dim); margin-top: 12px; letter-spacing: 0.1em; }
+.load-bar { width: min(420px, 80vw); height: 8px; margin-top: 18px; background: rgba(255, 255, 255, 0.12); border-radius: 4px; overflow: hidden; transform: skewX(-14deg); }
+#load-fill { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--accent2)); transition: width 0.15s; }
+.load-detail { margin-top: 10px; font-size: 13px; color: var(--dim); font-variant-numeric: tabular-nums; min-height: 1.2em; text-align: center; }
+.load-failed { margin-top: 18px; display: flex; flex-direction: column; gap: 10px; align-items: center; color: #ff8a95; font-size: 13px; text-align: center; }
 .brand { display: inline-block; padding: 0 0.18em 0.05em 0.04em; font-weight: 900; font-style: italic; font-size: clamp(42px, 8vw, 84px); letter-spacing: -0.02em; line-height: 0.9;
   background: linear-gradient(100deg, #fff 30%, var(--accent2) 60%, var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent;
   transform: skewX(-6deg); text-shadow: 0 6px 30px rgba(255, 90, 31, 0.25); }
