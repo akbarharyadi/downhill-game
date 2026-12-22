@@ -261,6 +261,9 @@ if (args.includes('--ab')) {
   const saved: Record<string, number[]> = {};
   let crashA = 0;
   let crashB = 0;
+  // Cased landings of all four AI profiles, riding every fork on one line: a road gap that the AI cannot clear shows here.
+  let casedA = 0;
+  let casedB = 0;
   for (const seed of seeds) {
     const tr = new Track(seed, force);
     const best = makeAiProfiles(seed, 4).reduce((a, b) => (b.skill > a.skill ? b : a));
@@ -268,6 +271,9 @@ if (args.includes('--ab')) {
     const b = ride(tr, 'race', [best], { forceLine: 'B', contact: false, realism: false, mechSeed: 1 }).riders[0];
     crashA += a.crashes;
     crashB += b.crashes;
+    const all4 = makeAiProfiles(seed, 4);
+    for (const r of ride(tr, 'race', all4, { forceLine: 'A', contact: false, realism: false, mechSeed: 1 }).riders) casedA += r.sim.stats.cased;
+    for (const r of ride(tr, 'race', all4, { forceLine: 'B', contact: false, realism: false, mechSeed: 1 }).riders) casedB += r.sim.stats.cased;
     const parts: string[] = [];
     tr.forks.forEach((f, fi) => {
       // From the run-in before the split to the end of the fork.
@@ -279,5 +285,5 @@ if (args.includes('--ab')) {
     console.log(`seed ${seed} (${tr.condition}, skill ${best.skill.toFixed(2)}): finish A ${a.finish.toFixed(1)} s, B ${b.finish.toFixed(1)} s, crashes A ${JSON.stringify(a.reasons)} B ${JSON.stringify(b.reasons)}\n  ${parts.join('\n  ')}`);
   }
   const all = Object.values(saved).flat();
-  console.log(`A-line saves: ${Object.entries(saved).map(([k, v]) => `${k} ${mean(v).toFixed(2)} s (${Math.min(...v).toFixed(2)}..${Math.max(...v).toFixed(2)})`).join(', ')}; all ${mean(all).toFixed(2)} s; ${all.filter((x) => x >= 1.5 && x <= 3).length}/${all.length} in 1.5..3 s; crashes A ${crashA}, B ${crashB}`);
+  console.log(`A-line saves: ${Object.entries(saved).map(([k, v]) => `${k} ${mean(v).toFixed(2)} s (${Math.min(...v).toFixed(2)}..${Math.max(...v).toFixed(2)})`).join(', ')}; all ${mean(all).toFixed(2)} s; ${all.filter((x) => x >= 1.5 && x <= 3).length}/${all.length} in 1.5..3 s; crashes A ${crashA}, B ${crashB}; cased landings (4 profiles) A ${casedA}, B ${casedB}`);
 }

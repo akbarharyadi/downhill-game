@@ -936,7 +936,7 @@ export class BikeSim {
 
     // Head-to-head lands at higher speeds: the impact limits scale with it.
     const k = this.cfg.arcade ? 1.6 : 1;
-    const short = this.airTime > 0.2 ? caseShortness(this.track, this.takeoffS, this.s) : null;
+    const short = this.airTime > 0.2 ? caseShortness(this.track, this.takeoffS, this.s, this.d) : null;
     const judged = judgeLanding({
       impact: impact / k,
       pitchError: this.airPitch - groundPitch,

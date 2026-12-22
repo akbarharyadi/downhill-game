@@ -201,7 +201,7 @@ export class AiController {
       const k = Math.abs(tr.lineCurvature(s2, this.lineAtS(s2)));
       if (k < 1e-4) continue;
       const bank = tr.bankAt(s2);
-      const g2 = grip * tr.plannedGrip(s2);
+      const g2 = grip * tr.plannedGrip(s2, this.lineAtS(s2));
       // A berm helps; an off-camber turn costs grip.
       const mu = tr.isBerm(s2) ? g2 * (1 + FEEL.bermExtra * Math.min(1, Math.abs(bank) / 0.46)) : g2 * (1 - FEEL.offCamber * Math.min(1, Math.abs(bank) / 0.46));
       // Arm pump (realism) takes brake power away: brake earlier.

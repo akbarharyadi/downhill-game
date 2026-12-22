@@ -147,6 +147,8 @@ export class Track {
   private secIdx: Int16Array;
   /** Expected grip factor of the conditions along the riding line (for the AI speed plan). */
   private gripPlan: Float32Array;
+  /** The same plan along the A lane and the B lane inside a fork (equal to `gripPlan` elsewhere). */
+  private gripPlanLane: Record<Line, Float32Array>;
   private cond: Condition;
   /** The condition the seed gives (the menu may choose another). */
   readonly seededCondition: Condition;
@@ -171,6 +173,7 @@ export class Track {
     this.forkIdx = new Int16Array(n).fill(-1);
     this.secIdx = new Int16Array(n);
     this.gripPlan = new Float32Array(n).fill(1);
+    this.gripPlanLane = { A: new Float32Array(n).fill(1), B: new Float32Array(n).fill(1) };
     this.finishS = this.length - 60;
     // Sections in order, with names.
     const namer = new SectionNamer(this.seed);
@@ -629,25 +632,38 @@ export class Track {
     return surfaceGrip(this.cond, this.surfaceAt(s, d));
   }
 
-  /** Expected grip factor along the riding line around s (for the AI speed plan). */
-  plannedGrip(s: number): number {
-    return this.sampleArr(this.gripPlan, s);
+  /**
+   * Expected grip factor along the riding line around s (for the AI speed plan). In a fork, pass the line the rider
+   * chose: the B-line is loose and rough, so its plan differs from the plan of the centre line.
+   */
+  plannedGrip(s: number, line?: Line | null): number {
+    return this.sampleArr(line ? this.gripPlanLane[line] : this.gripPlan, s);
   }
 
   private planGrip() {
-    for (let i = 0; i < this.n; i++) {
+    const plan = (out: Float32Array, i: number, d: (ss: number) => number) => {
       const s = i * TRACK_STEP;
       let sum = 0;
       let min = 2;
       let c = 0;
       for (let k = -6; k <= 6; k++) {
         const ss = s + k * 0.5;
-        const g = surfaceGrip(this.cond, this.surfaceAt(ss, this.lineAt(ss)));
+        const g = surfaceGrip(this.cond, this.surfaceAt(ss, d(ss)));
         sum += g;
         min = Math.min(min, g);
         c++;
       }
-      this.gripPlan[i] = 0.5 * (sum / c + min);
+      out[i] = 0.5 * (sum / c + min);
+    };
+    for (let i = 0; i < this.n; i++) {
+      plan(this.gripPlan, i, (ss) => this.lineAt(ss));
+      // Inside a fork, a rider is on the lane of its line; outside it is on the worn line.
+      for (const line of ['A', 'B'] as const) {
+        plan(this.gripPlanLane[line], i, (ss) => {
+          const f = this.forkAt(ss);
+          return f && this.forkW(f, ss) > 0.02 ? this.laneD(f, line, ss) : this.lineAt(ss);
+        });
+      }
     }
   }
 

@@ -22,8 +22,11 @@ export interface TrackPlan {
 
 /** Length of the course (start to finish) the generator aims for: 1.8 to 2.6 km. */
 export const LENGTH_RANGE: [number, number] = [2150, 2550];
-/** Total drop of the base profile: 450 to 550 m. */
-export const DROP_RANGE: [number, number] = [450, 488];
+/**
+ * Average gradient of the course (total drop over length). The drop follows the length, so a short course is not
+ * steeper than a long one: the Race pace (about 40 to 45 km/h on average) depends on this number, not on the drop.
+ */
+export const AVG_GRADE_RANGE: [number, number] = [0.172, 0.185];
 const MAX_LENGTH = 2600;
 
 function shuffle<T>(rng: Rng, a: T[]): T[] {
@@ -42,7 +45,7 @@ function shuffle<T>(rng: Rng, a: T[]): T[] {
 export function planSections(seed: number): TrackPlan {
   const rng = new Rng((seed ^ 0x5ec7105) >>> 0);
   const target = rng.range(LENGTH_RANGE[0], LENGTH_RANGE[1]);
-  const dropTarget = rng.range(DROP_RANGE[0], DROP_RANGE[1]);
+  const avgGrade = rng.range(AVG_GRADE_RANGE[0], AVG_GRADE_RANGE[1]);
   const fast: SectionKind[] = ['fastOpen', 'bermSeries'];
   const tech: SectionKind[] = ['woodsTech', 'rockGarden'];
   const firstFork: SectionKind = rng.chance(0.5) ? 'drop' : 'chute';
@@ -101,5 +104,5 @@ export function planSections(seed: number): TrackPlan {
     for (const p of out) if (p.kind !== 'start' && p.kind !== 'finishJump') p.len = Math.round(p.len * f);
     len = out.reduce((a, p) => a + p.len, 0);
   }
-  return { sections: out, length: len, drop: dropTarget };
+  return { sections: out, length: len, drop: Math.round(len * avgGrade) };
 }

@@ -188,7 +188,10 @@ export function judgeLanding(l: LandingInput): LandingResult {
  * Where a landing at s is, for the casing rule: on the flat top of a tabletop or the deck behind a kicker lip
  * after a take-off from that jump. Returns the shortness (1 at the lip, 0 at the end of the deck), or null.
  */
-export function caseShortness(track: Track, takeoffS: number, s: number): number | null {
+/** A road gap's `gap` reaches this far (m) past the far edge of the road: the landing ramp is on the far edge. */
+export const GAP_EDGE = 1.5;
+
+export function caseShortness(track: Track, takeoffS: number, s: number, d?: number): number | null {
   for (const t of track.tabletops) {
     const lip = t.s0 + t.up;
     if (takeoffS < t.s0 - 2 || takeoffS > lip + 1.5) continue;
@@ -198,6 +201,14 @@ export function caseShortness(track: Track, takeoffS: number, s: number): number
   for (const k of track.kickers) {
     const lip = k.s0 + k.len;
     if (takeoffS < k.s0 - 2 || takeoffS > lip + 1.5) continue;
+    // A road gap: the landing is past the far edge of the road. A landing before it is in the dip (a case).
+    if (k.gap > 0) {
+      // Only a rider on the kicker's own lane: the B-line rider crosses the same dip on the other lane.
+      if (d !== undefined && Math.abs(d - k.d) > k.width / 2 + 1) continue;
+      const far = lip + k.gap - GAP_EDGE;
+      if (s >= lip - 0.5 && s < far) return clamp(1 - (s - lip) / (far - lip), 0, 1);
+      continue;
+    }
     // Landing on the dirt back side, or right after a wooden lip, is a case.
     const deck = Math.max(2.5, k.back + 1);
     if (s >= lip - 0.5 && s <= lip + deck) return clamp(1 - (s - lip) / deck, 0, 1);

@@ -1230,10 +1230,22 @@ export class World {
     const tr = this.track;
     const postMat = new MeshStandardMaterial({ color: 0x5b4632, roughness: 0.85 });
     for (const f of tr.forks) {
-      // Where the divider is about a metre wide: the riders see the board as they choose.
+      // Where the divider is wide enough for both posts (half 1.0 m or more): the board stands on the divider, not in a
+      // lane. When the divider never gets that wide, use its widest place and put the posts inside it.
       let s = f.s0 + 2;
-      while (s < f.s1 && tr.divider(f, s).half < 0.5) s += 0.5;
+      while (s < f.s1 && tr.divider(f, s).half < 1.0) s += 0.5;
+      if (s >= f.s1) {
+        let best = 0;
+        for (let q = f.s0 + 2; q < f.s1; q += 0.5) {
+          const h = tr.divider(f, q).half;
+          if (h > best) {
+            best = h;
+            s = q;
+          }
+        }
+      }
       const dv = tr.divider(f, s);
+      const postX = Math.max(0.1, Math.min(1.9 / 2.4, dv.half - 0.1));
       const y = this.groundSD(s, dv.c);
       const kind = f.kind === 'road' ? 'GAP' : f.kind === 'drop' ? 'DROP' : 'CHUTE';
       const text = f.aSide < 0 ? `\u25C0 A  ${kind}    B \u25B6` : `\u25C0 B    ${kind}  A \u25B6`;
@@ -1241,7 +1253,7 @@ export class World {
       const W = 1.9;
       for (const side of [-1, 1]) {
         const post = new Mesh(new BoxGeometry(0.09, 1.9, 0.09), postMat);
-        post.position.set((side * W) / 2.4, 0.95, 0);
+        post.position.set(side * postX, 0.95, 0);
         post.castShadow = true;
         g.add(post);
       }
