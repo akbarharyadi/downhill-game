@@ -155,7 +155,7 @@ function fork(rng: Rng, sec: Section, idx: number, sink: FeatureSink) {
     f.featS = full0 + rng.range(3, 6);
     f.chuteLen = rng.range(30, 38);
     f.aDrop = rng.range(4, 5);
-    f.bRise = rng.range(1.4, 1.8);
+    f.bRise = rng.range(1.2, 1.5);
   } else {
     // Road gap: a kicker on the A-line at the near edge of the road, a landing past its far edge.
     f.roadW = rng.range(4.5, 5.5);
@@ -166,7 +166,9 @@ function fork(rng: Rng, sec: Section, idx: number, sink: FeatureSink) {
     sink.dips.push({ s0: near, s1: near + bank, s2: far - bank, s3: far, depth: rng.range(1.0, 1.2), kind: 'road' });
     f.featS = near;
     f.aDrop = rng.range(2.4, 2.8);
-    f.bRise = rng.range(0.5, 0.8);
+    // The road is level across both lines: the B-line has no rise here; it swings wider instead.
+    f.bRise = 0;
+    f.bWiggle = rng.range(1.7, 2.0);
     const height = rng.range(1.3, 1.45);
     const len = 5.5;
     f.kicker = sink.kickers.length;

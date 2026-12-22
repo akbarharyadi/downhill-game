@@ -14,6 +14,7 @@ import {
 } from './protocol';
 import { RateLimiter, cleanName, parseClientMsg, parseHostMsg } from './validate';
 import type { GameMode } from '../physics/tuning';
+import type { Condition } from '../track/conditions';
 
 export const DEFAULT_BROKER = (import.meta.env.VITE_PEER_BROKER as string | undefined) || 'https://0.peerjs.com/';
 
@@ -30,8 +31,8 @@ export function brokerOptions(url: string): PeerOptions {
 }
 
 export interface SessionEvents {
-  lobby(players: PlayerInfo[], seed: number, fillAi: boolean, mode: GameMode): void;
-  start(seed: number, players: PlayerInfo[], countdown: number, mode: GameMode): void;
+  lobby(players: PlayerInfo[], seed: number, fillAi: boolean, mode: GameMode, cond: Condition): void;
+  start(seed: number, players: PlayerInfo[], countdown: number, mode: GameMode, cond: Condition): void;
   state(id: string, st: NetState): void;
   /** `time` is the result: the race clock plus the penalty. */
   finish(id: string, time: number, score: number, assisted: boolean): void;
@@ -67,6 +68,8 @@ export class NetSession {
   fillAi = true;
   /** Game mode of the room (the host sets it). */
   mode: GameMode = 'race';
+  /** Track condition of the room (the host sets it). */
+  cond: Condition = 'dry';
   inRace = false;
   private peer: Peer;
   private conns = new Map<string, DataConnection>();
@@ -157,6 +160,7 @@ export class NetSession {
               s.seed = m.seed;
               s.fillAi = m.fillAi;
               s.mode = m.mode;
+              s.cond = m.cond;
               resolve(s);
             } else if (m.t === 'reject') fail(m.reason);
             return;
@@ -219,7 +223,7 @@ export class NetSession {
           this.conns.set(c.peer, c);
           this.pending.delete(c);
           clearTimeout(helloTimer);
-          c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi, mode: this.mode } satisfies Msg);
+          c.send({ t: 'welcome', you: c.peer, players: this.players, seed: this.seed, fillAi: this.fillAi, mode: this.mode, cond: this.cond } satisfies Msg);
           this.broadcastLobby();
           return;
         }
@@ -311,11 +315,18 @@ export class NetSession {
     this.broadcastLobby();
   }
 
+  /** Host: the track condition every peer rides (the host resolves "the track's own" for the seed). */
+  setCondition(c: Condition) {
+    if (c === this.cond) return;
+    this.cond = c;
+    this.broadcastLobby();
+  }
+
   broadcastLobby() {
     if (!this.isHost) return;
     // During a race only 'left' goes out; a lobby message would end the race on clients.
-    if (!this.inRace) this.broadcast({ t: 'lobby', players: this.players.filter((p) => !p.ai), seed: this.seed, fillAi: this.fillAi, mode: this.mode });
-    this.on.lobby?.(this.players, this.seed, this.fillAi, this.mode);
+    if (!this.inRace) this.broadcast({ t: 'lobby', players: this.players.filter((p) => !p.ai), seed: this.seed, fillAi: this.fillAi, mode: this.mode, cond: this.cond });
+    this.on.lobby?.(this.players, this.seed, this.fillAi, this.mode, this.cond);
   }
 
   /** Host: start the race for everyone. AI riders fill empty slots when enabled. */
@@ -334,7 +345,7 @@ export class NetSession {
     this.players = all;
     this.inRace = true;
     this.finished.clear();
-    this.broadcast({ t: 'start', seed: this.seed, players: all, countdown, mode: this.mode });
+    this.broadcast({ t: 'start', seed: this.seed, players: all, countdown, mode: this.mode, cond: this.cond });
     return all;
   }
 
@@ -364,13 +375,15 @@ export class NetSession {
         this.seed = m.seed;
         this.fillAi = m.fillAi;
         this.mode = m.mode;
-        this.on.lobby?.(m.players, m.seed, m.fillAi, m.mode);
+        this.cond = m.cond;
+        this.on.lobby?.(m.players, m.seed, m.fillAi, m.mode, m.cond);
         break;
       case 'start':
         this.players = m.players;
         this.seed = m.seed;
         this.mode = m.mode;
-        this.on.start?.(m.seed, m.players, m.countdown, m.mode);
+        this.cond = m.cond;
+        this.on.start?.(m.seed, m.players, m.countdown, m.mode, m.cond);
         break;
       case 'state':
         this.on.state?.(m.id, m.st);

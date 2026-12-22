@@ -1,7 +1,8 @@
 import { Vector3 } from 'three/webgpu';
 import { Track, TRACK_STEP } from './track/track';
 import { World } from './render/world';
-import { recordSurfaceNodes } from './render/materials';
+import { recordSurfaceNodes, wetness } from './render/materials';
+import { conditionLabel, resolveCondition, type Condition, type ConditionChoice } from './track/conditions';
 import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
@@ -99,7 +100,27 @@ interface Settings {
   assists: Assists;
   /** Blue and orange split colours with signs. */
   colorBlind: boolean;
+  /** Track conditions: the seed's own, or always dry or damp. */
+  condition: ConditionChoice;
+  /** Realism: flat tyres and arm pump (off by default). */
+  realism: boolean;
 }
+
+/** Section kinds as the HUD names them. */
+const KIND_LABEL: Record<string, string> = {
+  start: 'START',
+  fastOpen: 'FAST AND OPEN',
+  woodsTech: 'WOODS TECH',
+  rockGarden: 'ROCK GARDEN',
+  chute: 'A/B LINES · CHUTE',
+  bermSeries: 'BERMS',
+  flatTurns: 'FLAT TURNS',
+  drop: 'A/B LINES · DROP',
+  roadGap: 'A/B LINES · ROAD GAP',
+  woodFeature: 'BRIDGE AND LADDER DROP',
+  compression: 'COMPRESSION',
+  finishJump: 'FINISH JUMP',
+};
 
 const STEP = 1 / 120;
 const COUNTDOWN = 3.5;
@@ -215,6 +236,11 @@ export class Game {
   private upgrading: Promise<void> | null = null;
   /** The models changed while a room or a race was on: the world is built again at the next menu or results screen. */
   private worldPending = false;
+  /** Runs started (it seeds the mechanicals of each run). */
+  private runCount = 0;
+  /** The section and the fork line the local rider was in at the last HUD update. */
+  private lastSection = -1;
+  private lastLine: 'A' | 'B' | null = null;
   /** Frees the texture nodes of the current world (see recordSurfaceNodes). */
   private releaseNodes: (() => void) | null = null;
 
@@ -286,6 +312,8 @@ export class Game {
       // the old behaviour: every assist off, no warning, until they choose a preset.
       assists: saved.assists === undefined && Object.keys(saved).length > 0 ? { ...PRESETS.pro } : saved.assists === undefined ? { ...PRESETS.normal } : parseAssists(saved.assists),
       colorBlind: saved.colorBlind === true,
+      condition: saved.condition === 'dry' || saved.condition === 'damp' ? saved.condition : 'auto',
+      realism: saved.realism === true,
     };
   }
 
@@ -314,6 +342,9 @@ export class Game {
     e.music.value = String(Math.round(s.music * 100));
     e.tips.checked = s.tips;
     e.ghosts.checked = s.ghosts;
+    e.cond.value = s.condition;
+    e.lobbyCond.value = s.condition;
+    e.realism.checked = s.realism;
     (s.mode === 'race' ? e.modeRace : e.modeH2h).checked = true;
     this.mode = s.mode;
     this.ui.setMode(s.mode);
@@ -385,6 +416,23 @@ export class Game {
       s.tips = e.tips.checked;
       this.saveSettings();
     });
+    e.cond.addEventListener('change', () => {
+      s.condition = (e.cond.value as ConditionChoice) || 'auto';
+      e.lobbyCond.value = s.condition;
+      this.saveSettings();
+      if (this.phase === 'menu' || this.phase === 'results') this.applyCondition(resolveCondition(this.track.seed, s.condition));
+    });
+    e.lobbyCond.addEventListener('change', () => {
+      if (!this.net?.isHost) return;
+      s.condition = (e.lobbyCond.value as ConditionChoice) || 'auto';
+      e.cond.value = s.condition;
+      this.saveSettings();
+      this.net.setCondition(resolveCondition(this.net.seed, s.condition));
+    });
+    e.realism.addEventListener('change', () => {
+      s.realism = e.realism.checked;
+      this.saveSettings();
+    });
     e.ghosts.addEventListener('change', () => {
       s.ghosts = e.ghosts.checked;
       this.race?.setGhostsVisible(s.ghosts);
@@ -430,6 +478,7 @@ export class Game {
       if (!this.net?.isHost) return;
       s.seed = e.lobbySeed.value.trim() || s.seed;
       this.net.setSeed(parseSeed(s.seed));
+      this.net.setCondition(resolveCondition(this.net.seed, s.condition));
     });
     e.lobbyDice.addEventListener('click', () => {
       e.lobbySeed.value = randomSeedText();
@@ -591,8 +640,27 @@ export class Game {
 
   // ================================================================== track
 
-  private buildTrack(seed: number, force = false) {
-    if (!force && this.track && this.track.seed === seed >>> 0 && this.world) return;
+  /**
+   * Track conditions: the grip of the track, the look of the ground (darker, a wet sheen on rock and roots), the light,
+   * the particles and the HUD chip. The shape of the track does not change, so the world is not built again.
+   */
+  private applyCondition(c: Condition) {
+    if (!this.track) return;
+    this.track.condition = c;
+    wetness.value = c === 'damp' ? 1 : 0;
+    this.r.setDamp(c === 'damp');
+    this.juice?.setDamp(c === 'damp');
+    const own = this.track.seededCondition;
+    this.ui.setText('cond-note', `This track: ${conditionLabel(own).toLowerCase()}${c !== own ? ` · riding ${conditionLabel(c).toLowerCase()} (practice)` : ''}`);
+    this.ui.condChip(c === 'damp' ? 'DAMP' : 'DRY', c === 'damp');
+  }
+
+  private buildTrack(seed: number, force = false, cond?: Condition) {
+    const want = cond ?? resolveCondition(seed >>> 0, this.settings.condition);
+    if (!force && this.track && this.track.seed === seed >>> 0 && this.world) {
+      this.applyCondition(want);
+      return;
+    }
     const t0 = performance.now();
     this.world?.dispose();
     this.releaseNodes?.();
@@ -657,6 +725,7 @@ export class Game {
     if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);
+    this.applyCondition(want);
     console.info(`[downhill] track ${seed} built in ${Math.round(performance.now() - t0)} ms`, this.world.stats);
   }
 
@@ -749,7 +818,10 @@ export class Game {
     this.challengeNext = null;
     const dk = dailyKeyOfText(seedText);
     this.soloRun = { daily: dk !== null && dk === dayKey(Date.now()) ? dk : null, challenge: ch && ch.seed === seed ? ch : null, seedText };
-    this.buildTrack(seed);
+    // The daily and a challenge ride the track's own condition (every player the same); else the menu choice.
+    const own = resolveCondition(seed, 'auto');
+    const cond = this.soloRun.daily || this.soloRun.challenge ? own : resolveCondition(seed, this.settings.condition);
+    this.buildTrack(seed, false, cond);
     this.selfId = 'me';
     const players: PlayerInfo[] = [{ id: 'me', name: this.playerName(), slot: 0 }];
     for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
@@ -763,6 +835,8 @@ export class Game {
       const seedText = this.ui.el.seed.value || this.settings.seed;
       const net = await NetSession.host(this.playerName(), this.broker, parseSeed(seedText));
       net.mode = this.settings.mode;
+      net.cond = resolveCondition(net.seed, this.settings.condition);
+      this.ui.el.lobbyCond.value = this.settings.condition;
       this.attachNet(net);
       this.ui.el.lobbySeed.value = seedText;
       this.toLobby();
@@ -784,7 +858,7 @@ export class Game {
       const net = await NetSession.join(code, this.playerName(), this.broker);
       this.attachNet(net);
       this.toLobby();
-      this.buildTrack(net.seed);
+      this.buildTrack(net.seed, false, net.cond);
     } catch (err) {
       this.ui.error((err as Error).message);
     } finally {
@@ -797,19 +871,19 @@ export class Game {
     this.hostLost = false;
     this.selfId = net.selfId;
     net.setHandlers({
-      lobby: (_players, seed, _fillAi, mode) => {
+      lobby: (_players, seed, _fillAi, mode, cond) => {
         this.mode = mode;
         this.ui.setMode(mode);
         if (!net.isHost && (this.phase === 'race' || this.phase === 'countdown' || this.phase === 'results')) this.toLobby();
         if (this.phase === 'lobby') {
           this.refreshLobby();
-          if (!net.isHost) this.buildTrack(seed);
+          if (!net.isHost) this.buildTrack(seed, false, cond);
         }
       },
-      start: (seed, players, countdown, mode) => {
+      start: (seed, players, countdown, mode, cond) => {
         net.inRace = true;
         const t0 = performance.now();
-        this.buildTrack(seed);
+        this.buildTrack(seed, false, cond);
         const lost = (performance.now() - t0) / 1000;
         this.setupRace(players, false, Math.max(0.5, countdown - lost), mode);
       },
@@ -863,7 +937,7 @@ export class Game {
     if (!net) return;
     this.ui.lobby(net.code, net.players, net.selfId, net.isHost, this.ui.el.lobbySeed.value || this.settings.seed, net.fillAi, brokerHost(this.broker));
     this.ui.el.lobbyMode.value = net.mode;
-    this.ui.setText('lobby-mode', `Mode: ${net.mode === 'race' ? 'Race (timed run, ghosts)' : 'Head-to-head (contact, boost)'}`);
+    this.ui.setText('lobby-mode', `Mode: ${net.mode === 'race' ? 'Race (timed run, ghosts)' : 'Head-to-head (contact, boost)'} · ${conditionLabel(net.cond)}`);
   }
 
   private toLobby() {
@@ -878,7 +952,7 @@ export class Game {
   private hostStart() {
     const net = this.net;
     if (!net?.isHost) return;
-    this.buildTrack(net.seed);
+    this.buildTrack(net.seed, false, net.cond);
     const players = net.startRace(net.mode === 'race' ? RACE_COUNTDOWN : COUNTDOWN);
     this.splitSeen.clear();
     this.setupRace(players, true, undefined, net.mode);
@@ -974,6 +1048,10 @@ export class Game {
         const sim = new BikeSim(tr, mode);
         sim.lane = slot.d;
         sim.placeAt(slot.s, slot.d, 0);
+        // Realism (flat tyres, arm pump) for the riders this machine simulates, Race only. Each run gets its own
+        // mechanicals stream (track seed, slot and the run count).
+        sim.realism = race && this.settings.realism;
+        sim.seedMechanicals((tr.seed ^ Math.imul(p.slot + 1, 0x9e3779b1) ^ Math.imul(++this.runCount, 0x85ebca6b)) >>> 0);
         entry.sim = sim;
         entry.contact.sim = sim;
         entry.kind = p.id === this.selfId ? 'local' : 'ai';
@@ -1011,9 +1089,10 @@ export class Game {
         assists: this.runAssists,
         daily: !net ? this.soloRun?.daily ?? null : null,
         challenge: !net ? this.soloRun?.challenge ?? null : null,
+        practice: !net && tr.condition !== tr.seededCondition,
         sendSplit: net ? (id, i, time, pen, assisted) => !this.hostLost && net.sendSplit(id, i, time, pen, assisted) : undefined,
       });
-      if (net?.isHost) this.startReference(tr.seed);
+      if (net?.isHost) this.startReference(tr.seed, tr.condition);
       for (const r of this.riders) {
         this.race.addRider(r);
         // Other riders are ghosts in Race: see-through, no contact.
@@ -1029,6 +1108,8 @@ export class Game {
       this.autopilot.others = race ? [] : this.neighbours;
     }
     this.raceTime = 0;
+    this.lastSection = -1;
+    this.lastLine = null;
     // Wall-clock countdown, so slow frames do not delay the start relative to other peers.
     this.countdownEnd = performance.now() + countdown * 1000;
     this.countdown = countdown;
@@ -1116,7 +1197,7 @@ export class Game {
   private refTime: number | null = null;
   private refWorker: Worker | null = null;
 
-  private startReference(seed: number) {
+  private startReference(seed: number, cond: Condition) {
     this.refWorker?.terminate();
     this.refWorker = null;
     this.refTime = null;
@@ -1131,7 +1212,7 @@ export class Game {
         w.terminate();
         if (this.refWorker === w) this.refWorker = null;
       };
-      w.postMessage({ seed });
+      w.postMessage({ seed, cond });
       this.refWorker = w;
     } catch {
       /* no worker: the progress limit and the clock floor stay */
@@ -1423,6 +1504,7 @@ export class Game {
         slide: local.sim?.slide ?? 0,
       });
       const sim = local.sim!;
+      if (sim.flatTyre !== 'none' && sim.grounded && !sim.crashed && this.phase === 'race') this.audio.rim(sim.speed, dt);
       if (sim.liveTrick && !sim.grounded) this.ui.trick(sim.liveTrick, null);
       const left = sim.resetIn();
       this.ui.warn(left !== null ? `Back to the course! ${left.toFixed(1)}${racing ? '  (+5 s)' : ''}` : '');
@@ -1548,6 +1630,19 @@ export class Game {
           this.ui.toast(`Checkpoint ${ev.index + 1}  ·  ${formatSplit(this.raceTime)}`);
           this.audio.checkpoint();
           break;
+        case 'flat':
+          this.audio.flatTyre();
+          this.input.rumble(0.8, 0.9, 260);
+          this.ui.trick(`Flat ${ev.wheel} tyre!`, null, true);
+          this.ui.comment('Puncture! Riding it out on the rim.', 4);
+          break;
+        case 'armpump':
+          this.ui.toast('Arm pump! Less brake power: let go on the smooth parts', 2.6);
+          break;
+        case 'tape':
+          this.input.rumble(0.35, 0.4, 120);
+          this.ui.trick('Tape!', null, true);
+          break;
         default:
           break;
       }
@@ -1586,6 +1681,20 @@ export class Game {
       cpText: race ? `SPLIT ${splitsDone}/${race.course.splits.length}` : undefined,
       scoreText: race ? (sim.penalty > 0 ? `+${sim.penalty} s penalty` : '') : undefined,
     });
+    // Section names: the name of each section as the rider enters it, and the line taken in a fork.
+    const si = tr.sectionIndexAt(sim.s);
+    if (si !== this.lastSection && this.phase === 'race') {
+      this.lastSection = si;
+      const sec = tr.sections[si];
+      if (sec.kind !== 'start') this.ui.sectionName(sec.name, KIND_LABEL[sec.kind] ?? '');
+    }
+    if (sim.forkLine !== this.lastLine) {
+      this.lastLine = sim.forkLine;
+      const f = tr.forkAt(sim.s);
+      if (sim.forkLine && f && tr.forkW(f, sim.s) > 0.6) this.ui.sectionName(`${sim.forkLine}-line`, sim.forkLine === 'A' ? 'FASTER · RISKIER' : 'SAFER · SLOWER', 1.6);
+      else if (!sim.forkLine) this.lastLine = null;
+    }
+    this.ui.mechHud(!!race && sim.realism, sim.flatTyre !== 'none' ? `FLAT ${sim.flatTyre.toUpperCase()}` : '', sim.armPump);
     this.ui.progress(
       this.riders.map((r) => ({ id: r.id, slot: r.slot, frac: r.pose.s / tr.finishS, me: r === local })),
       (race ? race.course.splits : tr.checkpoints).map((c) => c / tr.finishS),
@@ -1921,6 +2030,68 @@ export class Game {
     const w = window as unknown as { __downhill?: Record<string, unknown> };
     const api = w.__downhill ?? (w.__downhill = {});
     Object.assign(api, {
+      /** Sections, forks, bridges, roads and the condition of the current track. */
+      trackInfo: () => {
+        const tr = this.track;
+        const rc = raceCourse(tr);
+        return {
+          seed: tr.seed,
+          length: tr.length,
+          drop: Math.round(tr.drop),
+          condition: tr.condition,
+          seededCondition: tr.seededCondition,
+          splits: rc.splits,
+          splitNames: rc.splitNames,
+          sections: tr.sections.map((s) => ({ kind: s.kind, name: s.name, s0: s.s0, s1: s.s1, fork: s.fork })),
+          forks: tr.forks.map((f) => ({ kind: f.kind, s0: f.s0, s1: f.s1, ramp: f.ramp, featS: f.featS, roadS: f.roadS, aSide: f.aSide, dA: tr.laneD(f, 'A', f.featS), dB: tr.laneD(f, 'B', f.featS) })),
+          bridges: tr.bridges.map((b) => ({ s0: b.s0, s1: b.s1 })),
+          rockGardens: tr.rockGardens,
+        };
+      },
+      /** Ride with a condition now (dry or damp); null goes back to the menu choice. */
+      setCondition: (c: Condition | null) => {
+        this.applyCondition(c === 'dry' || c === 'damp' ? c : resolveCondition(this.track.seed, this.settings.condition));
+        return this.track.condition;
+      },
+      /** Let a tyre of the local rider go flat now (realism indicators on for this run). */
+      forceFlat: (wheel: 'front' | 'rear' = 'rear') => {
+        const sim = this.local?.sim;
+        if (!sim) return false;
+        sim.realism = true;
+        sim.forceFlat(wheel);
+        return sim.flatTyre;
+      },
+      /** Set the arm pump of the local rider (0..1). */
+      armPump: (v: number) => {
+        const sim = this.local?.sim;
+        if (!sim) return null;
+        sim.realism = true;
+        sim.armPump = clamp(v, 0, 1);
+        return sim.armPump;
+      },
+      /** The autopilot rides this line in every fork (null: by skill). */
+      autopilotLine: (line: 'A' | 'B' | null) => {
+        if (this.autopilot) this.autopilot.forceLine = line;
+        return !!this.autopilot;
+      },
+      /** Put the local rider at s on a line (in a fork: the lane of that line, else the worn line). */
+      placeLine: (s: number, line: 'A' | 'B' | null, speed = 12) => {
+        const sim = this.local?.sim;
+        if (!sim || !Number.isFinite(s)) return null;
+        const tr = this.track;
+        const f = tr.forkAt(s);
+        const d = f && line ? tr.laneD(f, line, s) : tr.lineAt(s);
+        sim.placeAt(s, d, speed);
+        sim.lastCheckpoint = tr.checkpoints.filter((c) => c < s).length - 1;
+        if (this.autopilot) this.autopilot.forceLine = line;
+        return { s, d };
+      },
+      /** Realism and fork state of the local rider. */
+      localRide: () => {
+        const sim = this.local?.sim;
+        if (!sim) return null;
+        return { s: sim.s, d: sim.d, speed: sim.speed, forkLine: sim.forkLine, flatTyre: sim.flatTyre, armPump: sim.armPump, realism: sim.realism, surface: sim.surface, crashed: sim.crashed, stats: { ...sim.stats }, section: this.track.sectionAt(sim.s).name };
+      },
       raceState: () => {
         const sim = this.local?.sim;
         const race = this.race;
@@ -2061,6 +2232,7 @@ export class Game {
    * then calls shot() again or shotEnd().
    */
   private async shot(s: number, camera: CameraChoice, speed: number) {
+    if (!Number.isFinite(s)) return null;
     if (this.phase !== 'race') {
       this.startSolo();
       this.countdownEnd = performance.now();
@@ -2072,7 +2244,7 @@ export class Game {
     this.settings.camera = camera;
     this.shotFreeze = false;
     const s0 = Math.max(this.track.startS + 2, s - 16);
-    sim.placeAt(s0, this.track.lineAt(s0), speed);
+    sim.placeAt(s0, this.autopilot ? this.autopilot.targetD(s0) : this.track.lineAt(s0), speed);
     sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s0).length - 1;
     this.autopilotOn = true;
     this.helmetCam.reset();
@@ -2136,7 +2308,7 @@ export class Game {
       teleport: (s: number) => {
         const sim = this.local?.sim;
         if (!sim) return;
-        sim.placeAt(s, 0, 18);
+        sim.placeAt(s, this.track.safeD(s, this.track.lineNear(s, 0)), 18);
         sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s).length - 1;
       },
       solo: () => this.startSolo(),

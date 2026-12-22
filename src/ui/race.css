@@ -90,3 +90,24 @@ table.controls .fixed { color: var(--ink); font-weight: 700; }
 #touch .tstick .knob { position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%; background: rgba(255, 255, 255, 0.35); pointer-events: none; }
 #touch .ticons { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
 #touch button.ticon { width: 44px !important; height: 44px !important; font-size: 13px !important; border-radius: 10px !important; }
+
+/* Section names (tracks worth learning): the name of the section the rider enters, for a moment */
+.section-name { position: absolute; top: 15%; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; opacity: 0; transition: opacity 0.35s; pointer-events: none; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7); }
+.section-name.show { opacity: 1; }
+.section-name b { font-size: 26px; font-weight: 900; font-style: italic; letter-spacing: 0.04em; color: #fff; text-transform: uppercase; }
+.section-name small { font-size: 12px; font-weight: 800; letter-spacing: 0.2em; color: #ffd23f; }
+.cond-note { font-weight: 600; color: var(--dim); margin-left: 6px; }
+/* Conditions chip and the realism indicators under the speed */
+.cond-chip { margin-top: 4px; font-size: 11px; font-weight: 800; letter-spacing: 0.16em; color: #e9d7b5; text-align: right; }
+.cond-chip.damp { color: #9cc7e8; }
+.cond-chip:empty { display: none; }
+.mech { margin-top: 6px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.mech .flat-ico { padding: 2px 8px; border-radius: 5px; background: #d81e3c; color: #fff; font-size: 12px; font-weight: 900; letter-spacing: 0.12em; animation: flat-blink 1s steps(2) infinite; }
+@keyframes flat-blink { 50% { opacity: 0.55; } }
+.mech .pump-meter { display: flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 800; letter-spacing: 0.14em; color: var(--dim); }
+.mech .pump-meter .bar { width: 70px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+.mech .pump-meter .bar div { height: 100%; width: 0; background: #ffd23f; transition: width 0.2s; }
+.mech .pump-meter.bad { color: #ff7a5a; }
+.mech .pump-meter.bad .bar div { background: #ff5a3a; }
+/* Section names in the splits panel */
+.splits-panel td.sec { font-size: 11px; color: var(--dim); font-style: italic; }

@@ -115,6 +115,9 @@ export class World {
     this.buildCorridor();
     this.placeTrees();
     this.buildKickers();
+    this.buildBridges();
+    this.buildRoads();
+    this.buildForkSigns();
     this.buildTape(!!assets.venue().dressing);
     this.buildGates();
     this.buildRocks();
@@ -514,11 +517,11 @@ export class World {
     const a = this.assets;
     return splatMaterial(
       [
-        { set: a.surface('dirt'), height: 1.4, tint: new Color(0.7, 0.64, 0.58), sat: 0.7 },
-        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
-        { set: a.surface('grass'), height: 0.9, tint: new Color(0.72, 0.84, 0.6) },
-        { set: a.surface('rock'), height: 1.6 },
-        { set: a.surface('mud'), height: 0.6, wet: 0.5 },
+        { set: a.surface('dirt'), height: 1.4, tint: new Color(0.7, 0.64, 0.58), sat: 0.7, damp: 1 },
+        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55, damp: 0.6 },
+        { set: a.surface('grass'), height: 0.9, tint: new Color(0.72, 0.84, 0.6), damp: 0.3 },
+        { set: a.surface('rock'), height: 1.6, rock: true, damp: 0.7 },
+        { set: a.surface('mud'), height: 0.6, wet: 0.5, damp: 0.8 },
       ],
       { antiTile: this.quality.antiTile, weightsA: 'splatA', weightB: 'splatB', canopy: attribute('canopy', 'float'), floor: [1] },
     );
@@ -544,14 +547,14 @@ export class World {
     const trailMat = splatMaterial(
       [
         tread.real
-          ? { set: tread, detail: a.surface('dirt'), trail: trailFrame, height: 1.5, tint: new Color(0.74, 0.71, 0.68), sat: 0.6 }
-          : { set: a.surface('dirt'), height: 1.2, tint: new Color(0.66, 0.56, 0.47), sat: 0.8 },
-        { set: a.surface('mud'), height: 0.7, wet: 0.35, tint: new Color(0.72, 0.66, 0.6), sat: 0.75 },
-        { set: a.surface('leaves'), height: 1.1, tint: new Color(0.8, 0.74, 0.66), sat: 0.7 },
-        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55 },
+          ? { set: tread, detail: a.surface('dirt'), trail: trailFrame, height: 1.5, tint: new Color(0.74, 0.71, 0.68), sat: 0.6, damp: 1 }
+          : { set: a.surface('dirt'), height: 1.2, tint: new Color(0.66, 0.56, 0.47), sat: 0.8, damp: 1 },
+        { set: a.surface('mud'), height: 0.7, wet: 0.35, tint: new Color(0.72, 0.66, 0.6), sat: 0.75, damp: 0.9 },
+        { set: a.surface('leaves'), height: 1.1, tint: new Color(0.8, 0.74, 0.66), sat: 0.7, damp: 0.6 },
+        { set: a.surface('forest'), height: 1.0, tint: new Color(0.66, 0.64, 0.58), sat: 0.55, damp: 0.6 },
         slab.real
-          ? { set: slab, height: 1.8, tint: new Color(0.78, 0.7, 0.62), sat: 0.5 }
-          : { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7) },
+          ? { set: slab, height: 1.8, tint: new Color(0.78, 0.7, 0.62), sat: 0.5, rock: true, damp: 0.8 }
+          : { set: a.surface('trail'), height: 1.6, tint: new Color(0.82, 0.76, 0.7), rock: true, damp: 0.8 },
       ],
       {
         antiTile: this.quality.antiTile,
@@ -679,7 +682,7 @@ export class World {
         const n2 = fbm2(s * 0.05, d * 0.4, tr2.seed + 31, 2);
         const e = ad - hw;
         // Trail-mapped UVs and frame: along the trail, across it from the riding line.
-        const ln = tr2.lineAt(s);
+        const ln = tr2.lineNear(s, d);
         tUV[k * 4] = s;
         tUV[k * 4 + 1] = d - ln;
         tUV[k * 4 + 3] = shade[k];
@@ -694,7 +697,15 @@ export class World {
         tr2.pointXZ(s, d - 0.5, fp0);
         const sideSign = Math.sign((fp1.x - fp0.x) * -az + (fp1.z - fp0.z) * ax) || 1;
         tFrame.set([ax, az, -az * sideSign, ax * sideSign], k * 4);
-        if (e <= 0.001) {
+        // In a fork: the ground between and beside the lanes is not ridden (forest floor, rock on the steep bank).
+        const offLane = this.offLane(s, d);
+        if (e <= 0.001 && offLane > 0.25) {
+          wd = 0;
+          wl = 1;
+          mixIn(smoothstep(0.25, 1.4, offLane + n1 * 0.3), (v) => (wf += v));
+          mixIn(clamp(1 - smoothstep(0.6, 0.85, ny), 0, 1), (v) => (wr += v));
+          tUV[k * 4 + 2] = 0;
+        } else if (e <= 0.001) {
           const dl = d - ln;
           const line = Math.exp(-(dl * dl) / 0.3);
           tUV[k * 4 + 2] = clamp(Math.exp(-(dl * dl) / 0.6) * (0.6 + 0.5 * n2), 0, 1);
@@ -703,7 +714,9 @@ export class World {
           mixIn(clamp(smoothstep(0.04, 0.3, dip) * 0.7 + smoothstep(0.3, 0.75, n2) * 0.5, 0, 1) * (0.35 + 0.65 * line), (v) => (wm += v));
           mixIn(clamp(smoothstep(0.3, 0.85, ad / hw + n1 * 0.18) * (1 - line * 0.85), 0, 1), (v) => (wl += v));
           // Needles and moss creep in from the edges: the packed line is narrower than the bench.
-          mixIn(clamp(smoothstep(0.72, 1.0, ad / hw + n1 * 0.12) * 0.7, 0, 1), (v) => (wf += v));
+          if (!tr2.forkAt(s)) mixIn(clamp(smoothstep(0.72, 1.0, ad / hw + n1 * 0.12) * 0.7, 0, 1), (v) => (wf += v));
+          // Steep faces (the drop under an A-line ledge, the chute walls): bare rock.
+          mixIn(clamp(1 - smoothstep(0.62, 0.84, ny), 0, 1), (v) => (wr += v));
         } else {
           wd = 0;
           wl = 1;
@@ -711,7 +724,7 @@ export class World {
           mixIn(clamp((1 - smoothstep(0.7, 0.88, ny)) * (1 - smoothstep(0.8, 1.6, e)), 0, 1) * 0.45, (v) => (wd += v));
           // Packed dirt up the wall of a berm (outside of the corner).
           const bank = tr2.bankAt(s);
-          const outer = Math.sign(bank) === -Math.sign(d) ? Math.abs(bank) / 0.46 : 0;
+          const outer = Math.sign(bank) === -Math.sign(d) && tr2.isBerm(s) ? Math.abs(bank) / 0.46 : 0;
           mixIn(clamp(outer * 1.4, 0, 1) * (1 - smoothstep(0.5, 1.3, e)), (v) => (wd += v));
           mixIn(smoothstep(0.2, 1.6, e + n1 * 0.25), (v) => (wf += v));
         }
@@ -826,7 +839,7 @@ export class World {
     g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
     g.computeVertexNormals();
     // Built kickers: planks of weathered wood (bark texture across the ramp).
-    const mat = surfaceMaterial(this.assets.surface('bark'), { side: DoubleSide, tint: new Color(1.05, 0.95, 0.85) });
+    const mat = surfaceMaterial(this.assets.surface('bark'), { side: DoubleSide, tint: new Color(1.05, 0.95, 0.85), wet: 0.7 });
     const m = new Mesh(g, mat);
     m.castShadow = true;
     m.receiveShadow = true;
@@ -930,6 +943,42 @@ export class World {
         cur = null;
       }
     }
+    // Forks: tape on the divider between the A-line and the B-line, from the split to the join.
+    for (const f of tr.forks) {
+      let prev: { x: number; y: number; z: number; s: number } | null = null;
+      let along = 0;
+      for (let s = f.s0 + 4; s < f.s1 - 2; s += 4.5) {
+        const dv = tr.divider(f, s);
+        if (dv.half < 0.55) {
+          prev = null;
+          continue;
+        }
+        const pt = tr.pointXZ(s, dv.c);
+        const y = this.groundSD(s, dv.c);
+        const cur = { x: pt.x, y: y + H, z: pt.z, s };
+        stakes.push({ x: pt.x, y, z: pt.z, yaw: -tr.yawAt(s), flag: rng.chance(0.25) });
+        if (prev) {
+          spans.push({ ax: prev.x, ay: prev.y - H, az: prev.z, bx: cur.x, by: cur.y - H, bz: cur.z });
+          const segs = 4;
+          const len = Math.hypot(cur.x - prev.x, cur.z - prev.z);
+          const base = tapePos.length / 3;
+          for (let i = 0; i <= segs; i++) {
+            const u = i / segs;
+            const x = prev.x + (cur.x - prev.x) * u;
+            const z = prev.z + (cur.z - prev.z) * u;
+            const yy = prev.y + (cur.y - prev.y) * u - 0.07 * Math.sin(Math.PI * u);
+            tapePos.push(x, yy, z, x, yy - W, z);
+            tapeUv.push(along + len * u, 1, along + len * u, 0);
+          }
+          for (let i = 0; i < segs; i++) {
+            const q = base + i * 2;
+            tapeIdx.push(q, q + 1, q + 2, q + 1, q + 3, q + 2);
+          }
+          along += len;
+        }
+        prev = cur;
+      }
+    }
     if (dress) {
       this.tapePlan = { stakes: stakes.map((st) => ({ x: st.x, y: st.y, z: st.z, yaw: st.yaw })), spans };
       return;
@@ -1026,6 +1075,189 @@ export class World {
     if (venue.finish) this.gate(this.track.finishS, 'FINISH', '#d81e3c', '#ffffff');
   }
 
+  /** Metres outside the nearest lane at (s, d) in a fork (0 on a lane or outside a fork). */
+  private offLane(s: number, d: number): number {
+    const tr = this.track;
+    const f = tr.forkAt(s);
+    if (!f || tr.forkW(f, s) < 0.05) return 0;
+    const a = Math.abs(d - tr.laneD(f, 'A', s));
+    const b = Math.abs(d - tr.laneD(f, 'B', s));
+    return Math.max(0, Math.min(a, b) - f.lane);
+  }
+
+  /**
+   * Wooden bridges: a plank deck on two log stringers over the gully, posts down to the gully floor and a ladder drop
+   * off the end. Planks are the bark texture (weathered wood) laid across the deck.
+   */
+  private buildBridges() {
+    const tr = this.track;
+    if (!tr.bridges.length) return;
+    const planks: Placement[] = [];
+    const posts: Placement[] = [];
+    const beams: Placement[] = [];
+    const rng = new Rng(tr.seed ^ 0xb41d);
+    for (const b of tr.bridges) {
+      const deckAt = (s: number) => tr.heightSD(s, b.d, true, false);
+      // Planks every 0.2 m (0.17 m wide with a gap), tilted with the deck.
+      for (let s = b.s0 + 0.1; s < b.s1; s += 0.2) {
+        const p = tr.pointXZ(s, b.d);
+        const y = deckAt(s);
+        const slope = (deckAt(Math.min(b.s1, s + 0.2)) - deckAt(Math.max(b.s0, s - 0.2))) / 0.4;
+        planks.push({ x: p.x, y: y - 0.04, z: p.z, scale: 1, rot: -tr.yawAt(s), variant: 0, tilt: Math.atan(slope) + rng.range(-0.02, 0.02), roll: rng.range(-0.015, 0.015) });
+      }
+      // Stringers (logs under the deck) in 1 m pieces, and posts every 2.5 m down to the ground.
+      for (const side of [-1, 1]) {
+        const d = b.d + side * (b.width / 2 - 0.2);
+        for (let s = b.s0 + 2.5; s < b.s1; s += 1) {
+          const p = tr.pointXZ(s + 0.5, d);
+          const y = deckAt(s + 0.5) - 0.16;
+          const slope = (deckAt(Math.min(b.s1, s + 1)) - deckAt(s)) / 1;
+          beams.push({ x: p.x, y, z: p.z, scale: 1, rot: -tr.yawAt(s), variant: 0, tilt: Math.atan(slope) });
+        }
+        for (let s = b.s0 + 3; s <= b.s1 + 0.01; s += 2.5) {
+          const ss = Math.min(s, b.s1 - 0.1);
+          const p = tr.pointXZ(ss, d);
+          const top = deckAt(ss) - 0.1;
+          const ground = this.meshY(ss, d) - 0.3;
+          const h = Math.max(0.2, top - ground);
+          posts.push({ x: p.x, y: ground, z: p.z, scale: 1, rot: -tr.yawAt(ss), variant: 0, sy: h });
+        }
+      }
+    }
+    const plankGeo = new BoxGeometry(tr.bridges[0].width, 0.06, 0.17);
+    const beamGeo = new BoxGeometry(0.2, 0.2, 1.02);
+    const postGeo = new BoxGeometry(0.16, 1, 0.16);
+    postGeo.translate(0, 0.5, 0);
+    // Light, weathered planks and darker posts and logs.
+    const plankMat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(1.15, 1.02, 0.88), wet: 0.8 });
+    const darkMat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.62, 0.52, 0.44), wet: 0.8 });
+    const add = (geo: BoxGeometry, mat: Material, items: Placement[], name: string) => {
+      if (!items.length) return;
+      this.uvBox(geo);
+      const im = new InstancedMesh(geo, mat, items.length);
+      const m = new Matrix4();
+      const q = new Quaternion();
+      const q2 = new Quaternion();
+      const sc = new Vector3();
+      const tp = new Vector3();
+      const up = new Vector3(0, 1, 0);
+      const side = new Vector3(1, 0, 0);
+      const fwd = new Vector3(0, 0, 1);
+      items.forEach((o, i) => {
+        q.setFromAxisAngle(up, o.rot);
+        if (o.tilt) q.multiply(q2.setFromAxisAngle(side, o.tilt));
+        if (o.roll) q.multiply(q2.setFromAxisAngle(fwd, o.roll));
+        sc.set(1, o.sy ?? 1, 1);
+        tp.set(o.x, o.y, o.z);
+        im.setMatrixAt(i, m.compose(tp, q, sc));
+      });
+      im.computeBoundingSphere();
+      im.castShadow = true;
+      im.receiveShadow = true;
+      im.name = name;
+      this.group.add(im);
+    };
+    add(plankGeo, plankMat, planks, 'bridge-planks');
+    add(beamGeo, darkMat, beams, 'bridge-beams');
+    add(postGeo, darkMat, posts, 'bridge-posts');
+  }
+
+  /** Box UVs in metres (the texture scale of the surface set then applies). */
+  private uvBox(geo: BoxGeometry) {
+    const pos = geo.attributes.position;
+    const nrm = geo.attributes.normal;
+    const uvA = geo.attributes.uv;
+    for (let i = 0; i < pos.count; i++) {
+      const ax = Math.abs(nrm.getX(i));
+      const ay = Math.abs(nrm.getY(i));
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (ay > 0.5) uvA.setXY(i, x, z);
+      else if (ax > 0.5) uvA.setXY(i, z, y);
+      else uvA.setXY(i, x, y);
+    }
+    uvA.needsUpdate = true;
+  }
+
+  /** Forest roads: a gravel strip across the corridor and out into the forest, following the ground. */
+  private buildRoads() {
+    const tr = this.track;
+    const roads = tr.dips.filter((d) => d.kind === 'road');
+    if (!roads.length) return;
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const idx: number[] = [];
+    const p = { x: 0, z: 0 };
+    for (const r of roads) {
+      const s0 = r.s1 - 0.6;
+      const s1 = r.s2 + 0.6;
+      const rows = Math.max(2, Math.ceil((s1 - s0) / 0.5) + 1);
+      const cols = 141;
+      const base = pos.length / 3;
+      for (let i = 0; i < rows; i++) {
+        const s = s0 + ((s1 - s0) * i) / (rows - 1);
+        for (let j = 0; j < cols; j++) {
+          const d = -35 + (70 * j) / (cols - 1);
+          tr.pointXZ(s, d, p);
+          pos.push(p.x, this.groundSD(s, d) + 0.025, p.z);
+          uv.push(p.x, p.z);
+        }
+      }
+      for (let i = 0; i < rows - 1; i++)
+        for (let j = 0; j < cols - 1; j++) {
+          const a = base + i * cols + j;
+          idx.push(a, a + 1, a + cols, a + 1, a + cols + 1, a + cols);
+        }
+    }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+    g.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    g.computeBoundingSphere();
+    const mat = surfaceMaterial(this.assets.surface('gravel'), { tint: new Color(0.86, 0.82, 0.76), wet: 0.5 });
+    mat.polygonOffset = true;
+    mat.polygonOffsetFactor = -2;
+    const m = new Mesh(g, mat);
+    m.receiveShadow = true;
+    m.name = 'road';
+    this.group.add(m);
+  }
+
+  /** A/B signs at each fork: a board on two posts at the tip of the divider, with arrows to each line. */
+  private buildForkSigns() {
+    const tr = this.track;
+    const postMat = new MeshStandardMaterial({ color: 0x5b4632, roughness: 0.85 });
+    for (const f of tr.forks) {
+      // Where the divider is about a metre wide: the riders see the board as they choose.
+      let s = f.s0 + 2;
+      while (s < f.s1 && tr.divider(f, s).half < 0.5) s += 0.5;
+      const dv = tr.divider(f, s);
+      const y = this.groundSD(s, dv.c);
+      const kind = f.kind === 'road' ? 'GAP' : f.kind === 'drop' ? 'DROP' : 'CHUTE';
+      const text = f.aSide < 0 ? `\u25C0 A  ${kind}    B \u25B6` : `\u25C0 B    ${kind}  A \u25B6`;
+      const g = new Group();
+      const W = 1.9;
+      for (const side of [-1, 1]) {
+        const post = new Mesh(new BoxGeometry(0.09, 1.9, 0.09), postMat);
+        post.position.set((side * W) / 2.4, 0.95, 0);
+        post.castShadow = true;
+        g.add(post);
+      }
+      const board = new Mesh(new PlaneGeometry(W, W / 8 * 1.2), new MeshStandardMaterial({ map: bannerTexture(text, '#ffd23f', '#111111'), side: DoubleSide, roughness: 0.6 }));
+      board.position.set(0, 1.55, 0.05);
+      board.castShadow = true;
+      g.add(board);
+      const pt = tr.pointXZ(s, dv.c);
+      g.position.set(pt.x, y - 0.05, pt.z);
+      // The board faces up the course (toward the oncoming rider); local +x is the rider's right.
+      g.rotation.y = -tr.yawAt(s);
+      g.name = 'fork-sign';
+      this.group.add(g);
+    }
+  }
+
   private buildGates() {
     const tr = this.track;
     // The venue start and finish bring their own gantries.
@@ -1103,6 +1335,22 @@ export class World {
     const list = tr.obstacles
       .filter((o) => o.kind === 'rock')
       .map((o) => ({ x: o.x, y: this.groundY(o.x, o.z) - 0.3 * o.scale, z: o.z, scale: o.scale, rot: o.rot, variant: o.variant }));
+    // A-line drops: a rock ledge on both sides of the edge, and boulders on the divider bank (no collision).
+    const rng = new Rng(tr.seed ^ 0x1ed6e);
+    for (const f of tr.forks) {
+      if (f.kind !== 'drop') continue;
+      const dA = tr.laneD(f, 'A', f.featS);
+      for (const side of [-1, 1]) {
+        const d = dA + side * (f.lane + 0.55);
+        const p = tr.pointXZ(f.featS + 0.6, d);
+        list.push({ x: p.x, y: this.meshY(f.featS + 0.6, d) - 0.9, z: p.z, scale: rng.range(1.1, 1.4), rot: rng.range(0, 6.28), variant: rng.int(0, 3) });
+      }
+      for (let s = f.featS + 2; s < f.featS + 12; s += 3.5) {
+        const dv = tr.divider(f, s);
+        const p = tr.pointXZ(s, dv.c + rng.range(-0.4, 0.4));
+        list.push({ x: p.x, y: this.groundSD(s, dv.c) - 0.5, z: p.z, scale: rng.range(0.6, 0.95), rot: rng.range(0, 6.28), variant: rng.int(0, 3) });
+      }
+    }
     this.stats.rocks = this.instance(this.assets.rocks(), list, { cast: true, far: 2000 });
   }
 
@@ -1135,7 +1383,7 @@ export class World {
     const tr = this.track;
     if (!tr.roots.length) return;
     // Exposed roots: dark, damp bark, only a little lighter where the wheels wore it.
-    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.64, 0.5, 0.4) });
+    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.64, 0.5, 0.4), wet: 1 });
     const RAD = 7;
     const chunk = 300;
     const byChunk = new Map<number, typeof tr.roots>();

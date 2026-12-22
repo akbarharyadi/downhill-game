@@ -1,5 +1,6 @@
 import { MAX_PLAYERS, type HitData, type HotSeatInfo, type Msg, type NetState, type PlayerInfo, type ResultRow } from './protocol';
 import type { GameMode } from '../physics/tuning';
+import { isCondition, type Condition } from '../track/conditions';
 import { MAX_SPLITS } from '../race/course';
 
 /** Number of values in a rider state (see encodePose). */
@@ -98,6 +99,8 @@ export function sanitiseResults(a: unknown): ResultRow[] | null {
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const modeOk = (v: unknown): v is GameMode => v === 'race' || v === 'h2h';
+/** The track condition: dry or damp only. */
+const condOk = (v: unknown): v is Condition => isCondition(v);
 /** A time penalty: whole seconds, 0..MAX_TIME. Anything else counts as 0. */
 const penalty = (v: unknown): number => (finite(v) && v >= 0 && v <= MAX_TIME ? Math.round(v) : 0);
 const seedOk = (v: unknown): v is number => finite(v) && Math.abs(v) <= 2 ** 53;
@@ -153,20 +156,20 @@ export function parseHostMsg(raw: unknown): Msg | null {
   switch (raw.t) {
     case 'welcome': {
       const players = sanitisePlayers(raw.players);
-      if (!players || !isStr(raw.you, MAX_ID) || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean' || !modeOk(raw.mode)) return null;
-      return { t: 'welcome', you: raw.you, players, seed: raw.seed, fillAi: raw.fillAi, mode: raw.mode };
+      if (!players || !isStr(raw.you, MAX_ID) || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean' || !modeOk(raw.mode) || !condOk(raw.cond)) return null;
+      return { t: 'welcome', you: raw.you, players, seed: raw.seed, fillAi: raw.fillAi, mode: raw.mode, cond: raw.cond };
     }
     case 'lobby': {
       const players = sanitisePlayers(raw.players);
-      if (!players || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean' || !modeOk(raw.mode)) return null;
-      return { t: 'lobby', players, seed: raw.seed, fillAi: raw.fillAi, mode: raw.mode };
+      if (!players || !seedOk(raw.seed) || typeof raw.fillAi !== 'boolean' || !modeOk(raw.mode) || !condOk(raw.cond)) return null;
+      return { t: 'lobby', players, seed: raw.seed, fillAi: raw.fillAi, mode: raw.mode, cond: raw.cond };
     }
     case 'reject':
       return isStr(raw.reason, 200) ? { t: 'reject', reason: raw.reason } : null;
     case 'start': {
       const players = sanitisePlayers(raw.players);
-      if (!players || !players.length || !seedOk(raw.seed) || !finite(raw.countdown) || !modeOk(raw.mode)) return null;
-      return { t: 'start', seed: raw.seed, players, countdown: Math.min(30, Math.max(0, raw.countdown)), mode: raw.mode };
+      if (!players || !players.length || !seedOk(raw.seed) || !finite(raw.countdown) || !modeOk(raw.mode) || !condOk(raw.cond)) return null;
+      return { t: 'start', seed: raw.seed, players, countdown: Math.min(30, Math.max(0, raw.countdown)), mode: raw.mode, cond: raw.cond };
     }
     case 'state': {
       const st = sanitiseState(raw.st);

@@ -35,7 +35,7 @@ import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedu
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
 import { AssetStore, assetHref } from './store';
 import { verifyAsset } from './verify';
-import { cameraVelocity, leafShading, registerCutout, surfaceMaterial, withoutNodeRecord } from '../render/materials';
+import { cameraVelocity, leafShading, registerCutout, surfaceMaterial, wetness, withoutNodeRecord } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const ATTEMPTS = 3;
@@ -778,7 +778,8 @@ export class AssetLibrary {
   material(s: Surface): Material {
     const cached = this.materials.get(s);
     if (cached) return cached;
-    const m = withoutNodeRecord(() => surfaceMaterial(this.surface(s)));
+    // Rock and bark get the wet sheen of damp conditions.
+    const m = withoutNodeRecord(() => surfaceMaterial(this.surface(s), { wet: s === 'rock' || s === 'bark' || s === 'slab' ? 1 : 0.5 }));
     m.userData.shared = true;
     this.materials.set(s, m);
     return m;
@@ -1128,7 +1129,9 @@ function rockMaterial(src: MeshStandardMaterial): MeshStandardNodeMaterial {
   // Grey-brown: the luminance of the scan, a touch of its own hue, and a cool grey-brown tint; darker overall.
   const grey = mix(vec3(lum, lum, lum), base, 0.28).mul(vec3(0.82, 0.8, 0.77));
   const lowY = smoothstep(0.35, 0.0, positionGeometry.y);
-  m.colorNode = vec4(grey.mul(mix(float(0.62), float(0.42), lowY)), 1);
+  // Damp conditions: darker rock with a wet sheen.
+  m.colorNode = vec4(grey.mul(mix(float(0.62), float(0.42), lowY)).mul(mix(float(1), float(0.68), wetness)), 1);
+  m.roughnessNode = mix(float(0.9), float(0.34), wetness);
   rockCache.set(src, m);
   return m;
 }

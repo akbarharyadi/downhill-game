@@ -272,6 +272,24 @@ export class Renderer {
       this.sun.intensity = 2.6;
       this.hemi.intensity = 0.7;
     }
+    this.baseSun = this.sun.intensity;
+    this.baseFog = (this.scene.fog as FogExp2).density;
+    this.applyWeather();
+  }
+
+  private baseSun = 0;
+  private baseFog = 0.0016;
+  private damp = false;
+
+  /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. */
+  setDamp(on: boolean) {
+    this.damp = on;
+    this.applyWeather();
+  }
+
+  private applyWeather() {
+    if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.damp ? 0.62 : 1);
+    (this.scene.fog as FogExp2).density = this.baseFog * (this.damp ? 1.45 : 1);
     // Foliage translucency uses the same sun.
     sunUniforms.dir.value.copy(this.sunDir);
     sunUniforms.color.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);

@@ -317,6 +317,27 @@ export class GameAudio {
     }
   }
 
+  /** A flat tyre: a sharp hiss of air and a metal ping of the rim on the rock. */
+  flatTyre() {
+    if (!this.ctx) return;
+    this.noiseBurst(1.1, 5200, 0.32, 'highpass', 2400);
+    this.tone(1320, 0.08, 0.12, 'square', 980);
+    this.tone(1760, 0.06, 0.08, 'square', 1400, 0.05);
+  }
+
+  private rimAt = 0;
+
+  /** Riding on the rim: a dull metal clank now and then, more often at speed. Call every frame while the tyre is flat. */
+  rim(speed: number, dt: number) {
+    if (!this.ctx || speed < 2) return;
+    this.rimAt -= dt;
+    if (this.rimAt > 0) return;
+    this.rimAt = 0.18 + 2.4 / Math.max(3, speed) + Math.random() * 0.12;
+    const a = clamp(speed / 14, 0.2, 1);
+    this.tone(260 + Math.random() * 60, 0.06, 0.07 * a, 'square', 180);
+    this.noiseBurst(0.05, 1800, 0.06 * a, 'bandpass', 900);
+  }
+
   /** A big landing: a deep thump under the landing sound (`amount` 0..1). */
   thump(amount: number) {
     if (!this.ctx) return;
