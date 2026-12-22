@@ -48,6 +48,8 @@ export interface AtmosphereQuality {
   leaves: number;
   /** Tyre dust particles in the pool. */
   dust: number;
+  /** 0..1: layers of haze between the trunks. */
+  haze: number;
 }
 
 /**

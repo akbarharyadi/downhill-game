@@ -22,13 +22,13 @@ import {
   type Texture,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { cameraViewMatrix, mix, mrt, normalViewGeometry, vec2, vec3 } from 'three/tsl';
+import { cameraViewMatrix, mix, mrt, normalViewGeometry, vec3 } from 'three/tsl';
 import type { GLTF, GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { proceduralRider, proceduralRocks, proceduralTrees, type BikeContacts, type InstancePart, type RiderRig } from './models';
 import { proceduralSky, proceduralTextureSet, type SurfaceKind } from './procedural';
 import { EMPTY_MANIFEST, SCATTER_GROUPS, SURFACES, type AssetManifest, type ModelEntry, type ScatterGroup, type Surface } from './manifest';
-import { surfaceMaterial } from '../render/materials';
+import { cameraVelocity, registerCutout, surfaceMaterial } from '../render/materials';
 
 const BASE = `${import.meta.env.BASE_URL}assets/`;
 const ATTEMPTS = 3;
@@ -726,17 +726,17 @@ function foliageMaterial(src: MeshStandardMaterial, tint: Color, up: number): Me
     envMapIntensity: 0.7,
     vertexColors: up === 0,
   });
-  m.alphaToCoverage = true;
   m.transparent = false;
+  registerCutout(m, true);
   const skyUp = vec3(0, 1, 0).transformDirection(cameraViewMatrix);
   m.normalNode = up > 0 ? mix(normalViewGeometry, skyUp, up).normalize() : normalViewGeometry;
-  m.mrtNode = mrt({ velocity: vec2(0, 0) });
+  m.mrtNode = mrt({ velocity: cameraVelocity() });
   return m;
 }
 
 function barkMaterial(src: MeshStandardMaterial, tint: Color): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ map: src.map, color: tint, roughness: 0.95, metalness: 0, side: src.side === DoubleSide ? DoubleSide : 0, vertexColors: true });
-  m.mrtNode = mrt({ velocity: vec2(0, 0) });
+  m.mrtNode = mrt({ velocity: cameraVelocity() });
   return m;
 }
 

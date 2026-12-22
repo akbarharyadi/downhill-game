@@ -987,6 +987,7 @@ export class Game {
     this.autopilotOn = true;
     this.helmetCam.reset();
     this.cam.setTrack(this.track);
+    this.r.resetExposure();
     const t0 = performance.now();
     while (performance.now() - t0 < 1000) await frames(1);
     this.shotFreeze = true;
@@ -1002,6 +1003,7 @@ export class Game {
       drawCalls: info.drawCalls,
       triangles: info.triangles,
       fps: Math.round(this.fps),
+      exposure: await this.r.readExposure(),
     };
   }
 

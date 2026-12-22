@@ -5,6 +5,7 @@ import { UI } from './ui/ui';
 import { InputManager, isTouchDevice } from './input/input';
 import { GameAudio } from './audio/audio';
 import { Game } from './game';
+import { setHashedCutouts } from './render/materials';
 
 async function boot() {
   const ui = new UI();
@@ -13,6 +14,8 @@ async function boot() {
   const app = document.getElementById('app')!;
   const touch = isTouchDevice();
   const renderer = new Renderer(app, qualityPreset(touch ? 'low' : 'medium'));
+  // Under TRAA the cut-out foliage uses hashed alpha (also for materials made later).
+  renderer.onTemporalAA = setHashedCutouts;
   try {
     await renderer.init();
   } catch (err) {

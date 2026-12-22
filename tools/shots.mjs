@@ -1,10 +1,10 @@
 // Debug screenshot tool: puts the local rider at 10 seeded random track positions and captures the chase and the
-// helmet camera at each one, then writes two contact sheets. It drives the installed Chrome through playwright-core
+// helmet camera at each one, then writes a contact sheet per camera. It drives the installed Chrome through playwright-core
 // and the debug hooks of the game (?debug=1).
 //
 //   npm run preview                     (serves dist/ on http://127.0.0.1:4173/)
 //   node tools/shots.mjs --out=shots/after [--quality=high] [--size=1600x900] [--seed=PINE42] [--count=10]
-//                        [--webgl] [--headless] [--url=http://127.0.0.1:4173/]
+//                        [--webgl] [--headless] [--url=http://127.0.0.1:4173/] [--cams=chase,helmet,chest] [--params=traa=0]
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { chromium } from 'playwright-core';
@@ -24,6 +24,8 @@ const seed = String(args.seed ?? 'PINE42');
 const count = Number(args.count ?? 10);
 const speed = Number(args.speed ?? 11);
 const webgl = !!args.webgl;
+const cams = String(args.cams ?? 'chase,helmet,chest').split(',');
+const extra = args.params ? `&${String(args.params).replace(/,/g, '&')}` : '';
 mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch({
@@ -38,16 +40,17 @@ await page.addInitScript(
 );
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
-await page.goto(`${url}?debug=1&seed=${encodeURIComponent(seed)}${webgl ? '&renderer=webgl' : ''}`);
+await page.goto(`${url}?debug=1&seed=${encodeURIComponent(seed)}${webgl ? '&renderer=webgl' : ''}${extra}`);
 await page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
 const plan = await page.evaluate((n) => window.__downhill.shotPlan(n), count);
 const rows = [];
 for (let i = 0; i < plan.length; i++) {
-  for (const cam of ['chase', 'helmet']) {
+  for (const cam of cams) {
     const info = await page.evaluate(([s, c, v]) => window.__downhill.shot(s, c, v), [plan[i], cam, speed]);
     const file = join(out, `${String(i + 1).padStart(2, '0')}-${cam}.png`);
     await page.screenshot({ path: file });
     rows.push({ i: i + 1, plan: plan[i], ...info, file });
+    if (info?.camera !== cam) console.log(`shot ${i + 1}: asked for ${cam}, got ${info?.camera}`);
     console.log(JSON.stringify(rows[rows.length - 1]));
   }
 }
@@ -57,7 +60,7 @@ writeFileSync(join(out, 'shots.json'), JSON.stringify({ url, quality, size: [W, 
 if (errors.length) console.log('page errors:', errors);
 
 // Contact sheets: two columns of 800x450 tiles per camera, labelled with the shot number.
-for (const cam of ['chase', 'helmet']) {
+for (const cam of cams) {
   const tiles = rows.filter((r) => r.file.endsWith(`-${cam}.png`));
   const tw = 800;
   const th = 450;

@@ -1,7 +1,8 @@
-import { Color, MeshStandardNodeMaterial, type Node, type Side } from 'three/webgpu';
+import { Color, MeshStandardNodeMaterial, type Material, type Node, type Side } from 'three/webgpu';
 import {
   attribute,
   cameraPosition,
+  cameraViewMatrix,
   clamp,
   distance,
   dot,
@@ -17,6 +18,8 @@ import {
   uv,
   vec2,
   vec3,
+  vec4,
+  velocity,
 } from 'three/tsl';
 import type { SurfaceSet } from '../assets/library';
 
@@ -156,4 +159,47 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
   m.roughnessNode = clamp(r.div(sum), 0.25, 1);
   m.aoNode = o.div(sum);
   return m;
+}
+
+/**
+ * Motion vector of a static surface from the camera motion only: the current world position projected with the
+ * current and the previous camera. The forest instances are re-sorted every frame, so their own previous instance
+ * matrices are wrong; this keeps TRAA and the motion blur correct on them.
+ */
+export function cameraVelocity(): Node<'vec2'> {
+  const v = velocity as unknown as {
+    currentProjectionMatrix: Node<'mat4'>;
+    previousProjectionMatrix: Node<'mat4'>;
+    previousCameraViewMatrix: Node<'mat4'>;
+  };
+  const wp = vec4(positionWorld, 1);
+  const cur = v.currentProjectionMatrix.mul(cameraViewMatrix).mul(wp);
+  const prev = v.previousProjectionMatrix.mul(v.previousCameraViewMatrix).mul(wp);
+  return cur.xy.div(cur.w).sub(prev.xy.div(prev.w));
+}
+
+/** Cut-out materials (leaves, fern fronds, impostors): alpha test with MSAA, or hashed alpha under TRAA. */
+const cutouts = new Set<Material>();
+let hashed = false;
+
+function applyCutout(m: Material) {
+  const base = (m.userData.alphaCut as number | undefined) ?? (m.userData.alphaCut = m.alphaTest || 0.5);
+  m.alphaHash = hashed;
+  m.alphaTest = hashed ? 0 : base;
+  m.alphaToCoverage = !hashed && m.userData.a2c === true;
+  m.needsUpdate = true;
+}
+
+/** Register a cut-out material; `a2c`: alpha to coverage when MSAA runs. */
+export function registerCutout(m: Material, a2c = false) {
+  m.userData.a2c = a2c;
+  cutouts.add(m);
+  applyCutout(m);
+}
+
+/** Hashed alpha (TRAA resolves the noise into soft edges) or alpha test for every registered cut-out material. */
+export function setHashedCutouts(on: boolean) {
+  if (on === hashed) return;
+  hashed = on;
+  for (const m of cutouts) applyCutout(m);
 }

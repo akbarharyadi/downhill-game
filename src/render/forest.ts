@@ -24,9 +24,10 @@ import {
   type Texture,
   type WebGPURenderer,
 } from 'three/webgpu';
-import { mix, mrt, texture, uv, vec2, vec3 } from 'three/tsl';
+import { mix, mrt, texture, uv, vec3 } from 'three/tsl';
 import type { InstancePart } from '../assets/models';
 import type { TreeLods } from '../assets/library';
+import { cameraVelocity, registerCutout } from './materials';
 
 /** A far-distance stand-in for a tree: two crossed alpha-tested quads with a rendered picture of the tree. */
 export interface Impostor {
@@ -100,7 +101,8 @@ export function bakeImpostor(renderer: WebGPURenderer, trees: TreeLods): Imposto
   // Darker low in the crown, like self-shadowing.
   material.colorNode = sample.rgb.mul(mix(vec3(0.55, 0.55, 0.55), vec3(1, 1, 1), uv().y));
   material.opacityNode = sample.a;
-  material.mrtNode = mrt({ velocity: vec2(0, 0) });
+  material.mrtNode = mrt({ velocity: cameraVelocity() });
+  registerCutout(material);
   material.userData.shared = true;
   return { geometry, material };
 }

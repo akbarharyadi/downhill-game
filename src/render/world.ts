@@ -47,6 +47,10 @@ export interface WorldQuality {
   propDistance: number;
   /** Multiplier for the undergrowth (ferns, branches, logs) near the trail. */
   undergrowth: number;
+  /** 0..1: extra trees close to the trail that close the canopy over it. */
+  canopy: number;
+  /** 0..1: small litter (twigs, leaves, cones, needles) along the trail edge. */
+  clutter: number;
 }
 
 /** Trees farther than this from the centre line are decoration (no collision). */
