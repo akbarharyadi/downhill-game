@@ -1,0 +1,273 @@
+import {
+  AdditiveBlending,
+  BufferGeometry,
+  DynamicDrawUsage,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  MeshBasicNodeMaterial,
+  PlaneGeometry,
+  Sprite,
+  SpriteNodeMaterial,
+  Vector3,
+  type Camera,
+  type Node,
+} from 'three/webgpu';
+import {
+  abs,
+  cameraPosition,
+  cos,
+  cross,
+  float,
+  fract,
+  hash,
+  instanceIndex,
+  instancedBufferAttribute,
+  instancedDynamicBufferAttribute,
+  length,
+  mix,
+  mrt,
+  normalize,
+  positionLocal,
+  sin,
+  smoothstep,
+  time,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import type { Track } from '../track/track';
+import type { RiderPose } from '../physics/bike';
+import { Rng } from '../util/rng';
+
+export interface AtmosphereQuality {
+  /** Light shafts through the canopy (0 = none). */
+  shafts: number;
+  /** Falling leaves and small debris around the camera. */
+  leaves: number;
+  /** Tyre dust particles in the pool. */
+  dust: number;
+}
+
+/**
+ * Air between the trees: light shafts through gaps in the canopy, tyre dust and falling leaves.
+ * Everything is one draw call per effect.
+ */
+export class Atmosphere {
+  readonly group = new Group();
+  private sunAxis = uniform(new Vector3(0, 1, 0));
+  private camPos = uniform(new Vector3());
+  // Dust pool (CPU simulated).
+  private dustPos: InstancedBufferAttribute | null = null;
+  private dustData: InstancedBufferAttribute | null = null;
+  private dustVel: Float32Array = new Float32Array(0);
+  private dustAge: Float32Array = new Float32Array(0);
+  private dustLife: Float32Array = new Float32Array(0);
+  private dustNext = 0;
+  private emitAcc = new Map<string, number>();
+  private rng = new Rng(9001);
+
+  constructor(track: Track, sunDir: Vector3, q: AtmosphereQuality) {
+    this.sunAxis.value.copy(sunDir).normalize();
+    if (q.shafts > 0) this.buildShafts(track, q.shafts);
+    if (q.dust > 0) this.buildDust(q.dust);
+    if (q.leaves > 0) this.buildLeaves(q.leaves);
+  }
+
+  setSun(dir: Vector3) {
+    this.sunAxis.value.copy(dir).normalize();
+  }
+
+  /**
+   * Shafts of sunlight that fall through gaps in the canopy onto the trail: long thin quads along the sun direction,
+   * turned around their own axis toward the camera, added to the picture with a soft edge and faded near the camera.
+   */
+  private buildShafts(track: Track, density: number) {
+    const rng = new Rng(track.seed ^ 0x5a1f7);
+    const data: number[] = [];
+    const L = 26;
+    for (let s = 40; s < track.finishS; s += rng.range(14, 34) / density) {
+      const hw = track.halfWidthAt(s);
+      const d = rng.range(-hw - 3, hw + 3);
+      const p = track.pointXZ(s, d);
+      const y = track.heightSD(s, d, false, false);
+      // Centre of the shaft: half its length up the sun direction from the ground hit point.
+      data.push(p.x, y, p.z, rng.range(0.35, 1.4));
+    }
+    const n = data.length / 4;
+    if (!n) return;
+    const geo = new PlaneGeometry(1, 1, 1, 6);
+    geo.translate(0, 0.5, 0);
+    const inst = new InstancedBufferAttribute(new Float32Array(data), 4);
+    const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: AdditiveBlending, fog: false });
+    const a = instancedBufferAttribute(inst, 'vec4') as unknown as Node<'vec4'>;
+    const base = a.xyz;
+    const width = a.w;
+    const axis = this.sunAxis;
+    const centre = base.add(axis.mul(L * 0.5));
+    const toCam = normalize(cameraPosition.sub(centre));
+    const side = normalize(cross(axis, toCam));
+    // positionLocal: x across (-0.5..0.5), y along (0 at the ground .. 1 at the top).
+    m.positionNode = base.add(axis.mul(positionLocal.y.mul(L))).add(side.mul(positionLocal.x.mul(width)));
+    const edge = smoothstep(0.5, 0.0, abs(uv().x.sub(0.5)));
+    const across = edge.mul(edge);
+    const along = smoothstep(0.0, 0.25, uv().y).mul(smoothstep(1.0, 0.55, uv().y));
+    const rnd = hash(instanceIndex);
+    const flicker = sin(time.mul(0.6).add(rnd.mul(40))).mul(0.25).add(0.75);
+    // Fade out close to the camera so a shaft never fills the screen.
+    const dist = length(cameraPosition.sub(centre));
+    const camFade = smoothstep(3, 9, dist).mul(smoothstep(70, 30, dist));
+    const strength = float(0.07).mul(across).mul(along).mul(flicker).mul(camFade).mul(rnd.mul(0.6).add(0.4));
+    m.colorNode = vec3(1.0, 0.82, 0.55).mul(strength);
+    // Additive blending also adds to the velocity target of the motion blur (High): add nothing there.
+    m.mrtNode = mrt({ velocity: vec2(0, 0) });
+    const mesh = new InstancedMesh(geo as BufferGeometry, m, n);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 10;
+    mesh.name = 'lightShafts';
+    this.group.add(mesh);
+  }
+
+  /** Tyre dust: soft brown puffs behind the wheels, simulated on the CPU (a small pool). */
+  private buildDust(count: number) {
+    this.dustPos = new InstancedBufferAttribute(new Float32Array(count * 3), 3);
+    this.dustPos.setUsage(DynamicDrawUsage);
+    // x: opacity, y: size.
+    this.dustData = new InstancedBufferAttribute(new Float32Array(count * 2), 2);
+    this.dustData.setUsage(DynamicDrawUsage);
+    this.dustVel = new Float32Array(count * 3);
+    this.dustAge = new Float32Array(count).fill(1e9);
+    this.dustLife = new Float32Array(count).fill(1);
+    const m = new SpriteNodeMaterial({ transparent: true, depthWrite: false });
+    const d = instancedDynamicBufferAttribute(this.dustData, 'vec2') as unknown as Node<'vec2'>;
+    m.positionNode = instancedDynamicBufferAttribute(this.dustPos, 'vec3') as unknown as Node<'vec3'>;
+    m.scaleNode = vec2(d.y, d.y);
+    m.rotationNode = hash(instanceIndex).mul(6.28);
+    const r = length(uv().sub(0.5)).mul(2);
+    const soft = smoothstep(1.0, 0.15, r);
+    m.colorNode = vec3(0.42, 0.34, 0.26);
+    m.opacityNode = soft.mul(d.x);
+    const sp = new Sprite(m);
+    sp.count = count;
+    sp.frustumCulled = false;
+    sp.renderOrder = 11;
+    sp.name = 'dust';
+    this.group.add(sp);
+  }
+
+  /** Falling leaves and bits of debris in a box around the camera, moved on the GPU (no CPU cost). */
+  private buildLeaves(count: number) {
+    const m = new SpriteNodeMaterial({ transparent: false, alphaTest: 0.5 });
+    const i = instanceIndex;
+    const r1 = hash(i);
+    const r2 = hash(i.add(7919));
+    const r3 = hash(i.add(104729));
+    const box = vec3(36, 16, 36);
+    const half = box.mul(0.5);
+    const t = time;
+    // Slow fall with a side-to-side flutter, wrapped into the box around the camera.
+    const drift = vec3(sin(t.mul(r1.mul(1.5).add(0.8)).add(r2.mul(6.28))).mul(0.6), t.mul(r3.mul(0.5).add(0.35)).negate(), cos(t.mul(r2.mul(1.2).add(0.6))).mul(0.5));
+    const start = vec3(r1, r2, r3).mul(box);
+    const rel = start.add(drift).sub(this.camPos).add(half);
+    const wrapped = vec3(fract(rel.x.div(box.x)), fract(rel.y.div(box.y)), fract(rel.z.div(box.z))).mul(box).sub(half);
+    m.positionNode = this.camPos.add(wrapped);
+    const size = r1.mul(0.035).add(0.035);
+    // A leaf turning over: the sprite gets thin on one axis.
+    const turn = abs(sin(t.mul(r2.mul(3).add(1.5)).add(r1.mul(9))));
+    m.scaleNode = vec2(size, size.mul(turn.mul(0.8).add(0.2)));
+    m.rotationNode = t.mul(r3.sub(0.5).mul(4)).add(r1.mul(6.28));
+    const e = length(uv().sub(0.5).mul(vec2(1.0, 1.6))).mul(2);
+    m.opacityNode = smoothstep(1.0, 0.85, e);
+    m.colorNode = mix(vec3(0.32, 0.2, 0.08), vec3(0.55, 0.42, 0.14), r2);
+    const sp = new Sprite(m);
+    sp.count = count;
+    sp.frustumCulled = false;
+    sp.name = 'leaves';
+    this.group.add(sp);
+  }
+
+  /** Per frame: the camera box for the leaves, dust emission from the riders near the camera and the dust motion. */
+  update(camera: Camera, riders: { id: string; pose: RiderPose }[], dt: number) {
+    this.camPos.value.copy(camera.position);
+    if (!this.dustPos || !this.dustData) return;
+    const cam = camera.position;
+    for (const r of riders) {
+      const p = r.pose;
+      const dx = p.x - cam.x;
+      const dz = p.z - cam.z;
+      if (dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
+      // More dust with speed; the rear wheel throws it back, a little goes up and to the sides.
+      const rate = Math.min(60, (p.speed - 3) * 2.2);
+      let acc = (this.emitAcc.get(r.id) ?? 0) + rate * dt;
+      const fx = Math.sin(p.yaw);
+      const fz = -Math.cos(p.yaw);
+      while (acc >= 1) {
+        acc -= 1;
+        const back = this.rng.range(0.35, 0.9);
+        const side = this.rng.range(-0.35, 0.35);
+        this.spawn(
+          p.x - fx * back - fz * side,
+          p.y + 0.05,
+          p.z - fz * back + fx * side,
+          -fx * p.speed * 0.12 + this.rng.range(-0.6, 0.6),
+          this.rng.range(0.3, 1.1),
+          -fz * p.speed * 0.12 + this.rng.range(-0.6, 0.6),
+          this.rng.range(0.7, 1.9),
+        );
+      }
+      this.emitAcc.set(r.id, acc);
+    }
+    const pos = this.dustPos.array as Float32Array;
+    const dat = this.dustData.array as Float32Array;
+    const n = this.dustAge.length;
+    for (let i = 0; i < n; i++) {
+      const age = (this.dustAge[i] += dt);
+      const life = this.dustLife[i];
+      if (age >= life) {
+        dat[i * 2] = 0;
+        dat[i * 2 + 1] = 0;
+        continue;
+      }
+      const v = this.dustVel;
+      const drag = Math.exp(-2.2 * dt);
+      v[i * 3] *= drag;
+      v[i * 3 + 1] = v[i * 3 + 1] * drag + 0.15 * dt;
+      v[i * 3 + 2] *= drag;
+      pos[i * 3] += v[i * 3] * dt;
+      pos[i * 3 + 1] += v[i * 3 + 1] * dt;
+      pos[i * 3 + 2] += v[i * 3 + 2] * dt;
+      const u = age / life;
+      const k = 0.7 + 0.6 * ((i * 0.618) % 1);
+      dat[i * 2] = 0.15 * Math.min(1, u * 5) * (1 - u) * (1 - u);
+      dat[i * 2 + 1] = (0.2 + 1.3 * Math.sqrt(u)) * k;
+    }
+    this.dustPos.needsUpdate = true;
+    this.dustData.needsUpdate = true;
+  }
+
+  private spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number) {
+    const i = this.dustNext;
+    this.dustNext = (i + 1) % this.dustAge.length;
+    const pos = this.dustPos!.array as Float32Array;
+    pos[i * 3] = x;
+    pos[i * 3 + 1] = y;
+    pos[i * 3 + 2] = z;
+    this.dustVel[i * 3] = vx;
+    this.dustVel[i * 3 + 1] = vy;
+    this.dustVel[i * 3 + 2] = vz;
+    this.dustAge[i] = 0;
+    this.dustLife[i] = life;
+  }
+
+  dispose() {
+    this.group.traverse((o) => {
+      const m = o as InstancedMesh;
+      // Sprites share one geometry inside three.js: keep it.
+      if (m.geometry && !(o as Sprite).isSprite) m.geometry.dispose();
+      const mat = (m as unknown as { material?: { dispose(): void } }).material;
+      mat?.dispose();
+    });
+    this.group.removeFromParent();
+  }
+}

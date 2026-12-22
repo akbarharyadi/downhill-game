@@ -19,6 +19,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { motionBlur } from 'three/addons/tsl/display/MotionBlur.js';
 import type { AssetLibrary } from '../assets/library';
 import type { WorldQuality } from './world';
+import type { AtmosphereQuality } from './atmosphere';
 import { HELMET_LAYER } from './character';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
@@ -32,6 +33,7 @@ export interface Quality {
   shadowBox: number;
   post: { ao: boolean; bloom: boolean; motionBlur: boolean; grade: boolean };
   world: WorldQuality;
+  atmosphere: AtmosphereQuality;
 }
 
 /** The three menu presets. */
@@ -44,7 +46,8 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowMapSize: 1024,
       shadowBox: 35,
       post: { ao: false, bloom: false, motionBlur: false, grade: false },
-      world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90 },
+      world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5 },
+      atmosphere: { shafts: 0, leaves: 0, dust: 64 },
     };
   if (level === 'medium')
     return {
@@ -54,7 +57,8 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowMapSize: 2048,
       shadowBox: 45,
       post: { ao: false, bloom: true, motionBlur: false, grade: true },
-      world: { antiTile: true, grassDensity: 0.55, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140 },
+      world: { antiTile: true, grassDensity: 0.55, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8 },
+      atmosphere: { shafts: 0.7, leaves: 260, dust: 192 },
     };
   return {
     level,
@@ -63,7 +67,8 @@ export function qualityPreset(level: QualityLevel): Quality {
     shadowMapSize: 4096,
     shadowBox: 60,
     post: { ao: true, bloom: true, motionBlur: true, grade: true },
-    world: { antiTile: true, grassDensity: 1.1, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200 },
+    world: { antiTile: true, grassDensity: 1.1, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1 },
+    atmosphere: { shafts: 1, leaves: 520, dust: 320 },
   };
 }
 
@@ -144,18 +149,27 @@ export class Renderer {
     this.scene.background = sky.texture;
     this.scene.environment = sky.texture;
     this.sunDir.copy(sky.sunDir);
-    this.sun.color.copy(sky.sunColor);
+    // A lower sun (at most 40 degrees) gives longer shadows of the trunks and dappled light through the canopy.
+    const maxElev = Math.sin((40 * Math.PI) / 180);
+    if (this.sunDir.y > maxElev) {
+      const h = Math.hypot(this.sunDir.x, this.sunDir.z) || 1;
+      const k = Math.sqrt(1 - maxElev * maxElev) / h;
+      this.sunDir.set(this.sunDir.x * k, maxElev, this.sunDir.z * k);
+    }
+    // Slightly warm afternoon sun.
+    this.sun.color.copy(sky.sunColor).multiply(new Color(1.0, 0.9, 0.76));
     if (sky.real) {
-      this.scene.environmentIntensity = 0.9;
+      // Under the canopy most of the sky is hidden: less sky light, so the sun patches stand out.
+      this.scene.environmentIntensity = 0.3;
       this.scene.backgroundIntensity = 1;
-      this.sun.intensity = 3.4;
-      this.hemi.intensity = 0.12;
-      const fog = sky.horizon.clone();
-      // Keep the fog colour in a sane range (the horizon can hold bright clouds).
+      this.sun.intensity = 4.8;
+      this.hemi.intensity = 0.08;
+      // Haze between the trees: a warm grey-green that the far forest fades into.
+      const fog = sky.horizon.clone().lerp(new Color(0.55, 0.58, 0.5), 0.55);
       const l = Math.max(fog.r, fog.g, fog.b);
-      if (l > 0.85) fog.multiplyScalar(0.85 / l);
+      if (l > 0.7) fog.multiplyScalar(0.7 / l);
       (this.scene.fog as FogExp2).color.copy(fog);
-      (this.scene.fog as FogExp2).density = 0.0007;
+      (this.scene.fog as FogExp2).density = 0.0055;
     } else {
       this.scene.environmentIntensity = 0.55;
       this.sun.intensity = 2.6;

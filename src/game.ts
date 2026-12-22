@@ -1,6 +1,7 @@
 import { Vector3 } from 'three/webgpu';
 import { Track } from './track/track';
 import { World } from './render/world';
+import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
 import { ChaseCamera } from './render/camera';
@@ -73,6 +74,7 @@ function randomSeedText(): string {
 export class Game {
   private track!: Track;
   private world: World | null = null;
+  private atmosphere: Atmosphere | null = null;
   private impostors: (Impostor | null)[] | undefined = undefined;
   /** Debug and screenshot hook: a fixed camera in track coordinates (s, d, height) looking at another point. */
   private debugCam: { s: number; d: number; h: number; ls: number; ld: number; lh: number } | null = null;
@@ -291,6 +293,9 @@ export class Game {
     }
     this.world = new World(this.track, this.assets, this.r.quality.world, this.impostors);
     this.r.scene.add(this.world.group);
+    this.atmosphere?.dispose();
+    this.atmosphere = new Atmosphere(this.track, this.r.sunDir, this.r.quality.atmosphere);
+    this.r.scene.add(this.atmosphere.group);
     if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);
@@ -584,6 +589,7 @@ export class Game {
     if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
     this.lastCamPos.copy(this.r.camera.position);
     this.world?.update(this.r.camera);
+    this.atmosphere?.update(this.r.camera, this.riders, this.phase === 'race' || this.phase === 'results' ? dt : 0);
     this.r.render();
   }
 
@@ -672,6 +678,17 @@ export class Game {
       if (!usingHelmet) {
         if (this.phase === 'results') this.cam.orbit(p, this.clock);
         else this.cam.update(p, dt, p.boosting);
+      }
+      // Riders do not collide; another rider that overlaps the helmet camera is not drawn.
+      if (usingHelmet) {
+        const cp = this.r.camera.position;
+        for (const r of this.riders) {
+          if (r === local) continue;
+          const dx = r.pose.x - cp.x;
+          const dy = r.pose.y + 0.9 - cp.y;
+          const dz = r.pose.z - cp.z;
+          if (dx * dx + dy * dy + dz * dz < 1.8 * 1.8) r.view.object.visible = false;
+        }
       }
       this.r.followSun(new Vector3(p.x, p.y, p.z));
       this.speedlines.draw(this.phase === 'results' ? 0 : p.speed, p.boosting);
@@ -898,6 +915,7 @@ export class Game {
         camera: { mode: this.firstPerson ? 'helmet' : 'chase', pos: this.r.camera.position.toArray().map((v) => Math.round(v * 100) / 100), fov: Math.round(this.r.camera.fov) },
         pose: this.local ? [this.local.pose.x, this.local.pose.y, this.local.pose.z].map((v) => Math.round(v * 100) / 100) : null,
         world: this.world?.stats,
+        render: { drawCalls: this.r.renderer.info.render.drawCalls, triangles: this.r.renderer.info.render.triangles, quality: this.r.quality.level },
         local: this.local
           ? { id: this.local.id, s: this.local.pose.s, speed: this.local.pose.speed, finishTime: this.local.finishTime, crashed: this.local.sim?.crashed }
           : null,
