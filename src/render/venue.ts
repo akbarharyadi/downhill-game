@@ -10,12 +10,13 @@ import {
   Mesh,
   MeshStandardNodeMaterial,
   Object3D,
+  Quaternion,
   SRGBColorSpace,
   Vector3,
   type Camera,
   type Material,
 } from 'three/webgpu';
-import type { Track } from '../track/track';
+import { TRACK_STEP, type Track } from '../track/track';
 import type { AssetLibrary, VenueFiles } from '../assets/library';
 import type { RaceCourse } from '../race/course';
 import { formatTime } from '../util/math';
@@ -72,7 +73,7 @@ function mesh(root: Object3D, name: string): Mesh | null {
 }
 
 /** Debug switch: when `fail` is set, the Venue constructor throws (tests the fallback to the code-made props). */
-export const venueDebug = { fail: false };
+export const venueDebug = { fail: false, boardOnArch: false };
 
 export class Venue {
   readonly group = new Group();
@@ -95,6 +96,7 @@ export class Venue {
 
   // Finish board.
   private board: { canvas: HTMLCanvasElement; tex: CanvasTexture } | null = null;
+  private boardScreen: Mesh | null = null;
   private hot: { name: string; time: number } | null = null;
   private rows: BoardRow[] = [];
   private boardKey = '';
@@ -102,6 +104,10 @@ export class Venue {
   private startY = NaN;
   /** Footprints of the structures beside the arena (venue-local x, z), where no spectator stands. */
   private footprints: { x0: number; x1: number; z0: number; z1: number }[] = [];
+  /** Lines of sight to the board (track coordinates s and d, and absolute heights): no spectator stands in them. */
+  private sight: { s0: number; d0: number; y0: number; s1: number; d1: number; y1: number }[] = [];
+  private boardMode = 'none';
+  private boardScore = 0;
   private pieces: { name: string; mx: number; mz: number; c: number; box: Box3 }[] = [];
 
   constructor(
@@ -141,6 +147,15 @@ export class Venue {
     const ad = Math.abs(d);
     // The timing board, the marshal tent and the podium (venue x is -d).
     for (const b of this.footprints) if (s > f + b.z0 - 0.8 && s < f + b.z1 + 0.8 && -d > b.x0 - 0.8 && -d < b.x1 + 0.8) return true;
+    // The lines of sight to the timing board: no spectator below head height stands in one.
+    for (const l of this.sight) {
+      const ds = l.s1 - l.s0;
+      const dd = l.d1 - l.d0;
+      const len2 = ds * ds + dd * dd;
+      const t = Math.max(0, Math.min(1, ((s - l.s0) * ds + (d - l.d0) * dd) / len2));
+      const off = Math.hypot(s - (l.s0 + ds * t), d - (l.d0 + dd * t));
+      if (off < 1.2 + 2.4 * t && l.y0 + (l.y1 - l.y0) * t - this.world.groundSD(s, d) < 2.9) return true;
+    }
     // The tape of the run-in and the arena has no crowd on the track side.
     if (ad < ARENA.halfWidth && s > f - ARENA.back - 2 && s < f + ARENA.front - 1) return true;
     return false;
@@ -180,6 +195,8 @@ export class Venue {
     canvas.height = h;
     const tex = new CanvasTexture(canvas);
     tex.colorSpace = SRGBColorSpace;
+    // The screens use the glTF texture coordinates (v down): the canvas must not be flipped.
+    tex.flipY = false;
     tex.anisotropy = 4;
     this.own.push({ dispose: () => tex.dispose() } as Material);
     return { canvas, tex };
@@ -216,6 +233,9 @@ export class Venue {
       this.own.push(sm);
       display.material = sm;
       display.castShadow = false;
+      // The gate bar crosses the upper part of the display when seen from the rider's seat: the display sits 0.1 m lower and the
+      // digits are drawn in the lower part of the canvas.
+      display.position.y -= 0.1;
     }
     this.gateBar = root.getObjectByName('gate_bar') ?? null;
     // The deck top is the rider's ground height at the line (+3 cm: the ground has no more than about 1 cm of bumps there).
@@ -298,7 +318,7 @@ export class Venue {
     g.font = `900 ${size}px ui-monospace, Consolas, monospace`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
-    g.fillText(text, c.canvas.width / 2, c.canvas.height / 2 + 6);
+    g.fillText(text, c.canvas.width / 2, c.canvas.height * 0.7);
     c.tex.needsUpdate = true;
   }
 
@@ -334,39 +354,30 @@ export class Venue {
     for (const key of ['board', 'tent', 'hot_seat']) {
       const list = groups.get(key);
       if (!list) continue;
+      if (key === 'board') {
+        this.placeBoard(list, groups);
+        continue;
+      }
       const box = new Box3();
       for (const o of list) {
         _bb.setFromObject(o);
         if (_bb.min.y < 0.45) box.union(_bb);
       }
-      // Score of a place: trunks under the footprint count 4, trunks in front of the board count 1 (the board must be seen).
+      // Score of a place: another structure under the footprint (or in a line of sight to the board) counts 100, a trunk 4.
       const cxm = (box.min.x + box.max.x) / 2;
-      const face = new Vector3(0, 0, -1).applyQuaternion(list[0].quaternion);
       const score = (dx: number, dz: number) => {
         let n = 0;
         for (const o of this.footprints) if (box.min.x + dx < o.x1 + 0.5 && box.max.x + dx > o.x0 - 0.5 && box.min.z + dz < o.z1 + 0.5 && box.max.z + dz > o.z0 - 0.5) n += 100;
+        if (this.inSight(box.min.x + dx, box.max.x + dx, box.min.z + dz, box.max.z + dz, box.max.y)) n += 100;
         for (let x = box.min.x + dx; x <= box.max.x + dx + 0.01; x += 1.1)
           for (let z = box.min.z + dz; z <= box.max.z + dz + 0.01; z += 1.1) {
             const p = tr.pointXZ(f + z, -x);
             if (this.world.blockedAt(p.x, p.z, 0.8)) n += 4;
           }
-        // The board faces along its own -Z (turned toward the run-out): the 9 m in front of it should be open.
-        if (key === 'board') {
-          const ccx = (box.min.x + box.max.x) / 2 + dx;
-          const ccz = (box.min.z + box.max.z) / 2 + dz;
-          for (let k = 1.5; k <= 9; k += 1.5)
-            for (const u of [-2.5, 0, 2.5]) {
-              const x = ccx + face.x * k + -face.z * u;
-              const z = ccz + face.z * k + face.x * u;
-              const p = tr.pointXZ(f + z, -x);
-              if (this.world.blockedAt(p.x, p.z, 0.8)) n += 1;
-            }
-        }
         return n;
       };
       const tries: [number, number][] = [[0, 0]];
-      // The board stands turned toward the run-out (the file's yaw), so it only slides along its own side.
-      for (const side of key === 'board' ? [0] : [0, -2 * cxm]) for (const dz of [0, 2, -2, 4, -4, 6, -6, 8, 10]) for (const dx of [0, 1.5, -1.5, 3]) if (side || dx || dz) tries.push([side + dx, dz]);
+      for (const side of [0, -2 * cxm]) for (const dz of [0, 2, -2, 4, -4, 6, -6, 8, 10]) for (const dx of [0, 1.5, -1.5, 3]) if (side || dx || dz) tries.push([side + dx, dz]);
       let hit = tries[0];
       let best = score(0, 0);
       for (const tr2 of tries) {
@@ -439,9 +450,185 @@ export class Venue {
       this.own.push(sm);
       screen.material = sm;
       screen.castShadow = false;
+      this.boardScreen = screen;
+      // The second screen on the arch (the side of the run-out) shows the same board.
+      const back = mesh(root, 'board_screen_back');
+      if (back) {
+        back.material = sm;
+        back.castShadow = false;
+      }
     }
     this.mergeInstances(top);
     this.place(root, f, 0, 0);
+  }
+
+  /** True when a box (venue-local x and z, height h) stands in a line of sight to the board and reaches up into it. */
+  private inSight(x0: number, x1: number, z0: number, z1: number, h: number): boolean {
+    const f = this.track.finishS;
+    for (const l of this.sight) {
+      for (let t = 0.05; t <= 1; t += 0.05) {
+        const s = l.s0 + (l.s1 - l.s0) * t;
+        const d = l.d0 + (l.d1 - l.d0) * t;
+        if (s - f > z0 - 1 && s - f < z1 + 1 && -d > x0 - 1 && -d < x1 + 1 && l.y0 + (l.y1 - l.y0) * t - this.world.groundSD(s, d) < h + 0.3) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Put the timing board where it is seen. The screen is 4.6 m up. A place scores by the line of sight from the eyes of the
+   * rider (1.7 m high, on the centre line) at the finish line and on the run-in and the run-out to the screen: trunks and the
+   * ground in the way count against it. It can stand on both sides of the arena, turned toward the run-in. No place with a
+   * clear view from the finish line: the screen hangs on the finish arch.
+   */
+  private placeBoard(list: Object3D[], groups: Map<string, Object3D[]>) {
+    const tr = this.track;
+    const f = tr.finishS;
+    const screen = list.find((o) => o.name === 'board_screen');
+    const base = list.find((o) => o.name === 'timing_board') ?? list[0];
+    const p0 = base.position.clone();
+    const orig = list.map((o) => ({ p: o.position.clone(), q: o.quaternion.clone() }));
+    // The screen faces along its own -Z (the file turns the board toward the run-out). `az0` is the azimuth of that normal.
+    const ref = screen ?? base;
+    const n0 = new Vector3(0, 0, -1).applyQuaternion(ref.quaternion);
+    const az0 = Math.atan2(n0.x, n0.z);
+    /** Move the board so its base is at (px, pz) and its normal looks along azimuth `az` (atan2(x, z) in venue-local axes). */
+    const apply = (px: number, pz: number, az: number) => {
+      const a = az - az0;
+      const c = Math.cos(a);
+      const sn = Math.sin(a);
+      const qa = new Quaternion().setFromAxisAngle(_up, a);
+      list.forEach((o, i) => {
+        const rx = orig[i].p.x - p0.x;
+        const rz = orig[i].p.z - p0.z;
+        o.position.set(px + rx * c + rz * sn, orig[i].p.y, pz - rx * sn + rz * c);
+        o.quaternion.copy(orig[i].q).premultiply(qa);
+        o.updateMatrixWorld(true);
+      });
+    };
+    const footprint = (out: Box3) => {
+      out.makeEmpty();
+      for (const o of list) {
+        _bb.setFromObject(o);
+        if (_bb.min.y < 0.45) out.union(_bb);
+      }
+      return out;
+    };
+    const hs = screen ? screen.position.y : 4.6;
+    // Eyes (1.7 m high, on the centre line): the finish line (the rider has crossed it), the run-in, and the run-out where the
+    // rider slows down and the results camera looks.
+    const eyes = [
+      { z: 2, w: 1000 },
+      { z: -8, w: 300 },
+      { z: -22, w: 300 },
+      { z: 12, w: 150 },
+      { z: 22, w: 150 },
+    ];
+    const eyeAt = (z: number) => ({ s: f + z, y: this.world.groundSD(f + z, 0) + 1.7 });
+    // The share (0..1) of the view from an eye to the screen (its centre and its two side edges) that trunks or the ground block.
+    const blocked = (z: number, tx: number, tz: number, ty: number) => {
+      const e = eyeAt(z);
+      const len = Math.hypot(tx, tz - z) || 1;
+      let n = 0;
+      for (const u of [0, -2.2, 2.2]) {
+        const bx = tx + ((tz - z) / len) * u;
+        const bz = tz - (tx / len) * u;
+        const steps = Math.max(2, Math.ceil(Math.hypot(bx, bz - z)));
+        let hit = false;
+        for (let k = 1; k < steps - 1 && !hit; k++) {
+          const t = k / steps;
+          const sp = e.s + (f + bz - e.s) * t;
+          const dp = -bx * t;
+          // The ray, 1.7 m above the ground at the eye and at the screen height at the board.
+          if (this.world.groundSD(sp, dp) > e.y + (ty - e.y) * t - 0.3) hit = true;
+          else if (t < 0.96) {
+            // Trunks and the low crowns around them (2.6 m).
+            const p = tr.pointXZ(sp, dp);
+            if (this.world.blockedAt(p.x, p.z, 2.6)) hit = true;
+          }
+        }
+        if (hit) n++;
+      }
+      return n / 3;
+    };
+    const tmp = new Box3();
+    const normal = new Vector3();
+    const evaluate = (px: number, pz: number, view: { b: number[]; fin: number }, az: number) => {
+      apply(px, pz, az);
+      const box = footprint(tmp);
+      // The arena barriers and the track itself stay free.
+      if (box.min.x < 6.3 && box.max.x > -6.3) return 1e9;
+      let n = 0;
+      for (let x = box.min.x; x <= box.max.x + 0.01; x += 1.1)
+        for (let z = box.min.z; z <= box.max.z + 0.01; z += 1.1) {
+          const p = tr.pointXZ(f + z, -x);
+          if (this.world.blockedAt(p.x, p.z, 0.8)) n += 100;
+        }
+      normal.set(0, 0, -1).applyQuaternion(ref.quaternion);
+      const cx = ref.position.x;
+      const cz = ref.position.z;
+      eyes.forEach((e, i) => {
+        n += e.w * view.b[i];
+        // The face must turn toward the eye, and a board far off the line of travel is not seen: the angle counts.
+        const dx = -cx;
+        const dz = e.z - cz;
+        const len = Math.hypot(dx, dz);
+        const cos = (normal.x * dx + normal.z * dz) / len;
+        if (cos < 0.3) n += e.w;
+        n += e.w * 0.35 * Math.atan2(Math.abs(cx), Math.max(0.01, cz - e.z));
+      });
+      return n + 0.4 * Math.hypot(cx, cz - 2);
+    };
+    let best = { score: Infinity, px: p0.x, pz: p0.z, az: az0, fin: 1, near: 1 };
+    const consider = (px: number, pz: number) => {
+      // The screen centre stands where the base does (the screen is centred over it).
+      const ty = this.world.groundSD(f + pz, -px) + hs;
+      const b = eyes.map((e) => blocked(e.z, px, pz, ty));
+      const view = { b, fin: b[0] };
+      // The board turns toward a point on the centre line: the run-in, the line or the run-out.
+      for (const tz of [-16, -4, 8, 20]) {
+        const az = Math.atan2(-px, tz - pz);
+        const score = evaluate(px, pz, view, az);
+        if (score < best.score) best = { score, px, pz, az, fin: view.fin, near: view.b[1] };
+      }
+    };
+    consider(p0.x, p0.z);
+    for (const side of [1, -1]) for (const ax of [7.8, 9.5, 11.5, 13.5, 16]) for (const pz of [4, 6, 8, 10, 12, 14, 16, 19, 22, 26]) consider(side * ax, pz);
+    this.boardScore = Math.round(best.score);
+    // No place with a view from the finish line and from the run-in (none of the three rays blocked, and at most one on the run-in): the screen hangs on
+    // the arch, one on each side.
+    if (best.fin > 0 || best.near > 0.34 || venueDebug.boardOnArch) {
+      this.boardMode = 'arch';
+      for (const o of list) if (o !== screen) o.visible = false;
+      if (screen) {
+        // The screen hangs in front of the arch (the side of the riders), under its beam, facing the run-in.
+        apply(0, -1, Math.PI);
+        screen.scale.setScalar(0.8);
+        screen.position.set(0, 3.9, -1.0);
+        screen.updateMatrixWorld(true);
+        const back = new Mesh((screen as Mesh).geometry, (screen as Mesh).material);
+        back.name = 'board_screen_back';
+        back.scale.copy(screen.scale);
+        back.position.set(0, 3.9, 1.0);
+        back.quaternion.copy(screen.quaternion).premultiply(new Quaternion().setFromAxisAngle(_up, Math.PI));
+        screen.parent?.add(back);
+        back.updateMatrixWorld(true);
+        groups.get('arch')?.push(screen, back);
+        list.length = 0;
+      }
+      return;
+    }
+    this.boardMode = 'place';
+    apply(best.px, best.pz, best.az);
+    const box = footprint(new Box3());
+    // The crowd stays out of the lines of sight from the eyes to the screen.
+    const cx = ref.position.x;
+    const cz = ref.position.z;
+    this.sight = eyes.map((e) => {
+      const eye = eyeAt(e.z);
+      return { s0: eye.s, d0: 0, y0: eye.y, s1: f + cz, d1: -cx, y1: this.world.groundSD(f + cz, -cx) + hs };
+    });
+    this.footprints.push({ x0: box.min.x, x1: box.max.x, z0: box.min.z, z1: box.max.z });
   }
 
   /** A strip of the painted finish line that follows the ground (8.6 m wide, 12 cm deep). */
@@ -790,6 +977,17 @@ export class Venue {
     return { finishPokeMax: r(pokeMax), finishWorst: worst, finishLiftMax: r(liftMax), finishLiftWorst: worstLift, deckPoke: r(deckPoke), deckLift: r(deckLift), archMidMax: r(Math.max(0, ...archMid)) };
   }
 
+  /** Debug: where the board screen stands (world centre and track coordinates). */
+  private boardInfo() {
+    const sc = this.boardScreen;
+    if (!sc) return null;
+    sc.updateWorldMatrix(true, false);
+    const b = new Box3().setFromObject(sc);
+    const c = b.getCenter(new Vector3());
+    const nr = this.track.nearestScan(c.x, c.z, this.track.finishS / TRACK_STEP, 60);
+    return { x: c.x, y: c.y, z: c.z, s: nr.s, d: nr.d, finishS: this.track.finishS };
+  }
+
   debugSkinned(n: number) {
     this.crowd?.debugSkinned(n);
   }
@@ -801,6 +999,9 @@ export class Venue {
       skipped: this.plan.skipped,
       crowd: this.crowd?.debugInfo() ?? null,
       lamps: this.lamps.length,
+      board: this.boardInfo(),
+      boardMode: this.boardMode,
+      boardScore: this.boardScore,
       gateOpen: this.gateOpen,
       footprints: this.footprints,
       instanced: this.instanced.map((i) => `${i.name}:${i.count}`),
