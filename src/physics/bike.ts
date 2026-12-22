@@ -310,10 +310,18 @@ export class BikeSim {
     this.resetRequested = true;
   }
 
-  /** First s at or after `s` that is not on a jump face (a rider put back there would stall on the ramp). */
-  private clearOfJumps(s: number): number {
+  /**
+   * The nearest s at or before `s` that is not on a jump face: the run-in before the jump (a rider put back on the
+   * face would stall on the ramp, and one put past it would skip the jump). Only when the search back reaches the
+   * start does it look forward.
+   */
+  clearOfJumps(s: number): number {
     const tr = this.track;
+    if (!tr.onJumpFace(s)) return Math.min(s, tr.finishS - 1);
     let x = s;
+    for (let k = 0; k < 120 && x > tr.startS && tr.onJumpFace(x); k++) x -= 1;
+    if (!tr.onJumpFace(x)) return Math.max(tr.startS, x);
+    x = s;
     for (let k = 0; k < 60 && tr.onJumpFace(x); k++) x += 1;
     return Math.min(x, tr.finishS - 1);
   }

@@ -136,6 +136,49 @@ const s0 = straightAt(300);
   check('crash: no time penalty', !!back && back.penalty === 0);
 }
 {
+  // A remount on a jump face goes back to the run-in, never forward past the jump.
+  const sim = new BikeSim(tr, 'race');
+  let worstFwd = 0;
+  let worstBack = 0;
+  let onFace = 0;
+  let bad = 0;
+  for (const k of tr.kickers) {
+    for (let s = k.s0 - 13; s < k.s0 + k.len + k.back + 3; s += 1.5) {
+      if (!tr.onJumpFace(s)) continue;
+      onFace++;
+      const c = sim.clearOfJumps(s);
+      worstFwd = Math.max(worstFwd, c - s);
+      worstBack = Math.max(worstBack, s - c);
+      if (tr.onJumpFace(c)) bad++;
+    }
+  }
+  for (const t of tr.tabletops) {
+    for (let s = t.s0 - 13; s < t.s0 + t.up + t.top + t.down + 3; s += 1.5) {
+      if (!tr.onJumpFace(s)) continue;
+      onFace++;
+      const c = sim.clearOfJumps(s);
+      worstFwd = Math.max(worstFwd, c - s);
+      worstBack = Math.max(worstBack, s - c);
+      if (tr.onJumpFace(c)) bad++;
+    }
+  }
+  check('remount on a jump face: never forward', onFace > 0 && worstFwd <= 0, `${onFace} points, forward ${worstFwd.toFixed(1)} m`);
+  check('remount on a jump face: back to a clear run-in (a whole face at most)', bad === 0 && worstBack < 70, `back ${worstBack.toFixed(1)} m, ${bad} still on a face`);
+  const j = tr.kickers[0];
+  const mid = j.s0 + j.len / 2;
+  check('a point off the jump faces stays where it is', sim.clearOfJumps(j.s0 - 30) === j.s0 - 30 || tr.onJumpFace(j.s0 - 30));
+  const sim2 = new BikeSim(tr, 'race');
+  sim2.placeAt(mid, tr.lineAt(mid), 12);
+  sim2.knockDown('test');
+  let back2 = -1;
+  for (let i = 0; i < 120 * 4 && back2 < 0; i++) {
+    sim2.step(emptyInput(), 1 / 120, false);
+    if (sim2.events.some((e) => e.type === 'respawn')) back2 = sim2.s;
+    sim2.events.length = 0;
+  }
+  check('a rider that crashed on a kicker remounts before it', back2 > 0 && back2 < mid + 3, `crash ${mid.toFixed(0)}, remount ${back2.toFixed(0)}`);
+}
+{
   const sim = new BikeSim(tr, 'race');
   sim.placeAt(s0, tr.lineAt(s0), 10);
   sim.requestReset();
