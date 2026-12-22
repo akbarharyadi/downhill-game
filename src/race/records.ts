@@ -6,6 +6,7 @@ import { isGhostRun, type GhostRun } from './ghost';
  * Ghosts of at most MAX_SEEDS seeds are kept; the oldest go first.
  */
 const PB = (seed: number) => `downhill.pb.${seed}`;
+const PBA = (seed: number) => `downhill.pba.${seed}`;
 const HOT = (seed: number) => `downhill.hotseat.${seed}`;
 const INDEX = 'downhill.ghostSeeds';
 const MAX_SEEDS = 24;
@@ -46,7 +47,7 @@ const plausibleTime = (t: unknown): t is number => typeof t === 'number' && Numb
 
 /** Remove a stored record that cannot be played (used when the ghost data is damaged). */
 export function discardRecord(seed: number, run: GhostRun) {
-  for (const key of [PB(seed), HOT(seed)]) {
+  for (const key of [PB(seed), PBA(seed), HOT(seed)]) {
     const v = read(key) as { data?: unknown; ghost?: { data?: unknown } } | null;
     if (!v) continue;
     if (v.data === run.data) remove(key);
@@ -73,6 +74,7 @@ function touch(seed: number) {
     const old = seeds.shift()!;
     try {
       localStorage.removeItem(PB(old));
+      localStorage.removeItem(PBA(old));
       localStorage.removeItem(HOT(old));
     } catch {
       /* ignore */
@@ -81,8 +83,8 @@ function touch(seed: number) {
   write(INDEX, seeds);
 }
 
-export function loadPb(seed: number): GhostRun | null {
-  const key = PB(seed);
+export function loadPb(seed: number, assisted = false): GhostRun | null {
+  const key = assisted ? PBA(seed) : PB(seed);
   const v = read(key);
   if (v === null) return null;
   if (isGhostRun(v, seed) && plausibleTime(v.time)) return v;
@@ -90,13 +92,17 @@ export function loadPb(seed: number): GhostRun | null {
   return null;
 }
 
-/** Save a run as the personal best when it is faster. Returns true when it is the new best. */
+/**
+ * Save a run as the personal best when it is faster. Returns true when it is the new best.
+ * An assisted run (`run.as` is not empty) has its own record: it never replaces the unassisted personal best.
+ */
 export function savePbIfBetter(run: GhostRun): boolean {
   if (!plausibleTime(run.time)) return false;
-  const old = loadPb(run.seed);
+  const assisted = !!run.as;
+  const old = loadPb(run.seed, assisted);
   if (old && old.time <= run.time) return false;
   touch(run.seed);
-  return write(PB(run.seed), run);
+  return write(assisted ? PBA(run.seed) : PB(run.seed), run);
 }
 
 export function loadHotSeat(seed: number): HotSeat | null {

@@ -49,6 +49,17 @@
             <label><input type="radio" name="mode" value="race" id="in-mode-race" checked /><span><b>Race</b><small>Timed run from the start hut. Ghosts, splits, hot seat.</small></span></label>
             <label><input type="radio" name="mode" value="h2h" id="in-mode-h2h" /><span><b>Head-to-head</b><small>Mass start with contact, shoves, boost and tricks.</small></span></label>
           </div>
+          <div class="challenge-banner hidden" id="challenge-banner" role="status">
+            <div id="challenge-text"></div>
+            <div class="row"><button id="btn-challenge-go" class="primary small">Race this challenge</button><button id="btn-challenge-dismiss" class="small">Dismiss</button></div>
+          </div>
+          <div class="daily">
+            <button id="btn-daily" class="daily-btn" type="button">
+              <span class="d-top"><b>DAILY</b><span id="daily-date"></span></span>
+              <span class="d-sub"><span id="daily-state"></span><span id="daily-count"></span></span>
+            </button>
+            <div class="daily-stats" id="daily-stats"></div>
+          </div>
           <label class="field"><span>Rider name</span><input id="in-name" maxlength="16" autocomplete="off" /></label>
           <label class="field"><span>Track seed</span>
             <div class="row"><input id="in-seed" maxlength="20" autocomplete="off" /><button id="btn-dice" class="icon" title="Random seed">⟳</button></div>
@@ -59,6 +70,7 @@
             <button id="btn-host">Host race</button>
             <div class="join"><input id="in-code" placeholder="ROOM CODE" maxlength="8" autocomplete="off" /><button id="btn-join">Join</button></div>
           </div>
+          <div class="row link-row"><button id="btn-open-challenge" class="small" type="button">Open a challenge file</button><input type="file" id="in-challenge-file" accept=".json,application/json" hidden /></div>
           <details class="settings">
             <summary>Settings and controls</summary>
             <label class="field"><span>Broker URL (PeerJS server)</span><input id="in-broker" autocomplete="off" /></label>
@@ -82,6 +94,19 @@
             <div class="row opts">
               <label><input type="checkbox" id="in-tips" /> Riding tips (first run)</label>
               <label><input type="checkbox" id="in-ghosts" /> Show ghosts (G)</label>
+            </div>
+            <div class="assist-box" id="assist-settings">
+              <div class="row ctl-head"><b>Assists</b>
+                <label>Difficulty <select id="in-assist-preset"><option value="easy">Easy</option><option value="normal">Normal</option><option value="pro">Pro</option><option value="custom" hidden>Custom</option></select></label>
+              </div>
+              <div class="row opts">
+                <label><input type="checkbox" id="in-assist-brake" /> Brake assist</label>
+                <label><input type="checkbox" id="in-assist-warn" /> Wash-out warning</label>
+                <label><input type="checkbox" id="in-assist-pump" /> Auto-pump</label>
+                <label><input type="checkbox" id="in-assist-steer" /> Steering assist</label>
+              </div>
+              <div class="ctl-note">Brake assist, auto-pump and steering assist mark a run as assisted. An assisted run has its own records and never replaces your best time or your ranked daily result. The wash-out warning does not mark a run.</div>
+              <div class="row opts"><label><input type="checkbox" id="in-colorblind" /> Colour-blind split colours (blue and orange, with + and −)</label></div>
             </div>
             <div class="phone-box hidden" id="phone-settings">
               <div class="row ctl-head"><b>Phone</b><span class="ctl-note" id="gyro-status"></span></div>
@@ -193,6 +218,8 @@
         <div class="trick" id="hud-trick"></div>
         <div class="toast" id="hud-toast"></div>
         <div class="warn" id="hud-warn"></div>
+        <div class="assist-ico race-only hidden" id="hud-assist" title="Assisted run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l6 2v4c0 4-3 7-6 8-3-1-6-4-6-8V3z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v6M5 8h6" stroke="currentColor" stroke-width="1.5" fill="none"/></svg><span>ASSISTED</span></div>
+        <div class="wash-flash" id="hud-wash"></div>
         <div class="countdown" id="hud-count"></div>
         <div id="tags"></div>
         <div class="net" id="hud-net"></div>
@@ -228,10 +255,16 @@
           <div class="res-hot" id="res-hot"></div>
           <table class="res"><thead><tr><th>#</th><th>Rider</th><th>Time</th><th id="res-col4">Tricks</th></tr></thead><tbody id="res-body"></tbody></table>
           <div class="waiting" id="res-pb"></div>
+          <div class="res-daily race-only hidden" id="res-daily"></div>
+          <div class="assist-ico race-only hidden" id="res-assist"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1l6 2v4c0 4-3 7-6 8-3-1-6-4-6-8V3z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v6M5 8h6" stroke="currentColor" stroke-width="1.5" fill="none"/></svg><span>ASSISTED RUN: separate records</span></div>
           <div class="waiting" id="res-wait"></div>
           <div class="row">
             <button id="btn-again" class="primary">Race again</button>
             <button id="btn-menu">Menu</button>
+          </div>
+          <div class="row race-only" id="res-share">
+            <button id="btn-challenge" class="small">Challenge a friend</button>
+            <button id="btn-card" class="small">Share result card</button>
           </div>
         </div>
       </div>
@@ -267,6 +300,16 @@
           <button id="btn-rotate-skip" class="small">Continue in portrait</button>
         </div>
       </div>
+
+      <dialog id="challenge-dialog" class="credits">
+        <h2 id="challenge-title">Challenge a friend</h2>
+        <p id="challenge-msg"></p>
+        <input id="challenge-url" readonly aria-label="Challenge link" />
+        <div class="row"><button id="btn-challenge-copy" class="primary small">Copy link</button><button id="btn-challenge-share" class="small hidden">Share</button><button id="btn-challenge-file" class="small hidden">Save file</button></div>
+        <form method="dialog"><button>Close</button></form>
+      </dialog>
+
+      <div id="dl-chip" class="dl-chip hidden" role="status" aria-live="polite"><span id="dl-text"></span><span class="dl-bar"><i id="dl-fill"></i></span></div>
 
       <div id="error" class="error hidden"></div>
     </div>

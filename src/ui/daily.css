@@ -1,0 +1,44 @@
+/* Daily challenge, challenge links, assists, colour-blind splits, download chip. */
+
+/* Menu: the Daily button */
+.daily { display: flex; flex-direction: column; gap: 4px; }
+.daily-btn { display: flex; flex-direction: column; gap: 3px; align-items: stretch; text-align: left; padding: 10px 14px; border: 1px solid rgba(255, 210, 63, 0.55); border-radius: 12px; background: linear-gradient(100deg, rgba(255, 210, 63, 0.16), rgba(255, 90, 31, 0.12)); }
+.daily-btn:hover { border-color: #ffd23f; filter: brightness(1.1); }
+.daily-btn .d-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.daily-btn .d-top b { font-style: italic; font-weight: 900; letter-spacing: 0.08em; color: #ffd23f; font-size: 18px; }
+.daily-btn #daily-date { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.daily-btn .d-sub { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.daily-stats { font-size: 12px; color: var(--dim); min-height: 1em; }
+.daily-stats b { color: var(--ink); }
+
+/* Challenge banner and the share dialog */
+.challenge-banner { padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(80, 170, 255, 0.6); background: rgba(40, 110, 200, 0.18); font-size: 13px; display: flex; flex-direction: column; gap: 8px; }
+.challenge-banner.bad { border-color: rgba(255, 90, 103, 0.7); background: rgba(212, 46, 60, 0.16); }
+.challenge-banner b { color: #ffd23f; }
+.link-row { justify-content: center; }
+#challenge-url { width: 100%; box-sizing: border-box; margin: 6px 0 10px; font-size: 11px; }
+
+/* Assists */
+.assist-box { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.assist-ico { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 900; letter-spacing: 0.12em; color: #7fd0ff; }
+.assist-ico svg { width: 15px; height: 15px; }
+#hud-assist { position: absolute; top: 96px; left: 22px; padding: 3px 8px; border-radius: 6px; background: rgba(8, 12, 18, 0.6); }
+#res-assist { justify-content: center; }
+.res-daily { padding: 8px 12px; border-radius: 10px; background: rgba(80, 170, 255, 0.12); border: 1px solid rgba(80, 170, 255, 0.45); font-size: 14px; font-weight: 700; }
+.res-daily b { color: #ffd23f; }
+.wash-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0; box-shadow: inset 0 0 90px 28px rgba(255, 70, 40, 0.75); transition: opacity 0.18s; }
+.wash-flash.on { opacity: 1; }
+
+/* Colour-blind split colours: blue ahead, orange behind. The delta text always has its sign (a real minus sign here). */
+body.cb .split-bubble .green { background: #1c6fd1; }
+body.cb .split-bubble .red { background: #d9760f; }
+body.cb .hud-tl .delta.green { color: #5fb0ff; }
+body.cb .hud-tl .delta.red { color: #ffa23a; }
+body.cb .splits-panel .g { color: #5fb0ff; }
+body.cb .splits-panel .r { color: #ffa23a; }
+
+/* Download chip: files that still download while the player rides */
+.dl-chip { position: absolute; left: 12px; bottom: 12px; z-index: 30; display: flex; align-items: center; gap: 8px; padding: 5px 10px; border-radius: 14px; background: rgba(8, 12, 18, 0.72); border: 1px solid var(--line); font-size: 11px; font-weight: 700; letter-spacing: 0.04em; pointer-events: none; font-variant-numeric: tabular-nums; }
+.dl-chip .dl-bar { width: 56px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.18); overflow: hidden; }
+.dl-chip .dl-bar i { display: block; height: 100%; width: 0; background: var(--accent2, #ffb13c); transition: width 0.3s; }
+@media (max-width: 700px), (max-height: 480px) { .dl-chip { left: 8px; bottom: 6px; font-size: 10px; padding: 3px 8px; } .dl-chip .dl-bar { width: 36px; } #hud-assist { top: 70px; left: 12px; } }

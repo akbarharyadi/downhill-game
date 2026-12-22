@@ -26,6 +26,11 @@ import { MotionWatch, REF_FLOOR, believedTime, checkHit, checkSplit, creditedPro
 import type { HitData, HotSeatInfo } from './net/protocol';
 import type { GameMode } from './physics/tuning';
 import { RaceRun } from './race/run';
+import { applyAssists, isAssisted, parseAssists, washWarning, PRESETS, type Assists } from './race/assist';
+import { dailyKeyOfText, dailySeed, dailySeedText, dayKey } from './race/daily';
+import type { Challenge } from './race/link';
+import { parseSeedText } from './race/seedtext';
+import { DailyHub } from './ui/dailyHub';
 import { loadHotSeat } from './race/records';
 import { ACTIONS, bindKey, bindPad, bindingText, keyAllowed, keyConflict, keyName, resetBindings, saveBindings, swapKey, type Action } from './input/bindings';
 import type { Device } from './input/input';
@@ -35,7 +40,7 @@ import { UI } from './ui/ui';
 import { NetSession, AI_NAMES, DEFAULT_BROKER } from './net/session';
 import { SnapshotBuffer } from './net/interp';
 import { decodePose, encodePose, type NetState, type PlayerInfo, type ResultRow } from './net/protocol';
-import { Rng, hashSeed } from './util/rng';
+import { Rng } from './util/rng';
 import { clamp } from './util/math';
 
 type Phase = 'boot' | 'menu' | 'lobby' | 'countdown' | 'race' | 'results';
@@ -86,6 +91,10 @@ interface Settings {
   tips: boolean;
   /** Personal-best and leader ghosts in Race. */
   ghosts: boolean;
+  /** Riding assists (Race). */
+  assists: Assists;
+  /** Blue and orange split colours with signs. */
+  colorBlind: boolean;
 }
 
 const STEP = 1 / 120;
@@ -96,9 +105,7 @@ const RACE_COUNTDOWN = 6.3;
 const RIDER_NAMES = ['Rider', 'Shredder', 'Dropper', 'Flowline'];
 
 export function parseSeed(text: string): number {
-  const t = text.trim().toUpperCase();
-  if (/^\d{1,9}$/.test(t)) return Number(t);
-  return hashSeed(t || 'DOWNHILL');
+  return parseSeedText(text);
 }
 
 function randomSeedText(): string {
@@ -189,6 +196,13 @@ export class Game {
   /** A rebinding in progress in Settings. */
   private rebinding: { action: Action; slot: number; device: 'keyboard' | 'gamepad'; until: number } | null = null;
   private lastCountBeep = 99;
+  /** The daily, challenge, share and assist parts of the menu and the results. */
+  private hub!: DailyHub;
+  /** What the current solo Race is: the daily day, a challenge, the assists locked at the start. */
+  private soloRun: { daily: string | null; challenge: Challenge | null; seedText: string } | null = null;
+  private runAssists: Assists = { ...PRESETS.pro };
+  private washAt = 0;
+  private challengeNext: Challenge | null = null;
 
   constructor(
     private r: Renderer,
@@ -210,6 +224,24 @@ export class Game {
 
   start() {
     this.bindUi();
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const self = this;
+    this.hub = new DailyHub({
+      assists: this.settings.assists,
+      get colorBlind() {
+        return self.settings.colorBlind;
+      },
+      set colorBlind(v: boolean) {
+        self.settings.colorBlind = v;
+      },
+      save: () => this.saveSettings(),
+      startDaily: () => this.startDaily(),
+      startChallenge: (ch) => this.startChallenge(ch),
+      seedText: () => this.ui.el.seed.value || this.settings.seed,
+      track: () => this.track,
+      riderName: () => this.playerName(),
+    });
+    this.hub.bind();
     this.buildTrack(parseSeed(this.settings.seed));
     this.phase = 'menu';
     this.ui.show('menu');
@@ -234,6 +266,8 @@ export class Game {
       mode: saved.mode === 'h2h' ? 'h2h' : 'race',
       tips: saved.tips ?? true,
       ghosts: saved.ghosts ?? true,
+      assists: parseAssists(saved.assists),
+      colorBlind: saved.colorBlind === true,
     };
   }
 
@@ -607,9 +641,34 @@ export class Game {
     return this.settings.name;
   }
 
+  /** Today's daily: the seed field shows the daily seed, the mode is Race, and the result is recorded as ranked or practice. */
+  private startDaily() {
+    this.hub.dismissChallenge();
+    this.ui.el.seed.value = dailySeedText(dayKey(Date.now()));
+    this.ui.el.modeRace.checked = true;
+    this.ui.el.modeRace.dispatchEvent(new Event('change'));
+    this.startSolo();
+  }
+
+  /** A friend's challenge: their seed (the daily seed when they rode the daily), Race mode, their ghost as the target. */
+  private startChallenge(ch: Challenge) {
+    this.challengeNext = ch;
+    this.ui.el.seed.value = ch.day && dailySeed(ch.day) === ch.seed ? dailySeedText(ch.day) : `#${ch.seed}`;
+    this.ui.el.modeRace.checked = true;
+    this.ui.el.modeRace.dispatchEvent(new Event('change'));
+    this.startSolo();
+  }
+
   private startSolo() {
     this.leaveNet();
-    this.buildTrack(parseSeed(this.ui.el.seed.value || this.settings.seed));
+    const seedText = (this.ui.el.seed.value || this.settings.seed).trim();
+    const seed = parseSeed(seedText);
+    // A challenge applies to its own seed only. The daily counts when the seed text is today's.
+    const ch = this.challengeNext ?? (this.hub.challenge && this.hub.challenge.seed === seed ? this.hub.challenge : null);
+    this.challengeNext = null;
+    const dk = dailyKeyOfText(seedText);
+    this.soloRun = { daily: dk !== null && dk === dayKey(Date.now()) ? dk : null, challenge: ch && ch.seed === seed ? ch : null, seedText };
+    this.buildTrack(seed);
     this.selfId = 'me';
     const players: PlayerInfo[] = [{ id: 'me', name: this.playerName(), slot: 0 }];
     for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
@@ -784,6 +843,9 @@ export class Game {
     this.mode = mode;
     this.ui.setMode(mode);
     const race = mode === 'race';
+    // The assists are fixed for the whole run.
+    this.runAssists = race ? { ...this.settings.assists } : { ...PRESETS.pro };
+    this.ui.setAssisted(race && isAssisted(this.runAssists));
     countdown ??= race ? RACE_COUNTDOWN : COUNTDOWN;
     const tr = this.track;
     const profiles = makeAiProfiles(tr.seed, 6);
@@ -853,6 +915,9 @@ export class Game {
         ghosts: this.settings.ghosts,
         tips: this.settings.tips,
         solo: !net,
+        assists: this.runAssists,
+        daily: !net ? this.soloRun?.daily ?? null : null,
+        challenge: !net ? this.soloRun?.challenge ?? null : null,
         sendSplit: net ? (id, i, time, pen) => !this.hostLost && net.sendSplit(id, i, time, pen) : undefined,
       });
       if (net?.isHost) this.startReference(tr.seed);
@@ -1028,6 +1093,7 @@ export class Game {
         this.r.camera.layers.enable(HELMET_LAYER);
         this.r.setHelmetLens(false);
       }
+      this.hub.tickMenu(now);
       this.cam.flyover(this.clock, dt);
       this.r.followSun(this.r.camera.position);
       this.audio.update(0, false, true, false, false);
@@ -1149,7 +1215,7 @@ export class Game {
         if (r.kind === 'ai') inp = r.ctl!.update(STEP);
         else if (r.sim.finished) inp = this.coastInput();
         else if (this.autopilotOn && this.autopilot) inp = this.autopilot.update(STEP);
-        else inp = input;
+        else inp = r.kind === 'local' && racing ? applyAssists(this.runAssists, input, r.sim, this.track) : input;
         if (r.sim.crashed) this.debugHeld.delete(r.id);
         const held = this.debugHeld.size > 0 && this.debugHeld.has(r.id);
         r.sim.step(inp, STEP, locked || held);
@@ -1161,6 +1227,11 @@ export class Game {
       if (!locked && !racing) this.contactStep(now);
     }
     if (steps === 10) this.acc = 0;
+    if (racing && this.phase === 'race' && this.runAssists.warn && local?.sim && washWarning(local.sim) && now - this.washAt > 900) {
+      this.washAt = now;
+      this.input.rumble(0.6, 0.8, 160);
+      this.ui.washFlash();
+    }
 
     // Poses: own riders from the sim, remote ones from the snapshot buffer.
     for (const r of this.riders) {
@@ -1825,7 +1896,11 @@ export class Game {
     const rows = this.isOwner() || !this.hostRows ? this.localRows() : this.hostRows;
     const canRestart = this.isOwner();
     this.race?.updateResultHot();
-    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, this.race ? { hot: this.race.resultHot, pb: this.race.resultPb } : undefined);
+    const race = this.race;
+    const dk = this.soloRun?.daily ?? null;
+    const seedText = this.soloRun?.seedText ?? (this.ui.el.seed.value || this.settings.seed);
+    if (race) this.hub.setRun(race.lastRun ? race : null, this.track.seed, seedText, this.net ? null : dk);
+    this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, race ? { hot: race.resultHot, pb: race.resultPb, challenge: race.resultChallenge, assisted: race.assisted, daily: race.lastRun && !this.net ? this.hub.dailyLine(race.daily, dk, race.assisted) : '', canShare: !!race.lastRun } : undefined);
   }
 
   // ================================================================== debug / test hooks

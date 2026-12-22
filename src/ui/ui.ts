@@ -99,6 +99,28 @@ export class UI {
     $('res-col4').textContent = mode === 'race' ? 'Gap' : 'Tricks';
   }
 
+  /** The assisted-run mark in the HUD. */
+  setAssisted(on: boolean) {
+    $('hud-assist').classList.toggle('hidden', !on);
+  }
+
+  /** A short red flash at the screen edges: the front is about to wash out. */
+  washFlash() {
+    const e = $('hud-wash');
+    e.classList.add('on');
+    window.setTimeout(() => e.classList.remove('on'), 320);
+  }
+
+  /** The download chip: the files that still download while the player rides. Null hides it. */
+  downloadChip(text: string | null, fraction = 0) {
+    const chip = $('dl-chip');
+    chip.classList.toggle('hidden', text === null);
+    if (text === null) return;
+    const t = $('dl-text');
+    if (t.textContent !== text) t.textContent = text;
+    $('dl-fill').style.width = `${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%`;
+  }
+
   /** One-line key reminder on the loading screen (HTML from our own strings only). */
   loadKeys(html: string) {
     $('load-keys').innerHTML = html;
@@ -460,12 +482,17 @@ export class UI {
 
   // ------------------------------------------------------------------ results
 
-  results(rows: ResultRow[], selfId: string, final: boolean, canRestart: boolean, race?: { hot: string; pb: string }) {
+  results(rows: ResultRow[], selfId: string, final: boolean, canRestart: boolean, race?: { hot: string; pb: string; challenge?: string; assisted?: boolean; daily?: string; canShare?: boolean }) {
     $('res-title').textContent = final ? 'RESULTS' : 'RESULTS (riders still on course)';
     const body = $('res-body');
     body.innerHTML = '';
     $('res-hot').innerHTML = race?.hot ?? '';
-    $('res-pb').textContent = race?.pb ?? '';
+    $('res-pb').textContent = [race?.pb, race?.challenge].filter(Boolean).join(' ');
+    const dl = $('res-daily');
+    dl.innerHTML = race?.daily ?? '';
+    dl.classList.toggle('hidden', !race?.daily);
+    $('res-assist').classList.toggle('hidden', !race?.assisted);
+    $('res-share').classList.toggle('hidden', !race?.canShare);
     const best = rows.find((r) => r.time !== null)?.time ?? null;
     rows.forEach((r, i) => {
       const tr = document.createElement('tr');

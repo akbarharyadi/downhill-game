@@ -32,7 +32,14 @@ export class Commentator {
   }
 }
 
+let signGlyphs = false;
+
+/** Colour-blind option: write the sign of a split delta with a real minus sign (it is easier to see next to a plus). */
+export function setSignGlyphs(on: boolean) {
+  signGlyphs = on;
+}
+
 /** A split delta as text: "-0.82" or "+1.20". */
 export function deltaText(d: number): string {
-  return `${d < 0 ? '-' : '+'}${Math.abs(d).toFixed(2)}`;
+  return `${d < 0 ? (signGlyphs ? '\u2212' : '-') : '+'}${Math.abs(d).toFixed(2)}`;
 }

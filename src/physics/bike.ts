@@ -419,7 +419,7 @@ export class BikeSim {
   }
 
   /** Pitch of the trail without features (rollers, tables, kickers) at s, from the base profile. */
-  private basePitch(s: number): number {
+  basePitch(s: number): number {
     const tr = this.track;
     return Math.atan((tr.sampleArr(tr.baseY, s + 1.5) - tr.sampleArr(tr.baseY, Math.max(0, s - 1.5))) / 3);
   }
