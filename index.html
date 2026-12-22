@@ -47,18 +47,35 @@
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
               </select></label>
+              <label>Camera <select id="in-camera">
+                <option value="helmet">Helmet</option>
+                <option value="chase">Chase</option>
+              </select></label>
               <label><input type="checkbox" id="in-sound" /> Sound</label>
             </div>
             <label class="field"><span>Music volume</span><input type="range" id="in-music" min="0" max="100" step="5" /></label>
             <div class="controls-help">
               <div><b>Steer</b> A/D or ←/→</div><div><b>Pedal / brake</b> W/S or ↑/↓</div>
               <div><b>Jump</b> hold Space to pre-load, release at the lip</div><div><b>Boost</b> Shift</div>
-              <div><b>Tricks in the air</b> J flip (hold S for front flip), K spin, L grab</div><div><b>Reset</b> R</div>
-              <div><b>Gamepad</b> stick steer, RT pedal, LT brake, A jump, X flip, B spin, Y grab, RB boost</div>
+              <div><b>Tricks in the air</b> J flip (hold S for front flip), K spin, L grab</div><div><b>Reset</b> R</div><div><b>Camera</b> C (helmet or chase)</div>
+              <div><b>Gamepad</b> stick steer, RT pedal, LT brake, A jump, X flip, B spin, Y grab, RB boost, R3 camera</div>
             </div>
           </details>
         </div>
-        <div class="credit">An original game. CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt (see assets/CREDITS.md).</div>
+        <div class="credit">An original game. CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt. Trees, fern and bike are CC BY 4.0 (<button id="btn-credits" class="linklike">Credits</button>).</div>
+        <dialog id="credits-dialog" class="credits">
+          <h2>Credits</h2>
+          <p>These 3D models are licensed under <a href="http://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. We converted them (meshopt, KTX2 textures, level of detail, recolouring) and made the changes noted in <code>assets/CREDITS.md</code>.</p>
+          <ul>
+            <li>"Enduro bicycle DH" by Res1n (<a href="https://sketchfab.com/3d-models/enduro-bicycle-dh-79dfd2109aee44c8a0ec27dfb1d41c04" target="_blank" rel="noopener">Sketchfab</a>): split into parts, resized, lettering removed, frame recoloured per rider.</li>
+            <li>"Conifer (medium-Poly)" by Sereib (<a href="https://sketchfab.com/3d-models/conifer-medium-poly-38fb9cc46832422fb9bded278134ad83" target="_blank" rel="noopener">Sketchfab</a>): converted, levels of detail, recoloured.</li>
+            <li>"Pine Tree [Game-ready]" by Oskar "K1TT3N" Adamczyk (<a href="https://sketchfab.com/3d-models/pine-tree-game-ready-dc3fbd9205cf4027a4455d1f415e0478" target="_blank" rel="noopener">Sketchfab</a>): converted, levels of detail, recoloured.</li>
+            <li>"Birch tree" by evolveduk (<a href="https://sketchfab.com/3d-models/birch-tree-aa842dffd9654d33b8b91170ce83c172" target="_blank" rel="noopener">Sketchfab</a>): converted, levels of detail, recoloured.</li>
+            <li>"Realistic HD Common polypody fern (43/55)" by PlantCatalog (<a href="https://sketchfab.com/3d-models/realistic-hd-common-polypody-fern-4355-891b474098c54e8db9d5fb07b372e2c9" target="_blank" rel="noopener">Sketchfab</a>): converted, resized, recoloured.</li>
+          </ul>
+          <p>CC0 art and sound (no credit needed, listed anyway): Poly Haven, ambientCG, Quaternius, Freesound, OpenGameArt.</p>
+          <form method="dialog"><button class="primary">Close</button></form>
+        </dialog>
       </div>
 
       <!-- Multiplayer lobby -->

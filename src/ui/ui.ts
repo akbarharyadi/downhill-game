@@ -21,6 +21,7 @@ export class UI {
     code: $<HTMLInputElement>('in-code'),
     broker: $<HTMLInputElement>('in-broker'),
     quality: $<HTMLSelectElement>('in-quality'),
+    camera: $<HTMLSelectElement>('in-camera'),
     music: $<HTMLInputElement>('in-music'),
     sound: $<HTMLInputElement>('in-sound'),
     fillAi: $<HTMLInputElement>('in-fillai'),

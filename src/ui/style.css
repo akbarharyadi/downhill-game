@@ -127,3 +127,15 @@ table.res td:first-child { font-weight: 900; font-style: italic; font-size: 20px
   .trick { font-size: 24px; }
   .countdown { font-size: 100px; }
 }
+
+/* Credits */
+.linklike { background: none; border: 0; padding: 0; margin: 0; font: inherit; color: rgba(255, 255, 255, 0.7); text-decoration: underline; cursor: pointer; }
+.linklike:hover { color: #fff; }
+.credit { pointer-events: auto; max-width: 92vw; text-align: center; }
+dialog.credits { max-width: min(560px, 92vw); max-height: 86vh; overflow: auto; background: rgba(18, 22, 30, 0.97); color: #e8edf3; border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 14px; padding: 20px 22px; font-size: 13px; line-height: 1.5; }
+dialog.credits::backdrop { background: rgba(0, 0, 0, 0.6); }
+dialog.credits h2 { margin: 0 0 8px; font-style: italic; letter-spacing: 0.04em; }
+dialog.credits ul { padding-left: 18px; margin: 8px 0; }
+dialog.credits li { margin: 6px 0; }
+dialog.credits a { color: var(--accent2, #ffb13c); }
+dialog.credits form { text-align: right; margin-top: 10px; }

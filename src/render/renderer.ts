@@ -13,12 +13,13 @@ import {
   WebGPURenderer,
   type Node,
 } from 'three/webgpu';
-import { float, int, mix, mrt, output, pass, screenUV, step, uniform, vec3, vec4, velocity } from 'three/tsl';
+import { convertToTexture, dot, float, int, mix, mrt, output, pass, screenUV, step, uniform, vec2, vec3, vec4, velocity } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { motionBlur } from 'three/addons/tsl/display/MotionBlur.js';
 import type { AssetLibrary } from '../assets/library';
 import type { WorldQuality } from './world';
+import { HELMET_LAYER } from './character';
 
 export type QualityLevel = 'low' | 'medium' | 'high';
 
@@ -78,6 +79,8 @@ export class Renderer {
   private pipeline: RenderPipeline | null = null;
   /** 0..1 motion blur strength, set from the rider's speed each frame. */
   readonly blurAmount = uniform(0);
+  /** 0..1 helmet-camera lens: barrel distortion and a stronger vignette (Medium and High). */
+  readonly lens = uniform(0);
   private snap = new Vector3();
 
   constructor(canvasParent: HTMLElement, public quality: Quality) {
@@ -101,6 +104,8 @@ export class Renderer {
     this.sun.shadow.normalBias = 0.04;
     this.sun.shadow.radius = 3;
     this.applyShadowBox();
+    // The local rider's helmet is on its own layer (hidden from the helmet camera); it still casts a shadow.
+    this.sun.shadow.camera.layers.enable(HELMET_LAYER);
     this.scene.add(this.sun, this.sun.target);
 
     window.addEventListener('resize', () => this.resize());
@@ -156,6 +161,11 @@ export class Renderer {
       this.sun.intensity = 2.6;
       this.hemi.intensity = 0.7;
     }
+  }
+
+  /** Helmet camera lens on or off. */
+  setHelmetLens(on: boolean) {
+    this.lens.value = on ? 1 : 0;
   }
 
   /** Keep the shadow box centred on the focus point, snapped to shadow-map texels so edges do not shimmer. */
@@ -223,6 +233,19 @@ export class Renderer {
       rgb = mix(vec3(lum, lum, lum), rgb, 1.18);
       const vig = screenUV.distance(vec3(0.5, 0.5, 0).xy).remapClamp(0.45, 0.95, 1, 0.78);
       rgb = rgb.mul(vig);
+      // Helmet camera: a darker vignette.
+      const vigLens = screenUV.distance(vec2(0.5, 0.5)).remapClamp(0.35, 0.9, 1, 0.62);
+      rgb = rgb.mul(mix(float(1), vigLens, this.lens));
+    }
+    if (p.grade) {
+      // Barrel distortion of a wide action-camera lens: render the picture to a texture and sample it with bent coordinates.
+      const tex = convertToTexture(vec4(rgb, 1));
+      const c = screenUV.sub(0.5);
+      const k = this.lens.mul(0.16);
+      const bent = c.mul(float(1).add(dot(c, c).mul(k))).mul(float(1).sub(k.mul(0.46))).add(0.5);
+      pipeline.outputNode = tex.sample(bent);
+      this.pipeline = pipeline;
+      return;
     }
     pipeline.outputNode = vec4(rgb, 1);
     this.pipeline = pipeline;

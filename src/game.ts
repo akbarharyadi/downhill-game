@@ -4,6 +4,8 @@ import { World } from './render/world';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
 import { bakeImpostor, type Impostor } from './render/forest';
 import { ChaseCamera } from './render/camera';
+import { HELMET_LAYER } from './render/character';
+import { HelmetCamera } from './render/helmetCam';
 import { RiderView } from './render/riderView';
 import { SpeedLines } from './render/speedlines';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
@@ -42,6 +44,8 @@ interface Settings {
   seed: string;
   broker: string;
   quality: QualityLevel;
+  /** Camera view: the helmet camera (first person) or the chase camera. */
+  camera: 'helmet' | 'chase';
   sound: boolean;
   /** Music volume 0..1. */
   music: number;
@@ -75,6 +79,8 @@ export class Game {
   /** Debug and screenshot hook: camera beside the local rider (metres to the right, up, ahead). */
   private sideCam: { right: number; up: number; ahead: number } | null = null;
   private cam!: ChaseCamera;
+  private helmetCam!: HelmetCamera;
+  private firstPerson = false;
   private speedlines: SpeedLines;
   private riders: RiderEntry[] = [];
   private local: RiderEntry | null = null;
@@ -141,6 +147,7 @@ export class Game {
       seed: saved.seed || 'PINE42',
       broker: saved.broker || DEFAULT_BROKER,
       quality: saved.quality ?? ((saved as { hq?: boolean }).hq === false || this.touch ? 'low' : 'high'),
+      camera: saved.camera === 'chase' ? 'chase' : 'helmet',
       sound: saved.sound ?? true,
       music: saved.music ?? 0.5,
     };
@@ -161,6 +168,7 @@ export class Game {
     e.seed.value = s.seed;
     e.broker.value = s.broker;
     e.quality.value = s.quality;
+    e.camera.value = s.camera;
     e.sound.checked = s.sound;
     e.music.value = String(Math.round(s.music * 100));
     this.audio.setMuted(!s.sound);
@@ -186,6 +194,10 @@ export class Game {
     });
     e.broker.addEventListener('change', () => {
       s.broker = e.broker.value.trim() || DEFAULT_BROKER;
+      this.saveSettings();
+    });
+    e.camera.addEventListener('change', () => {
+      s.camera = e.camera.value === 'chase' ? 'chase' : 'helmet';
       this.saveSettings();
     });
     e.quality.addEventListener('change', () => {
@@ -277,6 +289,7 @@ export class Game {
     }
     this.world = new World(this.track, this.assets, this.r.quality.world, this.impostors);
     this.r.scene.add(this.world.group);
+    if (!this.helmetCam) this.helmetCam = new HelmetCamera(this.r.camera);
     if (!this.cam) this.cam = new ChaseCamera(this.r.camera, this.track);
     else this.cam.setTrack(this.track);
     console.info(`[downhill] track ${seed} built in ${Math.round(performance.now() - t0)} ms`, this.world.stats);
@@ -532,6 +545,11 @@ export class Game {
     this.fps = this.fps * 0.95 + (dt > 0 ? 1 / dt : 60) * 0.05;
 
     if (this.phase === 'menu' || this.phase === 'lobby' || this.phase === 'boot') {
+      if (this.firstPerson) {
+        this.firstPerson = false;
+        this.r.camera.layers.enable(HELMET_LAYER);
+        this.r.setHelmetLens(false);
+      }
       this.cam.flyover(this.clock, dt);
       this.r.followSun(this.r.camera.position);
       this.audio.update(0, false, true, false, false);
@@ -624,8 +642,35 @@ export class Game {
     // Camera, sun, speed effects, audio.
     if (local) {
       const p = local.pose;
-      if (this.phase === 'results') this.cam.orbit(p, this.clock);
-      else this.cam.update(p, dt, p.boosting);
+      if (this.input.cameraPressed) {
+        this.settings.camera = this.settings.camera === 'helmet' ? 'chase' : 'helmet';
+        this.r.setHelmetLens(false);
+        this.ui.toast(this.settings.camera === 'helmet' ? 'Helmet camera' : 'Chase camera', 1);
+        this.saveSettings();
+        this.ui.el.camera.value = this.settings.camera;
+      }
+      // The chase camera takes over for a crash and the respawn after it, and for the results.
+      const wantHelmet = this.settings.camera === 'helmet' && this.phase !== 'results' && p.crash <= 0 && !p.ghost && !local.sim?.crashed;
+      const cv = local.view.character;
+      let usingHelmet = false;
+      if (wantHelmet && cv) usingHelmet = this.helmetCam.update(p, dt, cv, p.boosting);
+      if (usingHelmet !== this.firstPerson) {
+        this.firstPerson = usingHelmet;
+        cv?.setFirstPerson(usingHelmet);
+        if (usingHelmet) this.r.camera.layers.disable(HELMET_LAYER);
+        else {
+          this.r.camera.layers.enable(HELMET_LAYER);
+          this.r.camera.fov = 68;
+          this.r.camera.updateProjectionMatrix();
+        }
+        this.r.setHelmetLens(usingHelmet);
+        this.helmetCam.reset();
+        this.cam.setTrack(this.track);
+      }
+      if (!usingHelmet) {
+        if (this.phase === 'results') this.cam.orbit(p, this.clock);
+        else this.cam.update(p, dt, p.boosting);
+      }
       this.r.followSun(new Vector3(p.x, p.y, p.z));
       this.speedlines.draw(this.phase === 'results' ? 0 : p.speed, p.boosting);
       this.r.blurAmount.value = this.phase === 'results' ? 0 : clamp((p.speed - 14) / 26, 0, 1) * 0.35;
@@ -694,6 +739,7 @@ export class Game {
           r.view.impact(ev.impact / 12);
           this.audio.play('land', ev.impact / 12);
           this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
+          this.helmetCam.kick(clamp(ev.impact / 14, 0, 1));
           this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
           if (ev.trick) {
             this.ui.trick(ev.trick.perfect ? `${ev.trick.name} · Perfect!` : ev.trick.name, ev.trick.score);
@@ -847,6 +893,8 @@ export class Game {
         jumps: this.track ? { kickers: this.track.kickers.map((k) => k.s0), tabletops: this.track.tabletops.map((t) => t.s0), finishS: this.track.finishS } : null,
         air: this.local?.sim ? { grounded: this.local.sim.grounded, trick: this.local.sim.liveTrick } : null,
         raceTime: this.raceTime,
+        camera: { mode: this.firstPerson ? 'helmet' : 'chase', pos: this.r.camera.position.toArray().map((v) => Math.round(v * 100) / 100), fov: Math.round(this.r.camera.fov) },
+        pose: this.local ? [this.local.pose.x, this.local.pose.y, this.local.pose.z].map((v) => Math.round(v * 100) / 100) : null,
         world: this.world?.stats,
         local: this.local
           ? { id: this.local.id, s: this.local.pose.s, speed: this.local.pose.speed, finishTime: this.local.finishTime, crashed: this.local.sim?.crashed }
@@ -877,6 +925,7 @@ export class Game {
         sim.lastCheckpoint = this.track.checkpoints.filter((c) => c < s).length - 1;
       },
       solo: () => this.startSolo(),
+      debugObjects: () => ({ camera: this.r.camera, view: this.local?.view, scene: this.r.scene }),
       assetInfo: () => this.assets.debugInfo(),
       sideCamera: (v: { right: number; up: number; ahead: number } | null) => {
         this.sideCam = v;

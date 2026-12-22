@@ -441,6 +441,20 @@ export class CharacterRider {
     this.helmetObj?.traverse((o) => o.layers.set(on ? HELMET_LAYER : 0));
   }
 
+  /** Convert between world space and the bike pivot space. */
+  worldToPivot(v: Vector3) {
+    return this.pivot.worldToLocal(v);
+  }
+
+  pivotToWorld(v: Vector3) {
+    return this.pivot.localToWorld(v);
+  }
+
+  /** World orientation of the bike pivot (the helmet camera builds on it). */
+  pivotQuaternion(out: Quaternion) {
+    return this.pivot.getWorldQuaternion(out);
+  }
+
   /** World position and orientation of the head, for the helmet camera. */
   headPose(pos: Vector3, quat: Quaternion): boolean {
     const h = this.bones.Head;
@@ -475,7 +489,7 @@ export class CharacterRider {
     const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
     this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
     // Standing on level cranks: hips about 0.72 m over the bottom bracket and 0.08 m behind it.
-    this.attackLocal.set(0, bb.y + 0.72, bb.z + 0.08);
+    this.attackLocal.set(0, bb.y + 0.68, bb.z + 0.1);
     // Foot: ankle to ball (from the bind pose), toe up a little. The ball sits 0.045 m above the pedal top (sole and foot).
     const f = this.bones.foot_l;
     const b = this.bones.ball_l;
@@ -559,7 +573,7 @@ export class CharacterRider {
 
     // ---- spine lean and head up
     const side = new Vector3(1, 0, 0).transformDirection(this.pivot.matrixWorld);
-    const lean = (1.0 + crouch * 0.25) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
+    const lean = (1.08 + crouch * 0.25) * (1 - this.idle * 0.6) + (g > 0.01 && p.grabKind === 0 ? 0.2 * g : 0);
     for (const n of ['spine_01', 'spine_02', 'spine_03'] as const) if (B[n]) rotateBoneWorld(B[n], side, -lean / 3);
     if (B.neck_01) rotateBoneWorld(B.neck_01, side, lean * 0.45);
     if (B.Head) rotateBoneWorld(B.Head, side, lean * 0.3);

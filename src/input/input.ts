@@ -12,6 +12,7 @@ const KEYS = {
   spin: ['KeyK'],
   grab: ['KeyL'],
   reset: ['KeyR'],
+  camera: ['KeyC'],
 };
 
 type TouchKey = 'left' | 'right' | 'pedal' | 'brake' | 'jump' | 'boost' | 'flip' | 'spin' | 'grab';
@@ -23,6 +24,9 @@ export class InputManager {
   private out = emptyInput();
   private resetLatch = false;
   private padIndex: number | null = null;
+  /** True for one poll when the camera button (C, or R3 on a gamepad) was pressed. */
+  cameraPressed = false;
+  private cameraLatch = false;
   lastDevice: 'keyboard' | 'gamepad' | 'touch' = 'keyboard';
   enabled = true;
 
@@ -61,6 +65,7 @@ export class InputManager {
     let spin = k('spin');
     let grab = k('grab');
     let reset = k('reset');
+    let cam = k('camera');
 
     const pad = this.pad();
     if (pad) {
@@ -81,6 +86,7 @@ export class InputManager {
       grab ||= b(3);
       boost ||= b(5) || b(4);
       reset ||= b(8);
+      cam ||= b(11);
     }
 
     if (this.touch.size) {
@@ -107,6 +113,8 @@ export class InputManager {
     o.grab = grab;
     o.reset = reset && !this.resetLatch;
     this.resetLatch = reset;
+    this.cameraPressed = cam && !this.cameraLatch;
+    this.cameraLatch = cam;
     if (!this.enabled) Object.assign(o, emptyInput());
     return o;
   }
