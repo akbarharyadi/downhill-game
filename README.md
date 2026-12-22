@@ -4,7 +4,7 @@ Downhill is an arcade mountain-bike downhill racer that runs in the browser. You
 
 ![Racing down the trail](docs/screenshots/real-race-trail.png)
 
-`docs/screenshots/compare-before-after.png` compares v1 (procedural art) with the real assets.
+`docs/screenshots/compare-before-after.png` compares the first real assets with the version with the CC BY trees, bike, rider kit and helmet camera. `fix-*.png` in the same folder are the new screenshots (`fix-helmet-cam.png` and `fix-helmet-jump.png` show the helmet view).
 
 - Engine: Vite, TypeScript and Three.js `WebGPURenderer` (from `three/webgpu`). The renderer uses WebGL2 when WebGPU is not available.
 - The output is a static site in `dist/`. There is no game server.
@@ -97,6 +97,7 @@ Run `npm run build` and upload the contents of `dist/`.
 | Spin (in the air) | K (steer sets the direction) | B | SPIN |
 | Grab (in the air) | L | Y | GRAB |
 | Reset to checkpoint | R | Back / Select | - |
+| Camera (helmet or chase) | C | R3 (right stick click) | - |
 | Pause | Esc | - | - |
 
 Gamepads rumble on landings and crashes where the browser supports the vibration API. Touch buttons show on touch devices.
@@ -138,9 +139,9 @@ Peers behind strict NATs can need a TURN server. PeerJS uses its default STUN an
 
 ## Assets
 
-The game uses CC0 art and sound from Poly Haven, ambientCG, Sketchfab (one Scots pine), Quaternius, Freesound and OpenGameArt. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 75 MB.
+The game uses CC0 art and sound from Poly Haven, ambientCG, Quaternius, Freesound and OpenGameArt, and five CC BY 4.0 models from Sketchfab (the bike, three trees and a fern). The menu has a Credits panel for the CC BY models. `public/assets/CREDITS.md` lists every file with its source, author and changes. The total download is about 78 MB.
 
-- `public/assets/manifest.json` lists the files: the HDRI sky, eight surface texture sets, the models (pine, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
+- `public/assets/manifest.json` lists the files: the HDRI sky, eight surface texture sets, the models (three tree species with levels of detail, bike, rocks, stumps, roots, trunks, branches, ferns, rider body and rider animations) and the sounds.
 - Surface sets are two KTX2 files each: the colour map (ETC1S) and one packed map with normal XY, roughness and ambient occlusion (UASTC with Zstandard).
 - Models are glTF binaries with meshopt compression and KTX2 textures. The decoders come with the build.
 - On start, a loading screen downloads every listed file and shows the file count, the percent, the megabytes and the current file. Each file gets 3 attempts. If a file still fails, the player can retry or continue without it. The menu opens only after loading ends.
@@ -161,12 +162,17 @@ node tools/assets/build.mjs --hdri-4k                # also copy the 4K sky and 
 | Step | Script | What it does |
 | --- | --- | --- |
 | textures | `textures.mjs` | 2K colour map to KTX2 ETC1S (sRGB). Normal, roughness and AO packed into one map, KTX2 UASTC (linear). |
-| models | `models.mjs` | Simplifies the Poly Haven scans to 2k to 6k triangles per mesh, re-encodes textures as KTX2, compresses with meshopt. Makes three pine LODs. Keeps only the rider body mesh and five animation clips. |
+| models | `models.mjs` | Simplifies the Poly Haven scans to 2k to 6k triangles per mesh, re-encodes textures as KTX2, compresses with meshopt. Keeps only the rider body mesh and five animation clips. |
+| models (CC BY) | `models-ccby.mjs` | Bakes the node transforms of the Sketchfab sources, scales them (trees in metres, the bike to a 1.25 m wheelbase), makes the LOD nodes, fills the colour under transparent texels and encodes foliage textures as KTX2 with alpha. Splits the bike into frame, cranks, wheels and a steering fork with anchor nodes for the grips, pedals and seat. |
 | hdri | `hdri.mjs` | Copies the 2K Radiance HDR sky (and the 4K one with `--hdri-4k`). |
 | audio | `audio.mjs` | Cuts the loops, normalises the loudness, crossfades the loop points, writes Ogg Opus and MP3. |
 | manifest | `build.mjs` | Writes `manifest.json` for the files that exist, then checks that no file is over 50 MB and the total is under 250 MB. |
 
-`tools/assets/catalog.mjs` holds the list of sources and settings. The files in `assets-raw/manual/` (Scots pine, Quaternius characters and animations) are optional: without them the game keeps the procedural pine and rider. The `inspect*.mjs` scripts print model, material, bone and animation data.
+`tools/assets/catalog.mjs` holds the list of sources and settings. The files in `assets-raw/manual/` (the CC BY models, Quaternius characters and animations) are optional: without them the game keeps the procedural trees, bike and rider. The `inspect*.mjs` scripts print model, material, bone and animation data.
+
+### Cameras
+
+The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and ground roughness, a kick on landings and a small roll into corners. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
 
 ### Graphics quality
 
@@ -187,7 +193,7 @@ The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare wi
 | `src/track` | Seeded track: spline, height profile, kickers, tabletops, rollers, berms, checkpoints, trees and rocks, surface queries |
 | `src/physics` | Arcade bike physics, tricks, crashes, checkpoints and tuning numbers |
 | `src/ai` | AI rider controller |
-| `src/render` | Renderer and post-processing, splat terrain and track materials, forest LODs and impostors, grass, character rider, chase camera, speed lines |
+| `src/render` | Renderer and post-processing, splat terrain and track materials, forest LODs and impostors, grass, character rider, helmet and chase cameras, speed lines |
 | `src/assets` | Asset manifest, loader with progress and retry, procedural textures, sky and models |
 | `src/net` | PeerJS session, message protocol, snapshot interpolation |
 | `src/input` | Keyboard, gamepad and touch |

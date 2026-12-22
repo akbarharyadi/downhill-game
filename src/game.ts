@@ -196,6 +196,8 @@ export class Game {
       s.broker = e.broker.value.trim() || DEFAULT_BROKER;
       this.saveSettings();
     });
+    const credits = document.getElementById('credits-dialog') as HTMLDialogElement | null;
+    document.getElementById('btn-credits')?.addEventListener('click', () => credits?.showModal());
     e.camera.addEventListener('change', () => {
       s.camera = e.camera.value === 'chase' ? 'chase' : 'helmet';
       this.saveSettings();
