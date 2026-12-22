@@ -310,7 +310,8 @@ export class Crowd {
     const old = slot.clip ? slot.actions.get(slot.clip) : undefined;
     act.reset();
     act.timeScale = (clip.duration / (ATLAS_SECONDS[name] ?? clip.duration)) * slot.speed;
-    if (phase >= 0) act.time = phase * clip.duration;
+    // A new clip starts at the given phase, or at a phase of the character's own (a cheer must not start in step for everyone).
+    act.time = (phase >= 0 ? phase : (slot.spec * 0.61803) % 1) * clip.duration;
     act.play();
     if (old && fade > 0) {
       act.fadeIn(fade);
