@@ -35,7 +35,7 @@ All models: meshopt compression, KTX2 textures (1K). Triangle counts are after s
 | `pine_roots.glb` | Pine Roots | Poly Haven | https://polyhaven.com/a/pine_roots | CC0 | 163k to 6k triangles |
 | `dry_branches_medium_01.glb` | Dry Branches Medium 01 | Poly Haven | https://polyhaven.com/a/dry_branches_medium_01 | CC0 | 17k to 5.4k triangles |
 | `fern_02.glb` | Fern 02 (kept as an extra fern variant) | Poly Haven | https://polyhaven.com/a/fern_02 | CC0 | 6.2k to 4.8k triangles |
-| `rider_body.glb` | Universal Base Characters (Superhero Male) | Quaternius | https://quaternius.itch.io/universal-base-characters | CC0 | Body mesh and skeleton only, no textures (the game colours the kit) |
+| `rider_body.glb` | Universal Base Characters (Superhero Male) | Quaternius | https://quaternius.itch.io/universal-base-characters | CC0 | Body mesh and skeleton only, no textures. The game builds a loose jersey and loose pants from the body mesh (skinned to the same skeleton) and adds a helmet, a neck brace and shoes |
 | `rider_anims.glb` | Universal Animation Library | Quaternius | https://quaternius.com (Universal Animation Library, Standard) | CC0 | Five clips kept: Driving_Loop, Sitting_Idle_Loop, Death01, Sitting_Exit, Hit_Chest |
 
 ## CC BY 4.0 models (`models/`)

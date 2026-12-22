@@ -174,7 +174,7 @@ node tools/assets/build.mjs --hdri-4k                # also copy the 4K sky and 
 
 ### Cameras
 
-The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, torso and upper arms, so only the forearms and gloves show. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
+The default view is the helmet camera (a camera on a full-face helmet, like a real downhill video): wide lens, bars, grips, gloved hands and the front wheel at the bottom of the frame, a fine shake from speed and from the roots, stones and braking bumps under the wheels, a kick on landings and a small roll into corners. The helmet camera does not draw the rider's head, torso and upper arms, so only the forearms and gloves show. The chase camera follows the trail itself, like a camera rider behind, so it stays inside the trail corridor. Other riders that overlap the camera are not drawn. On Medium and High the helmet view also has barrel distortion and a darker vignette. Press C (or R3) to switch to the chase camera. The menu setting "Camera" and the last choice are saved in `localStorage`. The chase camera takes over during a crash and the respawn, and for the results.
 
 ### Graphics quality
 
@@ -186,11 +186,13 @@ Menu > Settings and controls > Quality has three levels.
 | Medium | 2048 px | Bloom and colour grade | Grass in clearings to 55 m, anti-tiling terrain, most of the undergrowth | Light shafts, 260 falling leaves, tyre dust (192) |
 | High | 4096 px | GTAO, motion blur at speed, bloom and colour grade | Dense grass in clearings to 75 m, longest LOD distances, all undergrowth | More light shafts, 520 falling leaves, tyre dust (320) |
 
-The sun is at most 40 degrees high and slightly warm, and the sky light is low, so the tree shadows make dappled light on the trail. A grey-green haze fills the space between the trees.
+The sun is at most 40 degrees high and slightly warm. The sun is strong and the sky light is low, so the tree shadows make crisp, dappled light on the trail and the shade under the canopy is dark. The sky is a little brighter than the forest exposure. A light haze fills the space between the trees. The distant mountains are a ring of ridged noise terrain (forest, meadow, rock and snow) with their own aerial perspective: they fade into the colour of the sky at the horizon. The output is dithered, so the sky gradient has no bands.
 
 Measured on the development PC (WebGPU, 1280x720, autopilot, seed 12345, frame rate cap off): Medium 345 fps on average (minimum 248), about 390 draw calls and 4.0 M triangles per frame; High 218 fps, 420 draw calls, 5.5 M triangles. The previous version (wide gravel road) had 397 fps, 320 draw calls and 1.9 M triangles on Medium.
 
-The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare with ACES Filmic.
+The renderer uses ACES Filmic tone mapping and a film-like grade (more contrast around mid grey, a little more saturation, warm highlights and cool shadows). Add `?tonemap=agx` to the URL to compare with AgX. Add `?renderer=webgl` to force the WebGL2 backend.
+
+Measured with the screenshot tool (WebGPU, 1600x900, 10 track positions, branch feat/realism-2): High 421 draw calls and 5.7 M triangles per frame on average (before: 430 and 5.6 M); Medium 395 draw calls and 4.2 M triangles (before: 402 and 4.3 M). The frame rate was at the display limit (160 fps) in both cases.
 
 ## Project layout
 
@@ -214,3 +216,14 @@ The renderer uses AgX tone mapping. Add `?tonemap=aces` to the URL to compare wi
 ## Debug hooks
 
 `window.__downhill.state()` returns the game phase, renderer backend, FPS, riders and network state. `?autopilot=1` lets the AI ride the local bike. `__downhill.camera({ s, d, h, ls, ld, lh })` fixes the camera at a track position, `__downhill.sideCamera({ right, up, ahead })` follows the local rider from the side, and `__downhill.assetInfo()` lists the loaded model sizes. Call either camera function with `null` to go back to the chase camera. The automated browser checks use these hooks.
+
+### Screenshot tool
+
+`__downhill.shot(s, 'chase' | 'helmet', speed)` puts the local rider 16 m before track position `s` on the autopilot, lets it ride for 1 s, then stops the simulation and hides the HUD. `__downhill.shotPlan(10)` gives 10 seeded random positions, one in each tenth of the course. `tools/shots.mjs` drives the installed Chrome through these hooks and writes 20 screenshots and two contact sheets:
+
+```sh
+npm run build && npm run preview
+node tools/shots.mjs --out=shots/high --quality=high --size=1600x900   # add --webgl for the WebGL2 backend
+```
+
+`docs/screenshots/realism-2/` has the contact sheets before and after the realism changes.
