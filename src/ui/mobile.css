@@ -71,7 +71,14 @@ body:not(.gyro-on) #btn-recenter, body:not(.gyro-on) #tilt-meter { display: none
   .hud-tl .delta { font-size: 22px; }
   .speed small { font-size: 14px; }
   .score { font-size: 14px; }
-  .split-bubble { top: 22%; }
+  /* Top centre, from the top down: the hot seat line, the section banner (small), the split bubble. The toast goes low, so it never covers the speed, the DRY/DAMP chip, the FLAT chip or the arm pump meter at the right. */
+  .section-name { top: 52px; }
+  .section-name b { font-size: 18px; }
+  .section-name small { font-size: 10px; }
+  .split-bubble { top: 27%; }
+  .trick { top: 49%; font-size: 24px; }
+  .trick .pts { font-size: 16px; }
+  .toast { top: auto; bottom: 27%; max-width: 46vw; font-size: 16px; text-align: center; white-space: normal; }
   .split-bubble .chip { font-size: 20px; min-width: 100px; }
   .countdown { font-size: 90px; top: 38%; }
   .hud-keys, .comm { display: none; }
