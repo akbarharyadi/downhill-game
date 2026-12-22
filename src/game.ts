@@ -702,7 +702,7 @@ export class Game {
 
   /** True when no run is on and no room is open: the world may be built again. */
   private canRebuildWorld() {
-    return this.phase === 'menu' || this.phase === 'results';
+    return !this.net && (this.phase === 'menu' || this.phase === 'results');
   }
 
   /** Build the world again from the new models, and free what they replaced. */
