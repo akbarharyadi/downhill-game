@@ -103,7 +103,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 35,
       post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: false },
       world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5, canopy: 0.5, clutter: 0.3 },
-      atmosphere: { shafts: 0, leaves: 0, dust: 64, haze: 0, rain: 900 },
+      atmosphere: { shafts: 0, leaves: 0, dust: 48, haze: 0, rain: 900 },
     };
   if (level === 'medium')
     return {
@@ -114,7 +114,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 45,
       post: { ao: false, bloom: true, motionBlur: false, grade: true, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
       world: { antiTile: true, grassDensity: 0.45, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8, canopy: 0.8, clutter: 0.7 },
-      atmosphere: { shafts: 0.7, leaves: 260, dust: 192, haze: 0.7, rain: 1800 },
+      atmosphere: { shafts: 0.7, leaves: 260, dust: 96, haze: 0.7, rain: 1800 },
     };
   // High: the god rays march 24 steps in a half-size buffer (they were 48: the most expensive single step of the chain).
   if (level === 'high')
@@ -216,7 +216,7 @@ export class Renderer {
     this.scene.fog = new FogExp2(fogColor, 0.0016);
     this.scene.background = fogColor;
     this.scene.add(this.hemi);
-    this.sun.castShadow = quality.shadows;
+    this.sun.castShadow = quality.shadows && !this.wet;
     this.sun.shadow.bias = -0.0004;
     this.sun.shadow.normalBias = 0.04;
     this.sun.shadow.radius = 1.5;
@@ -310,9 +310,12 @@ export class Renderer {
 
   /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. Wet: an overcast, rainy day. */
   setDamp(on: boolean, wet = false) {
+    const wasWet = this.wet;
     this.damp = on;
     this.wet = on && wet;
     this.applyWeather();
+    // The lens drops are read in the camera pass in the wet only: the pipeline is built again when the rain starts or stops.
+    if (wasWet !== this.wet && this.backend !== 'unknown') this.buildPipeline();
   }
 
   private applyWeather() {
@@ -328,6 +331,8 @@ export class Renderer {
     const fc = (this.scene.fog as FogExp2).color.copy(this.baseFogColor);
     if (this.wet) fc.lerp(new Color(0.36, 0.38, 0.39), 0.65);
     if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.wet ? 0.05 : this.damp ? 0.62 : 1);
+    // At 5 % sun the shadows are not visible: the shadow map is not drawn in the rain (a whole pass less).
+    this.sun.castShadow = this.quality.shadows && !this.wet;
     (this.scene.fog as FogExp2).density = this.baseFog * (this.wet ? 2.3 : this.damp ? 1.45 : 1);
     // Rain: the light comes from the grey sky, not the sun: almost no direct sun (no hard shadows), more sky light.
     this.scene.environmentIntensity = this.baseEnv * (this.wet ? 1.5 : 1);
@@ -405,7 +410,7 @@ export class Renderer {
     this.resScale = q.dynamicRes ? q.dynamicRes.steps[q.dynamicRes.start] : 1;
     this.applyPixelRatio();
     this.renderer.shadowMap.enabled = q.shadows;
-    this.sun.castShadow = q.shadows;
+    this.sun.castShadow = q.shadows && !this.wet;
     this.applyShadowBox();
     this.resize();
     if (this.backend !== 'unknown') this.buildPipeline();
@@ -560,14 +565,20 @@ export class Renderer {
     this.lensFx = cam;
     // Rain drops on the lens (helmet and chest camera in the wet): the slope of each drop bends the read (refraction),
     // the rim of a drop is a little darker, and mud covers the picture. The drop texture is 256 x 144.
-    const lt = this.lensDrops.texture;
-    lt.flipY = false;
-    const h0 = texture(lt, uv0).r;
-    const hx = texture(lt, uv0.add(vec2(1 / 256, 0))).r;
-    const hy = texture(lt, uv0.add(vec2(0, 1 / 144))).r;
-    const mud = texture(lt, uv0).g.mul(this.lensWet);
-    if (cam) bent = bent.sub(vec2(hx.sub(h0), hy.sub(h0)).mul(this.lensWet.mul(0.16)));
-    const rim = smoothstep(0.04, 0.25, h0).mul(float(1).sub(smoothstep(0.3, 0.8, h0))).mul(this.lensWet).mul(0.55);
+    // Only in the wet: a dry or damp track has no drops, so the camera pass makes no read of the drop texture then.
+    const lensOn = cam && this.wet;
+    let mud: Node<'float'> = float(0);
+    let rim: Node<'float'> = float(0);
+    if (lensOn) {
+      const lt = this.lensDrops.texture;
+      lt.flipY = false;
+      const h0 = texture(lt, uv0).r;
+      const hx = texture(lt, uv0.add(vec2(1 / 256, 0))).r;
+      const hy = texture(lt, uv0.add(vec2(0, 1 / 144))).r;
+      mud = texture(lt, uv0).g.mul(this.lensWet);
+      bent = bent.sub(vec2(hx.sub(h0), hy.sub(h0)).mul(this.lensWet.mul(0.16)));
+      rim = smoothstep(0.04, 0.25, h0).mul(float(1).sub(smoothstep(0.3, 0.8, h0))).mul(this.lensWet).mul(0.55);
+    }
     if (cam) {
       if (off.has('ca')) out = tex.sample(bent.add(0.5));
       else {
@@ -578,7 +589,7 @@ export class Renderer {
         const B = tex.sample(bent.mul(float(1).sub(ca)).add(0.5)).b;
         out = vec4(R, G, B, 1);
       }
-      out = vec4(mix(out.rgb.mul(float(1).sub(rim.mul(0.22))), vec3(0.055, 0.042, 0.03), mud.clamp(0, 1).mul(0.9)), 1);
+      if (lensOn) out = vec4(mix(out.rgb.mul(float(1).sub(rim.mul(0.22))), vec3(0.055, 0.042, 0.03), mud.clamp(0, 1).mul(0.9)), 1);
       // Sharpening of the camera's processing, then a fine grain (zero mean: film() only adds light).
       if (!off.has('sharpen')) out = sharpen(out, 0.55) as unknown as Node<'vec4'>;
       if (!off.has('grain')) {

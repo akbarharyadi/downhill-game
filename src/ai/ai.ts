@@ -215,7 +215,7 @@ export class AiController {
     // The grip of the conditions: a damp day keeps a little more margin, a wet one more. A flat tyre (realism) has
     // less grip. The tyres and the pressure of the setup change the grip too.
     const flatK = sim.flatTyre === 'front' ? FEEL.flatGrip : sim.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1;
-    const grip = C.grip * FEEL.g * (cond === 'damp' ? 0.97 : cond === 'wet' ? AI_WET_MARGIN : 1) * flatK * sim.fx.grip;
+    const grip = C.grip * FEEL.g * (cond === 'damp' ? 0.97 : cond === 'wet' ? (tr.wetK >= 1 ? AI_WET_MARGIN : 0.97 + (AI_WET_MARGIN - 0.97) * tr.wetK) : 1) * flatK * sim.fx.grip;
     // Braking in a straight line before the corner, with some margin for bumps.
     let target = C.arcade ? 30 : C.softCap + 1;
     for (let a = 4; a <= 96; a += 4) {
@@ -267,6 +267,8 @@ export class AiController {
       scratch.set(tr, sc);
     }
     sc.copyFrom(this.sim);
+    // The copy rides with the setup of the rider (its pedal speed and grip come from the setup).
+    sc.setup = this.sim.setup;
     const inp = emptyInput();
     const dt = 1 / 60;
     let flew = false;
@@ -277,7 +279,7 @@ export class AiController {
         const ts = sc.s + 5 + sc.speed * 0.3;
         const tgt = tr.pointXZ(ts, this.targetD(ts));
         inp.steer = clamp(wrapAngle(Math.atan2(tgt.x - sc.pos.x, -(tgt.z - sc.pos.z)) - sc.yaw) * 3.4, -1, 1);
-        inp.pedal = sc.speed < sc.cfg.pedalTopSpeed ? 1 : 0;
+        inp.pedal = sc.speed < sc.cfg.pedalTopSpeed * sc.fx.pedalTop ? 1 : 0;
         this.planInput(plan, lipS - sc.s, sc.speed, inp);
       }
       sc.step(inp, dt, false);

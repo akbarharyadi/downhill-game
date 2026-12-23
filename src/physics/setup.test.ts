@@ -27,7 +27,7 @@ let worst = '';
 const bounded = all.every((s) =>
   CONDITIONS.every((c) => {
     const f = setupEffects(s, c);
-    const ok = f.grip >= 0.84 && f.grip <= 1.14 && f.roughGrip >= 0.88 && f.roughGrip <= 0.98 && Math.abs(f.rolling) <= 0.2 && f.roughRolling >= 0.75 && f.roughRolling <= 1.3 && f.pump >= 0.75 && f.pump <= 1.2 && f.pedalForce >= 0.7 && f.pedalForce <= 1.3 && f.pedalTop >= 0.9 && f.pedalTop <= 1.1 && f.flatChance >= 0.4 && f.flatChance <= 2.5;
+    const ok = f.grip >= 0.84 && f.grip <= 1.14 && f.roughGrip >= 0.88 && f.roughGrip <= 0.98 && Math.abs(f.rolling) <= 0.2 && f.roughRolling >= 0.75 && f.roughRolling <= 1.3 && f.pump >= 0.75 && f.pump <= 1.2 && f.pedalForce >= 0.6 && f.pedalForce <= 1.4 && f.pedalTop >= 0.9 && f.pedalTop <= 1.1 && f.flatChance >= 0.4 && f.flatChance <= 2.5;
     if (!ok) worst = `${setupCode(s)} ${c}`;
     return ok;
   }),
@@ -89,6 +89,28 @@ check('setup changes show in the times', anyVisible);
 const mudWet = run(SEED, 'wet', { ...DEFAULT_SETUP, tyre: 'mud' }).time;
 const mudDry = run(SEED, 'dry', { ...DEFAULT_SETUP, tyre: 'mud' }).time;
 check('mud tyres are faster in the wet and slower in the dry', mudWet < base.wet.time - 1 && mudDry > base.dry.time + 1, `wet ${(mudWet - base.wet.time).toFixed(2)} s, dry ${(mudDry - base.dry.time).toFixed(2)} s`);
+
+// Gearing sweep (bounds): the effect of the gearing on a run stays modest (at most 1.5 %), and no gearing wins on every
+// seed: the best of short, medium and tall changes with the seed. (tools/gearscan.ts has the wider sweep.)
+{
+  const seeds = [12345, 777, 2, 99, 31337, 8080];
+  let worstGear = 0;
+  const best = new Set<string>();
+  const rows: string[] = [];
+  for (const seed of seeds) {
+    const m = run(seed, 'dry', DEFAULT_SETUP).time;
+    const t: Record<string, number> = { mid: m };
+    for (const g of ['short', 'tall'] as const) {
+      t[g] = run(seed, 'dry', { ...DEFAULT_SETUP, gear: g }).time;
+      worstGear = Math.max(worstGear, (Math.abs(t[g] - m) / m) * 100);
+    }
+    const win = Object.entries(t).sort((a, b) => a[1] - b[1])[0][0];
+    best.add(win);
+    rows.push(`${seed}:${win} (short ${(((t.short - m) / m) * 100).toFixed(2)} %, tall ${(((t.tall - m) / m) * 100).toFixed(2)} %)`);
+  }
+  check('the gearing moves a run by at most 1.5 %', worstGear <= 1.5, `${worstGear.toFixed(2)} %`);
+  check('no gearing wins on every seed', best.size >= 2, rows.join('; '));
+}
 
 if (fails) {
   console.log(`\n${fails} FAILED`);

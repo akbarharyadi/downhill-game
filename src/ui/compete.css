@@ -39,8 +39,35 @@ table.wk-board td:first-child { font-size: 15px; }
 table.wk-board tr.cut td { border-bottom: 2px dashed rgba(59, 229, 139, 0.7); }
 table.wk-board small { color: var(--dim); font-size: 11px; }
 .wk-actions { flex-wrap: wrap; }
+.wk-main, .wk-side { display: contents; }
+.wk-tyrewarn { padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(255, 210, 63, 0.55); background: rgba(255, 210, 63, 0.1); font-size: 13px; line-height: 1.35; }
+.wk-tyrewarn.hidden { display: none; }
 .wk-setup-box summary { cursor: pointer; font-size: 13px; color: var(--dim); }
 .wk-setup-box[open] summary { margin-bottom: 6px; }
+
+/*
+ * Short screens (a phone on its side): two columns. The board is on the left and keeps at least five rows; the forecast is
+ * one line; the text, the setup and the buttons are on the right and scroll there.
+ */
+@media (max-height: 520px) and (min-width: 600px) {
+  .weekend-card { width: min(980px, 98vw); height: calc(100dvh - 12px); max-height: none; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); column-gap: 12px; row-gap: 6px; padding: 8px 14px; }
+  .wk-head { grid-column: 1 / -1; align-items: center; }
+  .wk-head > div { display: flex; align-items: baseline; gap: 12px; }
+  .wk-venue { font-size: 18px; }
+  .wk-forecast { grid-column: 1 / -1; gap: 4px; }
+  .wk-fc { flex-direction: row; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 3px 6px; }
+  .wk-fc b { font-size: 10px; }
+  .wk-fc small { display: none; }
+  .wk-fc .wx.small { position: static; }
+  .wk-main { display: block; grid-column: 1; grid-row: 3; min-height: 0; }
+  .wk-board-wrap { max-height: none; height: 100%; min-height: 150px; overflow: auto; }
+  table.wk-board td, table.wk-board th { padding: 3px 8px; }
+  table.wk-board { font-size: 13px; }
+  .wk-side { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 3; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-right: 2px; }
+  .wk-session { font-size: 13px; line-height: 1.35; }
+  .wk-hot { padding: 4px 10px; font-size: 14px; }
+  .weekend-card .row { gap: 6px; }
+}
 
 /* Weather icons (CSS only): a sun, a cloud, a cloud with rain. */
 .wx { display: inline-block; width: 26px; height: 20px; position: relative; vertical-align: middle; }

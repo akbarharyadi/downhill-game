@@ -122,6 +122,8 @@ export interface WeekendRun {
   seedText: string;
   cond: Condition;
   wear: number;
+  /** Rain strength (0..1, wet only; left out: 1). */
+  rain?: number;
   /** The leader of the session at the start (the hot seat in the final): ghost and splits as the target. */
   rival: { label: string; run: GhostRun } | null;
   /** A ranked run (Q1, Q2, final): one run only (no restart). Practice is free. */
@@ -720,10 +722,11 @@ export class Game {
     this.ui.condChip(conditionLabel(c).toUpperCase(), c);
   }
 
-  private buildTrack(seed: number, force = false, cond?: Condition, wear = 0) {
+  private buildTrack(seed: number, force = false, cond?: Condition, wear = 0, rain = 1) {
     const want = cond ?? resolveCondition(seed >>> 0, this.settings.condition);
     if (!force && this.track && this.track.seed === seed >>> 0 && this.world) {
       this.track.wear = wear;
+      this.track.rain = rain;
       this.track.condition = want;
       // The mud ruts of a wet weekend are in the ground mesh: other ruts build the world again.
       if (Math.abs(this.track.mud - this.worldMud) < 0.02) {
@@ -736,6 +739,7 @@ export class Game {
     this.releaseNodes?.();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
     this.track.wear = wear;
+    this.track.rain = rain;
     this.track.condition = want;
     this.worldMud = this.track.mud;
     setMotionTrack(this.track, () => this.r.quality.level);
@@ -917,7 +921,7 @@ export class Game {
     this.leaveNet();
     this.hub.dismissChallenge();
     this.soloRun = { daily: null, challenge: null, seedText: run.seedText, weekend: run };
-    this.buildTrack(run.seed, false, run.cond, run.wear);
+    this.buildTrack(run.seed, false, run.cond, run.wear, run.rain ?? 1);
     this.selfId = 'me';
     // The field rides in the worker: only the player is on the course (the rival rides as a ghost).
     this.setupRace([{ id: 'me', name: this.playerName(), slot: 0 }], true, undefined, 'race');
@@ -1748,6 +1752,8 @@ export class Game {
         if (isLocal) {
           this.ui.toast(`FINISH!  ${formatSplit(r.finishTime)}`, 2.5);
           this.audio.play('beep', 2);
+          // A ranked weekend time is saved at the finish line (a reload after it keeps the time).
+          if (this.soloRun?.weekend && !this.net) this.weekend.runFinished(r.finishTime);
           this.net?.sendFinish(this.raceTime, r.score, pen, r.assisted);
         }
         this.race?.finished(r, r.finishTime);

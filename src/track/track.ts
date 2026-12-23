@@ -217,6 +217,29 @@ export class Track {
     this.planGrip();
   }
 
+  private rainV = 1;
+  private rainK = 1;
+  /**
+   * Rain strength 0..1 (only in the wet): 1 is a downpour (the wet grip and rolling of conditions.ts), less is a shower
+   * between damp and wet. 1 outside a weekend, so the wet of a room or a challenge link does not change.
+   */
+  get rain(): number {
+    return this.rainV;
+  }
+  set rain(r: number) {
+    const v = Math.max(0, Math.min(1, Number.isFinite(r) ? r : 1));
+    if (v === this.rainV) return;
+    this.rainV = v;
+    // A shower acts less than its number says: the effect grows faster than the strength.
+    this.rainK = v >= 1 ? 1 : v ** 2.5;
+    if (this.cond === 'wet') this.planGrip();
+  }
+
+  /** How much of the wet acts now (0 is a damp track, 1 the full wet): the strength of the rain, curved. */
+  get wetK(): number {
+    return this.cond === 'wet' ? this.rainK : 0;
+  }
+
   /** The wear that acts now: only in the wet. */
   get mud(): number {
     return this.cond === 'wet' ? this.wearV : 0;
@@ -645,7 +668,11 @@ export class Track {
 
   /** Grip factor of the condition (and the mud of the wear) for a surface. */
   gripFor(kind: SurfaceKind): number {
-    const g = surfaceGrip(this.cond, kind);
+    let g = surfaceGrip(this.cond, kind);
+    if (this.cond === 'wet' && this.rainK < 1) {
+      const d = surfaceGrip('damp', kind);
+      g = d + (g - d) * this.rainK;
+    }
     return kind === 'loam' || kind === 'loose' ? g * (1 - WEAR.grip * this.mud) : g;
   }
 
@@ -656,7 +683,7 @@ export class Track {
 
   /** Extra rolling resistance (m/s²) of the condition and the wear for a surface. */
   rollingFor(kind: SurfaceKind): number {
-    const r = CONDITION_ROLLING[this.cond][kind];
+    const r = CONDITION_ROLLING[this.cond][kind] * (this.cond === 'wet' ? this.rainK : 1);
     return kind === 'loam' || kind === 'loose' ? r + WEAR.rolling * this.mud : r;
   }
 

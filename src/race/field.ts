@@ -13,6 +13,8 @@ export interface FieldJob {
   profile: AiProfile;
   cond: Condition;
   wear: number;
+  /** Rain strength (0..1, wet only; left out: 1). */
+  rain?: number;
   /** Record a ghost of this run (the hot-seat ghost of the final). */
   ghost?: boolean;
 }
@@ -41,9 +43,11 @@ export function simulateField(seed: number, jobs: FieldJob[], track?: Track): Fi
   const out: FieldResult[] = [];
   const cond0 = tr.condition;
   const wear0 = tr.wear;
+  const rain0 = tr.rain;
   for (const j of jobs) {
     tr.condition = j.cond;
     tr.wear = j.wear;
+    tr.rain = j.rain ?? 1;
     const sim = new BikeSim(tr, 'race');
     sim.setup = aiSetup(j.profile, tr);
     sim.lane = 0;
@@ -75,5 +79,6 @@ export function simulateField(seed: number, jobs: FieldJob[], track?: Track): Fi
   }
   tr.condition = cond0;
   tr.wear = wear0;
+  tr.rain = rain0;
   return out;
 }

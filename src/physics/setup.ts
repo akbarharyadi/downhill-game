@@ -96,6 +96,20 @@ export interface SetupEffects {
   flatChance: number;
 }
 
+/**
+ * Gearing: factors for the pedal force and the top speed of pedalling. Short pushes harder out of the gate and slow
+ * turns but spins out early; tall needs more effort at low speed but pedals on to a higher speed. The effects stay
+ * modest (tools/gearsweep.ts and tools/gearscan.ts: at most about 1 % of a run). The race pedals up to 11 m/s and a run
+ * averages about 12, so the pedal force counts at the start and in slow turns (short wins there, mostly on fast dry
+ * tracks) and the higher pedal speed counts where the speed hovers around 11 m/s (tall wins there, mostly on slow and wet
+ * tracks).
+ */
+export const GEAR_FX: Record<Gearing, { force: number; top: number }> = {
+  short: { force: 1.3, top: 0.97 },
+  mid: { force: 1, top: 1 },
+  tall: { force: 0.7, top: 1.06 },
+};
+
 export const NO_EFFECTS: Readonly<SetupEffects> = { grip: 1, roughGrip: 0.93, rolling: 0, roughRolling: 1, pump: 1, pedalForce: 1, pedalTop: 1, flatChance: 1 };
 
 /**
@@ -144,12 +158,7 @@ export function setupEffects(s: BikeSetup, c: Condition): SetupEffects {
     fx.pedalForce *= 1.04;
     fx.rolling -= 0.03;
   }
-  if (s.gear === 'short') {
-    fx.pedalForce *= 1.18;
-    fx.pedalTop *= 0.97;
-  } else if (s.gear === 'tall') {
-    fx.pedalForce *= 0.82;
-    fx.pedalTop *= 1.04;
-  }
+  fx.pedalForce *= GEAR_FX[s.gear].force;
+  fx.pedalTop *= GEAR_FX[s.gear].top;
   return fx;
 }

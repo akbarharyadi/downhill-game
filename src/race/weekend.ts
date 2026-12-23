@@ -27,6 +27,8 @@ export const Q1_TO_FINAL = 6;
 export const Q2_TO_FINAL = 4;
 /** Rider-runs in the wet that make the wear 1 (fully rutted). */
 export const WEAR_RUNS = 60;
+/** Practice runs of the player that add wear (more runs add none: practice cannot ruin the track for the others). */
+export const PRACTICE_WEAR_RUNS = 10;
 
 /**
  * Points (an original table in the style of the World Cup). Final places 1 to 10; riders that did not reach the final
@@ -42,7 +44,13 @@ export interface SessionWeather {
   /** From this start position (0-based) on, the riders ride in `to`. */
   turnAt?: number;
   to?: Condition;
+  /** How hard the rain is when `to` is wet (0.4 to 1; left out: 1). A shower has less effect on grip and rolling than a downpour. */
+  strength?: number;
+  /** Fresh rain: the first riders after the turn find the track damp, not yet wet (2 or 3; left out: 0). */
+  fresh?: number;
 }
+/** The weakest rain of a forecast. */
+export const MIN_RAIN = 0.4;
 export type Forecast = Record<SessionId, SessionWeather>;
 
 export interface FieldRider {
@@ -87,6 +95,8 @@ export interface WeekendState {
   pending?: { session: SessionId; time: number | null } | null;
   /** The weekend was made at this time (ms). */
   created: number;
+  /** Save counter: a tab that finds a newer save in the storage does not overwrite it (see saveWeekend). */
+  rev?: number;
 }
 
 export const PLAYER_ID = 'me';
@@ -144,22 +154,32 @@ export function makeForecast(seed: number, fieldSize = FIELD_AI + 1): Forecast {
   const all = (c: Condition): Forecast => ({ practice: { cond: c }, q1: { cond: c }, q2: { cond: c }, final: { cond: c } });
   const r = rng.next();
   const finalSize = Q1_TO_FINAL + Q2_TO_FINAL;
-  if (r < 0.34) return all(base);
-  if (r < 0.58) {
-    // Rain comes during the final: the first starters ride the track's own condition, the later ones the rain.
+  const o = FORECAST_ODDS;
+  if (r < o.dry) return all(base);
+  if (r < o.dry + o.finalRain) {
+    // Rain comes during the final (rare): the first starters ride the track's own condition, the next ones a damp
+    // track (fresh rain), the later ones the rain. A shower is weaker than a downpour.
     const f = all(base);
     f.q2 = { cond: base === 'dry' && rng.chance(0.5) ? 'damp' : base };
-    f.final = { cond: base, turnAt: rng.int(3, finalSize - 3), to: 'wet' };
+    f.final = { cond: base, turnAt: rng.int(3, finalSize - 3), to: 'wet', strength: Math.round(rng.range(MIN_RAIN, 1) * 100) / 100, fresh: rng.int(2, 3) };
     return f;
   }
-  if (r < 0.72) {
+  if (r < o.dry + o.finalRain + o.wetStart) {
     // A wet start that dries out.
     return { practice: { cond: 'wet' }, q1: { cond: 'wet' }, q2: { cond: 'damp' }, final: { cond: rng.chance(0.5) ? 'damp' : 'dry' } };
   }
-  if (r < 0.84) return all('wet');
+  if (r < o.dry + o.finalRain + o.wetStart + o.allWet) return all('wet');
   // Rain in qualifying: Q1 starts on the track's own condition and turns wet; then it dries to damp for the final.
-  return { practice: { cond: base }, q1: { cond: base, turnAt: rng.int(4, fieldSize - 4), to: 'wet' }, q2: { cond: 'wet' }, final: { cond: 'damp' } };
+  return {
+    practice: { cond: base },
+    q1: { cond: base, turnAt: rng.int(4, fieldSize - 4), to: 'wet', strength: Math.round(rng.range(MIN_RAIN, 1) * 100) / 100, fresh: rng.int(2, 3) },
+    q2: { cond: 'wet' },
+    final: { cond: 'damp' },
+  };
 }
+
+/** The odds of the forecast kinds (the rest is rain in qualifying). Rain in the middle of the final is rare: it decides the result. */
+export const FORECAST_ODDS = { dry: 0.4, finalRain: 0.1, wetStart: 0.18, allWet: 0.12 };
 
 /** A new weekend at the venue of `seed`. */
 export function newWeekend(o: { seed: number; seedText: string; venue: string; playerName: string; fieldSeed?: number; series?: { id: string; round: number } | null; now?: number }): WeekendState {
@@ -231,10 +251,18 @@ export function finalists(w: WeekendState): string[] {
   return [...q1, ...q2];
 }
 
-/** The condition for the rider that starts at `index` in a session. */
+/** The condition for the rider that starts at `index` in a session. Fresh rain rides as damp for the first riders after the turn. */
 export function riderWeather(w: WeekendState, session: SessionId, index: number): Condition {
   const sw = w.forecast[session];
-  return sw.turnAt !== undefined && sw.to && index >= sw.turnAt ? sw.to : sw.cond;
+  if (sw.turnAt === undefined || !sw.to || index < sw.turnAt) return sw.cond;
+  if (sw.to === 'wet' && index < sw.turnAt + (sw.fresh ?? 0)) return sw.cond === 'wet' ? 'wet' : 'damp';
+  return sw.to;
+}
+
+/** How hard it rains for the rider that starts at `index` (1 when the whole session is wet or the rain has not turned). */
+export function riderRain(w: WeekendState, session: SessionId, index: number): number {
+  const sw = w.forecast[session];
+  return sw.turnAt !== undefined && sw.to === 'wet' && index >= sw.turnAt ? clamp(sw.strength ?? 1, MIN_RAIN, 1) : 1;
 }
 
 /** Rider-runs in the wet in a session before start position `index` (the whole session when index is past the end). */
@@ -242,7 +270,7 @@ function wetRunsIn(w: WeekendState, session: SessionId, index: number): number {
   const n = Math.min(index, startOrder(w, session).length);
   let k = 0;
   for (let i = 0; i < n; i++) if (riderWeather(w, session, i) === 'wet') k++;
-  if (session === 'practice' && index >= n && w.forecast.practice.cond === 'wet') k += Math.max(0, w.practice.runs - 1);
+  if (session === 'practice' && index >= n && w.forecast.practice.cond === 'wet') k += Math.max(0, Math.min(w.practice.runs, PRACTICE_WEAR_RUNS) - 1);
   return k;
 }
 
@@ -252,7 +280,7 @@ export function riderWear(w: WeekendState, session: SessionId, index: number): n
   for (const s of SESSIONS) {
     if (s === session) {
       // Practice: the field rides at the same time as the player; the wear is that of the start of practice plus the player's own runs.
-      k += session === 'practice' ? (w.forecast.practice.cond === 'wet' ? w.practice.runs : 0) : wetRunsIn(w, s, index);
+      k += session === 'practice' ? (w.forecast.practice.cond === 'wet' ? Math.min(w.practice.runs, PRACTICE_WEAR_RUNS) : 0) : wetRunsIn(w, s, index);
       break;
     }
     k += wetRunsIn(w, s, Infinity);
@@ -272,6 +300,29 @@ export function playerRides(w: WeekendState, session: SessionId): boolean {
 /** The player's start position in a session (-1 when the player does not ride it). */
 export function playerIndex(w: WeekendState, session: SessionId): number {
   return playerRides(w, session) ? startOrder(w, session).indexOf(PLAYER_ID) : -1;
+}
+
+/**
+ * The player starts a ranked run (Q1, Q2 or the final). From now on it counts as a run without a time: a reload, a
+ * closed tab or a quit is a DNF, and the run cannot be ridden again. Returns false when the session is not on, or the
+ * run was started already.
+ */
+export function beginRankedRun(w: WeekendState, session: SessionId): boolean {
+  if (session === 'practice' || w.stage !== session || w.pending) return false;
+  w.pending = { session, time: null };
+  return true;
+}
+
+/** The player finished the ranked run: the time (with penalties) stands from now on, also after a reload. */
+export function finishRankedRun(w: WeekendState, session: SessionId, time: number): boolean {
+  if (session === 'practice' || w.stage !== session || !w.pending || w.pending.session !== session || w.pending.time !== null || !isTime(time)) return false;
+  w.pending = { session, time };
+  return true;
+}
+
+/** The player's stored time of the session that is on: undefined (not ridden), null (ridden, no time) or the time. */
+export function pendingTime(w: WeekendState, session: SessionId): number | null | undefined {
+  return w.pending?.session === session ? w.pending.time : undefined;
 }
 
 /** A practice run of the player (time with penalties, or null when the run did not finish). */
@@ -361,6 +412,14 @@ export function hotSeatAfter(w: WeekendState, times: Times, n: number): { id: st
 const KEY = 'downhill.weekend';
 const SERIES_KEY = 'downhill.weekend.series';
 
+/** The most practice runs a stored weekend can have. */
+export const MAX_PRACTICE_RUNS = 5000;
+
+/** A finite number (an integer when asked) within [lo, hi]. */
+function inRange(v: unknown, lo: number, hi: number, int = false): v is number {
+  return typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi && (!int || Number.isInteger(v));
+}
+
 /** Check a stored weekend. Anything wrong (shape, generator version, numbers) gives null. */
 export function parseWeekend(v: unknown): WeekendState | null {
   if (!v || typeof v !== 'object') return null;
@@ -375,14 +434,16 @@ export function parseWeekend(v: unknown): WeekendState | null {
     const sw = f[s] as Record<string, unknown> | undefined;
     if (!sw || !isCondition(sw.cond)) return null;
     if (sw.turnAt !== undefined && (typeof sw.turnAt !== 'number' || !Number.isInteger(sw.turnAt) || sw.turnAt < 0 || sw.turnAt > 64 || !isCondition(sw.to))) return null;
+    if (sw.strength !== undefined && !inRange(sw.strength, MIN_RAIN, 1)) return null;
+    if (sw.fresh !== undefined && !inRange(sw.fresh, 0, 5, true)) return null;
   }
   if (!Array.isArray(o.field) || o.field.length < 2 || o.field.length > 64) return null;
   const ids = new Set<string>();
   for (const r of o.field as unknown[]) {
     const x = r as Record<string, unknown>;
     if (!x || typeof x.id !== 'string' || typeof x.name !== 'string' || x.name.length > 40 || typeof x.ai !== 'boolean') return null;
-    for (const k of ['skill', 'style', 'line', 'seed', 'risk']) if (typeof x[k] !== 'number' || !Number.isFinite(x[k] as number)) return null;
-    if ((x.skill as number) < 0.5 || (x.skill as number) > 1.2) return null;
+    // The ranges are those of makeField, with room to spare.
+    if (!inRange(x.skill, 0.5, 1.2) || !inRange(x.style, 0, 1) || !inRange(x.line, -1, 1) || !inRange(x.risk, 0, 1) || !inRange(x.seed, 0, 4294967295, true)) return null;
     ids.add(x.id);
   }
   if (!ids.has(PLAYER_ID) || ids.size !== (o.field as unknown[]).length) return null;
@@ -390,7 +451,9 @@ export function parseWeekend(v: unknown): WeekendState | null {
     (allowNull && t === null) || (!!t && typeof t === 'object' && !Array.isArray(t) && Object.entries(t as object).every(([k, x]) => ids.has(k) && (x === null || isTime(x))));
   if (!timesOk(o.q1, true) || !timesOk(o.q2, true) || !timesOk(o.final, true)) return null;
   const p = o.practice as Record<string, unknown> | null;
-  if (!p || typeof p.runs !== 'number' || !Number.isInteger(p.runs) || p.runs < 0 || (p.best !== null && !isTime(p.best)) || !timesOk(p.times, false)) return null;
+  if (!p || !inRange(p.runs, 0, MAX_PRACTICE_RUNS, true) || (p.best !== null && !isTime(p.best)) || !timesOk(p.times, false)) return null;
+  if (!inRange(o.created, 0, 8.64e15)) return null;
+  if (o.rev !== undefined && !inRange(o.rev, 0, 1e9, true)) return null;
   const s = o.series as Record<string, unknown> | null;
   if (s !== null && (!s || typeof s.id !== 'string' || typeof s.round !== 'number' || !Number.isInteger(s.round) || s.round < 0 || s.round > 16)) return null;
   // The stage must fit the results that are there.
@@ -419,12 +482,39 @@ export function loadWeekend(kind: 'single' | 'series' = 'single'): WeekendState 
   }
 }
 
-export function saveWeekend(w: WeekendState | null, kind?: 'single' | 'series') {
+/**
+ * Save a weekend. Returns false (and writes nothing) when the storage holds a newer save of the same weekend, made by
+ * another tab: the caller loads it instead. `force` writes anyway (a new weekend).
+ */
+export function saveWeekend(w: WeekendState | null, kind?: 'single' | 'series', force = false): boolean {
   const key = (kind ?? (w?.series ? 'series' : 'single')) === 'series' ? SERIES_KEY : KEY;
   try {
-    if (w) localStorage.setItem(key, JSON.stringify(w));
-    else localStorage.removeItem(key);
+    if (!w) {
+      localStorage.removeItem(key);
+      return true;
+    }
+    if (!force) {
+      let stored: WeekendState | null = null;
+      try {
+        const raw = localStorage.getItem(key);
+        stored = raw ? parseWeekend(JSON.parse(raw)) : null;
+      } catch {
+        /* a broken stored weekend does not block the save */
+      }
+      // A newer save, or another weekend (a tab that started a new one).
+      if (stored && (stored.created !== w.created || (stored.rev ?? 0) > (w.rev ?? 0))) return false;
+    }
+    w.rev = (w.rev ?? 0) + 1;
+    localStorage.setItem(key, JSON.stringify(w));
   } catch {
     /* private mode: the weekend lives in memory only */
   }
+  return true;
+}
+
+/** The warning line when the tyres do not fit the condition of the rider's start slot ('' when they fit). */
+export function tyreWarning(cond: Condition, tyre: 'dry' | 'mud'): string {
+  if (cond === 'wet' && tyre === 'dry') return 'Your slot is wet and your bike has dry tyres. Mud tyres grip better in the rain: change them in Bike setup.';
+  if (cond === 'dry' && tyre === 'mud') return 'Your slot is dry and your bike has mud tyres. They drag on hard ground: dry tyres are faster here.';
+  return '';
 }

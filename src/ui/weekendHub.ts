@@ -8,6 +8,9 @@ import { simulateField } from '../race/field';
 import {
   FINAL_POINTS,
   PLAYER_ID,
+  beginRankedRun,
+  finishRankedRun,
+  pendingTime,
   Q1_TO_FINAL,
   Q2_TO_FINAL,
   SESSIONS,
@@ -21,11 +24,13 @@ import {
   recordFieldPractice,
   recordPractice,
   recordSession,
+  riderRain,
   riderWear,
   riderWeather,
   saveWeekend,
   sessionProfile,
   startOrder,
+  tyreWarning,
   weekendResults,
   type SessionId,
   type Times,
@@ -110,7 +115,10 @@ export class WeekendHub {
       this.view = this.view === 'standings' ? 'weekend' : 'standings';
       this.render();
     });
-    setupEditor($('wk-setup'), () => this.h.setup(), (s) => this.h.setSetup(s));
+    setupEditor($('wk-setup'), () => this.h.setup(), (s) => {
+      this.h.setSetup(s);
+      this.renderTyreWarning();
+    });
     this.menuLines();
   }
 
@@ -131,7 +139,7 @@ export class WeekendHub {
       const text = this.h.seedText().trim() || 'PINE42';
       const seed = parseSeedText(text);
       w = newWeekend({ seed, seedText: text, venue: venueName(text), playerName: this.h.playerName() });
-      saveWeekend(w);
+      saveWeekend(w, 'single', true);
     }
     this.series = null;
     this.enter(w);
@@ -145,6 +153,12 @@ export class WeekendHub {
       saveSeries(s);
     }
     this.series = s;
+    // A round that was finished before a reload: show its results first ("Next round" goes on).
+    const last = loadWeekend('series');
+    if (last && last.stage === 'done' && last.series && last.series.id === s.seedText && last.series.round === s.round - 1) {
+      this.enter(last);
+      return;
+    }
     if (seriesDone(s)) {
       this.w = null;
       this.view = 'standings';
@@ -155,9 +169,33 @@ export class WeekendHub {
     let w = loadWeekend('series');
     if (!w || !w.series || w.series.id !== s.seedText || w.series.round !== s.round) {
       w = seriesWeekend(s)!;
-      saveWeekend(w);
+      saveWeekend(w, 'series', true);
     }
     this.enter(w);
+  }
+
+  /**
+   * Save the weekend. When another tab saved a newer one, it is loaded and shown instead of being overwritten (false:
+   * the caller stops what it did with the old state).
+   */
+  private save(): boolean {
+    const w = this.w;
+    if (!w || saveWeekend(w)) return true;
+    const kind = w.series ? 'series' : 'single';
+    const fresh = loadWeekend(kind);
+    if (!fresh) {
+      saveWeekend(w, kind, true);
+      return true;
+    }
+    this.stopWorker();
+    if (this.series) this.series = loadSeries() ?? this.series;
+    this.w = fresh;
+    this.live = null;
+    this.startSession();
+    this.menuLines();
+    this.render();
+    $('wk-note').textContent = 'This weekend was changed in another tab. The newer state is loaded.';
+    return false;
   }
 
   private enter(w: WeekendState) {
@@ -242,7 +280,7 @@ export class WeekendHub {
       const r = w.field.find((x) => x.id === id)!;
       if (!r.ai) return;
       const idx = session === 'practice' ? 0 : i;
-      jobs.push({ id, name: r.name, profile: sessionProfile(r, session, w.seed), cond: riderWeather(w, session, idx), wear: riderWear(w, session, idx) });
+      jobs.push({ id, name: r.name, profile: sessionProfile(r, session, w.seed), cond: riderWeather(w, session, idx), wear: riderWear(w, session, idx), rain: riderRain(w, session, idx) });
     });
     return jobs;
   }
@@ -255,7 +293,9 @@ export class WeekendHub {
     if (this.live?.session === session) return;
     const order = startOrder(w, session);
     const live: Live = { session, order, results: new Map(), shown: 0, nextAt: performance.now() + 600, done: false };
-    if (w.pending?.session === session) live.player = w.pending.time;
+    // A ranked run that was started is a ridden run: a time if it was finished, else a DNF (also after a reload).
+    const stored = pendingTime(w, session);
+    if (stored !== undefined) live.player = stored;
     this.live = live;
     if (session === 'practice' && Object.keys(w.practice.times).filter((id) => id !== PLAYER_ID).length >= order.length - 1) {
       // The field's practice times are stored already.
@@ -276,7 +316,7 @@ export class WeekendHub {
           const t: Times = {};
           for (const [id, r] of live.results) t[id] = r.time;
           recordFieldPractice(w, t);
-          saveWeekend(w);
+          this.save();
         }
         this.render();
       },
@@ -343,7 +383,7 @@ export class WeekendHub {
     live.rival = rival;
     const i = live.order.indexOf(best.id);
     const r = w.field.find((x) => x.id === best!.id)!;
-    const job: FieldJob = { id: r.id, name: r.name, profile: sessionProfile(r, live.session, w.seed), cond: riderWeather(w, live.session, i), wear: riderWear(w, live.session, i), ghost: true };
+const job: FieldJob = { id: r.id, name: r.name, profile: sessionProfile(r, live.session, w.seed), cond: riderWeather(w, live.session, i), wear: riderWear(w, live.session, i), rain: riderRain(w, live.session, i), ghost: true };
     // The rest of the session may still run in the worker: the ghost job runs on the main thread in one go (about 0.3 s).
     setTimeout(() => {
       if (this.live !== live) return;
@@ -366,7 +406,7 @@ export class WeekendHub {
     const t: Times = {};
     for (const id of live.order) t[id] = id === PLAYER_ID ? (live.player ?? null) : live.results.get(id)?.time ?? null;
     recordSession(w, live.session, t);
-    saveWeekend(w);
+    if (!this.save()) return;
     // recordSession moved the stage on (TypeScript still sees the stage of the check above).
     if ((w.stage as string) === 'done' && this.series && w.series) {
       if (addRound(this.series, w, weekendResults(w))) saveSeries(this.series);
@@ -378,7 +418,7 @@ export class WeekendHub {
 
   private ridePractice() {
     const w = this.w!;
-    this.go('practice', riderWeather(w, 'practice', 0), riderWear(w, 'practice', 0), null, false);
+    this.go('practice', riderWeather(w, 'practice', 0), riderWear(w, 'practice', 0), riderRain(w, 'practice', 0), null, false);
   }
 
   private rideSession() {
@@ -386,15 +426,26 @@ export class WeekendHub {
     const live = this.live!;
     const i = playerIndex(w, live.session);
     const rv = live.rival?.run ?? null;
-    this.go(live.session, riderWeather(w, live.session, i), riderWear(w, live.session, i), rv ? { label: live.session === 'final' ? 'HOT SEAT' : 'LEADER', run: rv } : null, true);
+    this.go(live.session, riderWeather(w, live.session, i), riderWear(w, live.session, i), riderRain(w, live.session, i), rv ? { label: live.session === 'final' ? 'HOT SEAT' : 'LEADER', run: rv } : null, true);
   }
 
-  private go(session: SessionId, cond: Condition, wear: number, rival: WeekendRun['rival'], ranked: boolean) {
+  private go(session: SessionId, cond: Condition, wear: number, rain: number, rival: WeekendRun['rival'], ranked: boolean) {
     const w = this.w!;
-    const run: WeekendRun = { seed: w.seed, seedText: w.seedText, cond, wear, rival, ranked, title: `${SESSION_LABEL[session]} · ${w.venue}` };
+    // A ranked run is one run only: from the start on it counts as a run without a time (a reload is a DNF). The time
+    // comes in at the finish (runFinished).
+    if (ranked && beginRankedRun(w, session) && !this.save()) return;
+    const run: WeekendRun = { seed: w.seed, seedText: w.seedText, cond, wear, rain, rival, ranked, title: `${SESSION_LABEL[session]} · ${w.venue}` };
     this.riding = run;
     this.ridingSession = session;
     this.h.ride(run);
+  }
+
+  /** The game: the local rider crossed the finish line of a weekend run. A ranked time is saved at once (a reload keeps it). */
+  runFinished(time: number) {
+    const w = this.w;
+    const session = this.ridingSession;
+    if (!w || !session || !this.riding?.ranked || w.stage !== session || this.live?.session !== session || this.live.player !== undefined) return;
+    if (finishRankedRun(w, session, time)) this.save();
   }
 
   /** The game: the player's weekend run ended (time with penalties, or null: did not finish or quit). */
@@ -415,7 +466,7 @@ export class WeekendHub {
       this.live.nextAt = performance.now() + 900;
       this.maybeComplete();
     }
-    saveWeekend(w);
+    this.save();
     this.menuLines();
   }
 
@@ -429,7 +480,7 @@ export class WeekendHub {
   private nextSession() {
     const w = this.w!;
     if (w.stage === 'practice') endPractice(w);
-    saveWeekend(w);
+    if (!this.save()) return;
     this.live = null;
     this.startSession();
     this.render();
@@ -446,7 +497,7 @@ export class WeekendHub {
       return;
     }
     const w = seriesWeekend(s)!;
-    saveWeekend(w);
+    saveWeekend(w, 'series', true);
     this.enter(w);
   }
 
@@ -461,6 +512,7 @@ export class WeekendHub {
     $('btn-wk-standings').classList.toggle('hidden', !s || (!w && seriesDone(s!)));
     $('btn-wk-standings').textContent = this.view === 'standings' ? 'Back to the weekend' : 'Series standings';
     this.renderForecast();
+    this.renderTyreWarning();
     const actions = $('wk-actions');
     actions.textContent = '';
     const button = (text: string, primary: boolean, on: () => void, id?: string, disabled = false) => {
@@ -540,6 +592,20 @@ export class WeekendHub {
     return t;
   }
 
+  /** One line when the tyres do not fit the weather of the player's start slot (wet with dry tyres, dry with mud tyres). */
+  private renderTyreWarning() {
+    const box = $('wk-tyrewarn');
+    const w = this.w;
+    let text = '';
+    if (w && this.view === 'weekend' && w.stage !== 'done') {
+      const me = w.stage === 'practice' ? 0 : playerIndex(w, w.stage);
+      const ridden = w.stage !== 'practice' && this.live?.session === w.stage && this.live.player !== undefined;
+      if (me >= 0 && !ridden) text = tyreWarning(riderWeather(w, w.stage, me), this.h.setup().tyre);
+    }
+    box.textContent = text;
+    box.classList.toggle('hidden', !text);
+  }
+
   private renderForecast() {
     const box = $('wk-forecast');
     const w = this.w;
@@ -557,7 +623,9 @@ export class WeekendHub {
       ic.className = `wx ${f.cond}`;
       ic.setAttribute('aria-hidden', 'true');
       const txt = document.createElement('small');
-      txt.textContent = f.to && f.turnAt !== undefined ? `${conditionLabel(f.cond)}, then ${conditionLabel(f.to).toLowerCase()} from rider ${f.turnAt + 1}` : conditionLabel(f.cond);
+      const rain = f.to === 'wet' && (f.strength ?? 1) < 0.7 ? 'a shower' : f.to ? conditionLabel(f.to).toLowerCase() : '';
+      txt.textContent = f.to && f.turnAt !== undefined ? `${conditionLabel(f.cond)}, then ${rain} from rider ${f.turnAt + 1}` : conditionLabel(f.cond);
+      cell.title = `${SESSION_LABEL[s]}: ${txt.textContent}`;
       cell.append(name, ic, txt);
       if (f.to) {
         const ic2 = document.createElement('span');

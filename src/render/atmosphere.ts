@@ -71,6 +71,10 @@ export class Atmosphere {
   private dustAge: Float32Array = new Float32Array(0);
   private dustLife: Float32Array = new Float32Array(0);
   private dustNext = 0;
+  /** True while a dust particle may be alive (the loop and the buffer uploads are skipped when it is not). */
+  private dustBusy = false;
+  /** Share of the full emission rate: a smaller pool (Medium, Low) gets fewer, not shorter-lived, puffs. */
+  private dustRate = 1;
   private emitAcc = new Map<string, number>();
   private rng = new Rng(9001);
 
@@ -88,6 +92,8 @@ export class Atmosphere {
   private rainMesh: InstancedMesh | null = null;
   /** Wet or damp: the tyres throw no dust. */
   private noDust = false;
+  /** Debug (`?dust=0`): no tyre dust at all, to time what it costs (tools/perf.mjs --params=dust=0). */
+  private dustOff = typeof location !== 'undefined' && new URLSearchParams(location.search).get('dust') === '0';
 
   /** The weather: rain 0..1 (wet), and no tyre dust on wet or damp ground. */
   setWeather(rainLevel: number, damp: boolean) {
@@ -249,6 +255,7 @@ export class Atmosphere {
 
   /** Tyre dust: soft brown puffs behind the wheels, simulated on the CPU (a small pool). */
   private buildDust(count: number) {
+    this.dustRate = Math.min(1, count / 200);
     this.dustPos = new InstancedBufferAttribute(new Float32Array(count * 3), 3);
     this.dustPos.setUsage(DynamicDrawUsage);
     // x: opacity, y: size.
@@ -314,9 +321,9 @@ export class Atmosphere {
       const p = r.pose;
       const dx = p.x - cam.x;
       const dz = p.z - cam.z;
-      if (this.noDust || dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
+      if (this.noDust || this.dustOff || dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
       // More dust with speed; the rear wheel throws it back, a little goes up and to the sides.
-      const rate = Math.min(60, (p.speed - 3) * 2.2);
+      const rate = Math.min(60, (p.speed - 3) * 2.2) * this.dustRate;
       let acc = (this.emitAcc.get(r.id) ?? 0) + rate * dt;
       const fx = Math.sin(p.yaw);
       const fz = -Math.cos(p.yaw);
@@ -336,9 +343,12 @@ export class Atmosphere {
       }
       this.emitAcc.set(r.id, acc);
     }
+    // No particle alive and none new: nothing to move, nothing to upload.
+    if (!this.dustBusy) return;
     const pos = this.dustPos.array as Float32Array;
     const dat = this.dustData.array as Float32Array;
     const n = this.dustAge.length;
+    let alive = 0;
     for (let i = 0; i < n; i++) {
       const age = (this.dustAge[i] += dt);
       const life = this.dustLife[i];
@@ -347,6 +357,7 @@ export class Atmosphere {
         dat[i * 2 + 1] = 0;
         continue;
       }
+      alive++;
       const v = this.dustVel;
       const drag = Math.exp(-2.2 * dt);
       v[i * 3] *= drag;
@@ -362,6 +373,8 @@ export class Atmosphere {
     }
     this.dustPos.needsUpdate = true;
     this.dustData.needsUpdate = true;
+    // The pass that empties the last particles is uploaded; the next one is skipped.
+    if (alive === 0) this.dustBusy = false;
   }
 
   private spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number) {
@@ -376,6 +389,7 @@ export class Atmosphere {
     this.dustVel[i * 3 + 2] = vz;
     this.dustAge[i] = 0;
     this.dustLife[i] = life;
+    this.dustBusy = true;
   }
 
   dispose() {

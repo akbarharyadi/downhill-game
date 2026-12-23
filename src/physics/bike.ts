@@ -5,7 +5,7 @@ import { TUNING as T, speedTuning, type GameMode, type SpeedTuning } from './tun
 import { FEEL, armPumpBrake, armPumpStep, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
 import { Rng } from '../util/rng';
-import { DEFAULT_SETUP, setupCode, setupEffects, type BikeSetup, type SetupEffects } from './setup';
+import { DEFAULT_SETUP, setupEffects, type BikeSetup, type SetupEffects } from './setup';
 import type { Line, SurfaceKind } from '../track/sections/types';
 import { CRASH, crashKindOf, type CrashKind } from '../motion/ragdoll';
 
@@ -168,14 +168,21 @@ export class BikeSim {
   static flatChance = 0.0032;
   /** Bike setup (tyres, pressure, suspension, gearing). The default changes nothing. */
   setup: BikeSetup = { ...DEFAULT_SETUP };
-  private fxKey = '';
+  /** The setup and the condition that `fxVal` was made for (compared by field, so a read builds no string). */
+  private fxFor: { tyre: string; pressure: string; susp: string; gear: string; cond: string } = { tyre: DEFAULT_SETUP.tyre, pressure: DEFAULT_SETUP.pressure, susp: DEFAULT_SETUP.susp, gear: DEFAULT_SETUP.gear, cond: 'dry' };
   private fxVal: SetupEffects = setupEffects(DEFAULT_SETUP, 'dry');
   /** The effects of the setup on the current condition of the track. */
   get fx(): SetupEffects {
-    const key = `${setupCode(this.setup)}${this.track.condition}`;
-    if (key !== this.fxKey) {
-      this.fxKey = key;
-      this.fxVal = setupEffects(this.setup, this.track.condition);
+    const s = this.setup;
+    const c = this.track.condition;
+    const k = this.fxFor;
+    if (k.tyre !== s.tyre || k.pressure !== s.pressure || k.susp !== s.susp || k.gear !== s.gear || k.cond !== c) {
+      k.tyre = s.tyre;
+      k.pressure = s.pressure;
+      k.susp = s.susp;
+      k.gear = s.gear;
+      k.cond = c;
+      this.fxVal = setupEffects(s, c);
     }
     return this.fxVal;
   }

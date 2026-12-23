@@ -296,13 +296,16 @@
             <button id="btn-wk-standings" class="small hidden" type="button">Series standings</button>
           </div>
           <div class="wk-forecast" id="wk-forecast" aria-label="Forecast"></div>
-          <div class="wk-session" id="wk-session" role="status"></div>
-          <div class="wk-hot hidden" id="wk-hot"></div>
-          <div class="wk-board-wrap"><table class="res wk-board" id="wk-board"></table></div>
-          <details class="wk-setup-box"><summary>Bike setup</summary><div id="wk-setup"></div></details>
-          <div class="row wk-actions" id="wk-actions"></div>
-          <div class="row"><button id="btn-wk-menu" class="small" type="button">Menu (the weekend is saved)</button></div>
-          <div class="waiting" id="wk-note"></div>
+          <div class="wk-main"><div class="wk-board-wrap"><table class="res wk-board" id="wk-board"></table></div></div>
+          <div class="wk-side">
+            <div class="wk-session" id="wk-session" role="status"></div>
+            <div class="wk-hot hidden" id="wk-hot"></div>
+            <div class="wk-tyrewarn hidden" id="wk-tyrewarn" role="status"></div>
+            <details class="wk-setup-box"><summary>Bike setup</summary><div id="wk-setup"></div></details>
+            <div class="row wk-actions" id="wk-actions"></div>
+            <div class="row"><button id="btn-wk-menu" class="small" type="button">Menu (the weekend is saved)</button></div>
+            <div class="waiting" id="wk-note"></div>
+          </div>
         </div>
       </div>
 

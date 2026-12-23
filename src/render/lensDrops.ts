@@ -37,6 +37,7 @@ export class LensDrops {
   private overlay: HTMLCanvasElement | null = null;
   private octx: CanvasRenderingContext2D | null = null;
   private drawn = false;
+  private overlayOn = false;
   /** 0..1: how strong the drops show (the camera is on the rider and it rains); the renderer reads it. */
   strength = 0;
 
@@ -84,6 +85,14 @@ export class LensDrops {
    * drops). `postFx`: the post-processing chain shows the texture; else the overlay canvas draws them.
    */
   update(dt: number, rain: number, speed: number, onRider: boolean, postFx: boolean) {
+    // Nothing to do (a dry or damp track, the chase camera, no drops left): no simulation, no canvas, no texture upload.
+    if (this.drops.length === 0 && !(rain > 0 && onRider)) {
+      if (this.strength > 0.002) this.strength = Math.max(0, this.strength - dt * 4);
+      else this.strength = 0;
+      if (this.drawn) this.drawTexture();
+      if (this.overlayOn) this.drawOverlay(false);
+      return;
+    }
     const want = onRider && (rain > 0 || this.drops.length > 0) ? 1 : 0;
     this.strength += (want - this.strength) * Math.min(1, dt * 4);
     if (rain > 0 && onRider) {
@@ -157,6 +166,7 @@ export class LensDrops {
 
   /** The overlay without post-processing: drops as bright rims with a dark core, mud as brown blots. */
   private drawOverlay(on: boolean) {
+    this.overlayOn = on;
     if (!on) {
       if (this.overlay) this.overlay.style.display = 'none';
       return;
