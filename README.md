@@ -5,7 +5,7 @@ Downhill is a mountain-bike downhill racer that runs in the browser. The game ha
 - **Race** (the default) plays like real downhill: a solo timed run from a start hut, about 3 to 3.5 minutes at about 43 km/h on average, with split times, a speed trap, a ghost of your personal best, and a hot seat for the best finisher. Other riders (AI riders, or up to three friends) are ghosts on the same course.
 - **Head-to-head** is a mass start with rider contact, shoves, takedowns, boost and tricks.
 
-You race on a seeded mountain course made of named sections (rock gardens, root tangles, chutes, berms, drops, a road gap, a wooden bridge), with A-lines and B-lines, on a dry or a damp day. You ride alone with AI riders or with friends over a peer-to-peer connection. The game, its names, its art and its sound are original. `docs/SPEC-race.md` is the specification for Race mode and the controls.
+You race on a seeded mountain course made of named sections (rock gardens, root tangles, chutes, berms, drops, a road gap, a wooden bridge), with A-lines and B-lines, on a dry, damp or wet day. You ride alone with AI riders or with friends over a peer-to-peer connection. The game, its names, its art and its sound are original. `docs/SPEC-race.md` is the specification for Race mode and the controls.
 
 ![Helmet camera on the forest singletrack](docs/screenshots/look-helmet-1.png)
 
@@ -142,6 +142,22 @@ The full rules are in `docs/SPEC-race.md`, section "Daily, links, assists".
 
 Checks for this part: `npx tsx src/race/daily.test.ts`, `npx tsx src/race/link.test.ts` and `npx tsx src/race/assist.test.ts`.
 
+## Race weekend, series, bike setup and wet
+
+The full rules are in `docs/SPEC-race.md`, section "Compete (milestone 4)".
+
+![The final of a race weekend: the hot seat and the board](docs/screenshots/compete/weekend-final.jpg)
+
+- **Race weekend.** "Race weekend" in the menu starts a weekend on the seed in the menu, solo against an AI field of 15 riders. Practice gives free runs. In Q1 every rider has one run: the fastest 6 go to the final, the others ride Q2, where the fastest 4 go through. The final starts with the slowest qualifier; the fastest qualifier starts last. The board fills while you wait, because the AI riders ride their runs in a worker with the same simulation as in the game. "Skip to your run" jumps to your start. The leader (in the final, the hot seat) rides as your ghost and target. Points follow an original table in the style of the World Cup. The weekend is saved after each run, so you can continue it later.
+- **Series.** "Series" takes the seed in the menu as a series seed and gives 4 venues with names. The same field rides every round, the points add up, and the weekend screen shows the standings. At the end there is a final series table and a result card. The daily stays separate.
+- **Weather of a weekend.** A seeded forecast gives each session its condition, for example a dry qualifying and rain in the final from rider 6 on. The weekend screen shows it.
+- **Bike setup.** Tyres (dry or mud), pressure, suspension and gearing, in the menu and on the weekend screen. The effects are modest: mud tyres are about 6 s faster in the wet and 5 s slower in the dry over a 3:20 run; the other choices move a run by about 0.1 to 2 s, depending on the track. The AI chooses a setup for the condition. Runs with different setups share one record table; the ghost and the challenge link show the setup.
+- **Wet.** A third condition: rain. The mud has the least grip on roots, rock and wood, and the loam is slippery. In a weekend the ruts get deeper with every wet run. It rains around the camera, the light is overcast, water stands in the ruts, the rear tyre throws a spray of mud, drops and mud spots land on the helmet camera lens, and you hear the rain. Rooms can race in the wet (protocol version 6).
+
+![Rain on the helmet camera: drops on the lens, water in the ruts](docs/screenshots/compete/wet-helmet.jpg)
+
+Checks for this part: `npx tsx src/race/weekend.test.ts`, `npx tsx src/physics/setup.test.ts`, `npx tsx src/race/link.test.ts`, and `node tools/compete-check.mjs --url=<preview url>` (the browser check of the wet visuals, a full weekend, a series round and the setups).
+
 ## Crashes, bike, replays and photo mode
 
 The full rules are in `docs/SPEC-race.md`, section "Looks and moves real".
@@ -229,14 +245,14 @@ A track is a list of named sections, like a real downhill course. The same seed 
 - **Sequence**: the seed picks 13 to 15 sections. Fast and technical sections take turns (fast, tech, fast). Every track has a fast open part, a berm series, woods tech, a rock garden and at least two A/B forks. A course is about 2.2 to 2.5 km long. The drop follows the length (an average gradient of 17 to 18.5 %, about 370 to 470 m), so a short course is not faster than a long one. Each part of the generator has its own random stream, and nothing depends on the frame time.
 - **Names**: each section gets a name from an original word list ("Granite Steps", "The Narrow Plunge", "Bramble's Step"). The HUD shows the name for a moment when you enter the section. The splits panel (Tab) shows the section of each split.
 - **A-lines and B-lines**: at a drop, a chute or a road gap the trail splits into two lanes for 60 to 110 m, with tape between them and a yellow A/B sign at the split. The A-line is the drop, the steep chute or the gap jump over the forest road: about 2.5 s faster, with the risk of a case, a flat landing or going over the bars. The B-line is the ride-around: higher, loose and with tight swings. If you ride into the tape you stop against it and lose speed. The AI riders pick a line by skill and taste for risk, and take the B-line more often on a damp day.
-- **Conditions**: dry or damp, from the seed (about one track in three is damp) or chosen in the menu ("Conditions"). Damp loam has a little more grip; damp roots, rock and wood are slick. Damp ground is darker, rock and roots have a wet sheen, the sun is weaker, and landings throw wet clumps instead of dust. The daily always uses the track's own condition. A challenge link carries the condition of the run and loads it. A run on another condition than the track's own is practice: it saves no personal best, hot seat or daily result.
+- **Conditions**: dry or damp from the seed (about one track in three is damp), or dry, damp or wet chosen in the menu ("Conditions"). Wet is described in "Race weekend, series, bike setup and wet". Damp loam has a little more grip; damp roots, rock and wood are slick. Damp ground is darker, rock and roots have a wet sheen, the sun is weaker, and landings throw wet clumps instead of dust. The daily always uses the track's own condition. A challenge link carries the condition of the run and loads it. A run on another condition than the track's own is practice: it saves no personal best, hot seat or daily result.
 - **Realism** (Settings, off by default): a hard rock hit at speed can give a flat tyre (about one run in 20 on a rough track). You ride on to the finish on the rim, with less grip and speed and a clank of the rim. Arm pump builds on long rough sections when you brake, takes brake power away, and recovers on smooth ground. The HUD shows a flat tyre and an arm pump meter. Realism is off in the default settings, so the daily and ranked results are the same for everybody; with it on, a run can only get slower.
 
 `docs/screenshots/tracks/` shows a rock garden (`rock-garden.jpg`), an A/B fork with the chute A-line below the B-line (`ab-fork.jpg`), the chute (`chute.jpg`), the road gap (`road-gap.jpg`), damp roots (`damp-roots.jpg`) and the wooden bridge (`wooden-feature.jpg`).
 
 Checks: `npx tsx src/track/sections.test.ts` (length, average gradient, the sections every track has, pacing, names, both lines of each fork, splits clear of forks) and `npx tsx src/track/determinism.test.ts` (golden hashes of 10 seeds, so a generator change fails until `TRACK_GEN` in `src/track/version.ts` goes up; a hash of the sampled track for 46 seeds is the same twice in one process and in a second process, and Math.sin and Math.cos one ULP off give the same track). `npx tsx tools/trackinfo.ts <seed>` prints the sections of a seed.
 
-Debug hooks (`?debug=1`): `__downhill.trackInfo()` (sections, forks, bridges, condition, track hash), `setCondition('dry' | 'damp' | null)`, `forceFlat('front' | 'rear')`, `armPump(v)`, `placeLine(s, 'A' | 'B' | null, speed)`, `autopilotLine('A' | 'B' | null)` and `localRide()`.
+Debug hooks (`?debug=1`): `__downhill.trackInfo()` (sections, forks, bridges, condition, track hash), `setCondition('dry' | 'damp' | 'wet' | null)`, `setSetup('MLSS')`, `setups()`, `lens()`, `lensMud(n)`, `weekend()`, `weekendOpen('weekend' | 'series')`, `weekendNew(...)`, `weekendSkip()`, `weekendBoardSpeed(k)`, `weekendClick(buttonId)`, `forceFlat('front' | 'rear')`, `armPump(v)`, `placeLine(s, 'A' | 'B' | null, speed)`, `autopilotLine('A' | 'B' | null)` and `localRide()`.
 
 ## Multiplayer
 

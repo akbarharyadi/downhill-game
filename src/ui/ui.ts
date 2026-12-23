@@ -9,7 +9,7 @@ export const ASSIST_MARK =
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-export type ScreenName = 'loading' | 'menu' | 'lobby' | 'results' | 'pause' | 'help' | 'none';
+export type ScreenName = 'loading' | 'menu' | 'lobby' | 'results' | 'pause' | 'help' | 'weekend' | 'none';
 
 /** One chip of the split bubble: a delta against the personal best or the leader. */
 export interface SplitChip {
@@ -96,7 +96,7 @@ export class UI {
   private sectionTimer = 0;
 
   show(name: ScreenName) {
-    for (const id of ['loading', 'menu', 'lobby', 'results', 'pause', 'help']) $(id).classList.toggle('show', id === name);
+    for (const id of ['loading', 'menu', 'lobby', 'results', 'pause', 'help', 'weekend']) $(id).classList.toggle('show', id === name);
   }
 
   /** Game mode: hides the controls of the other mode and names the solo button. */
@@ -199,10 +199,11 @@ export class UI {
   }
 
   /** The conditions chip in the HUD (Race). */
-  condChip(text: string, damp: boolean) {
+  condChip(text: string, cond: 'dry' | 'damp' | 'wet') {
     const e = $('hud-cond');
     if (e.textContent !== text) e.textContent = text;
-    e.classList.toggle('damp', damp);
+    e.classList.toggle('damp', cond === 'damp');
+    e.classList.toggle('wet', cond === 'wet');
   }
 
   /** Realism indicators: the flat tyre and the arm pump meter (0..1). Hidden when realism is off. */

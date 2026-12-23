@@ -74,6 +74,11 @@ export interface RaceDeps {
   weekend?: boolean;
   /** The day key when this run is the daily seed (its result is recorded as ranked or practice). */
   daily?: string | null;
+  /**
+   * A weekend rival: the leader of the session when the player starts (the hot seat in the final). Their ghost and
+   * splits are the target, like a challenge. `label` names them in the split bubble ("HOT SEAT", "LEADER").
+   */
+  rival?: { label: string; run: GhostRun } | null;
   /** A friend's challenge: their ghost and splits are the target. */
   challenge?: Challenge | null;
   /** A practice run (the condition is not the track's own): no personal best, hot seat or daily result is saved. */
@@ -123,7 +128,7 @@ export class RaceRun {
   readonly wear: number;
   /** How the daily run was recorded (null when this is not a daily run, or it did not finish). */
   daily: DailyOutcome | null = null;
-  private target: { name: string; time: number; splits: number[] } | null = null;
+  private target: { name: string; time: number; splits: number[]; sub: string } | null = null;
 
   constructor(private d: RaceDeps) {
     const tr = d.track;
@@ -134,7 +139,9 @@ export class RaceRun {
     this.wear = tr.wear;
     // An assisted run is compared with the assisted best when there is one, else with the unassisted best.
     this.pb = (this.assisted ? loadPb(tr.seed, true) : null) ?? loadPb(tr.seed);
-    this.hot = loadHotSeat(tr.seed);
+    // A weekend run has the weekend's hot seat (the leader when the player starts), not the stored one of the seed.
+    this.hot = d.weekend ? null : loadHotSeat(tr.seed);
+    if (d.weekend && d.rival) this.memHot = { name: d.rival.run.name, time: d.rival.run.time, splits: d.rival.run.splits, ai: true, ghost: null };
     this.ghostsOn = d.ghosts;
     this.tipsDone = tipsShown();
     // Recorded ghosts: the personal best, and the hot-seat holder when that is someone else.
@@ -145,8 +152,12 @@ export class RaceRun {
     }
     const ch = d.challenge;
     if (ch && ch.seed === tr.seed >>> 0) {
-      this.target = { name: ch.run.name, time: ch.run.time, splits: ch.run.splits };
+      this.target = { name: ch.run.name, time: ch.run.time, splits: ch.run.splits, sub: `TARGET ${ch.run.name.toUpperCase()}` };
       this.addGhost(ch.run, withSetup(`Challenge: ${ch.run.name}`, ch.run.su));
+    } else if (d.rival && d.rival.run.seed === tr.seed >>> 0) {
+      const rv = d.rival.run;
+      this.target = { name: rv.name, time: rv.time, splits: rv.splits, sub: `${d.rival.label} ${rv.name.toUpperCase()}` };
+      this.addGhost(rv, withSetup(`${d.rival.label === 'HOT SEAT' ? 'Hot seat' : 'Leader'}: ${rv.name}`, rv.su));
     }
     this.setGhostsVisible(this.ghostsOn);
   }
@@ -298,7 +309,7 @@ export class RaceRun {
     let line = '';
     if (this.target && tg !== undefined && tg >= 0) {
       const dt = time - tg;
-      chips.push({ text: deltaText(dt), sub: `TARGET ${this.target.name.toUpperCase()}`, kind: dt < 0 ? 'green' : 'red' });
+      chips.push({ text: deltaText(dt), sub: this.target.sub, kind: dt < 0 ? 'green' : 'red' });
       line = this.comm.line(dt < 0 ? 'green' : 'red', { name: r.name, d: Math.abs(dt).toFixed(2), i: i + 1 });
     } else if (lead) {
       const dt = time - lead.time;

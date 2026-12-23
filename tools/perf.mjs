@@ -4,7 +4,7 @@
 //
 //   npm run preview
 //   node tools/perf.mjs [--quality=high] [--size=1600x900] [--seed=PINE42] [--seconds=20] [--webgl] [--cam=chase|helmet|chest]
-//                       [--url=http://127.0.0.1:4173/] [--params=traa=0,canopy=0]
+//                       [--url=http://127.0.0.1:4173/] [--params=traa=0,canopy=0] [--cond=dry|damp|wet]
 //   --static  measures a frozen shot (track position 1210, or --at=<s>) instead of the autopilot ride: the same picture every frame.
 //   node tools/perf.mjs --sweep [--seconds=8] ...   times each post step: one run with everything on, then one run per
 //                       step with only that step off (?off=<step>); the cost of a step is the GPU time it saves
@@ -27,6 +27,7 @@ const seed = String(args.seed ?? 'PINE42');
 const seconds = Number(args.seconds ?? 20);
 const cam = String(args.cam ?? 'chase');
 const webgl = !!args.webgl;
+const cond = String(args.cond ?? 'auto');
 
 async function run(params) {
   const extra = `&gputime=1${params ? `&${String(params).replace(/,(?=[a-z]+=)/g, '&')}` : ''}`;
@@ -37,8 +38,8 @@ async function run(params) {
   });
   const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
   await page.addInitScript(
-    ([q, sd, c]) => localStorage.setItem('downhill.settings', JSON.stringify({ quality: q, seed: sd, camera: c, sound: false, music: 0 })),
-    [quality, seed, cam],
+    ([q, sd, c, k]) => localStorage.setItem('downhill.settings', JSON.stringify({ quality: q, seed: sd, camera: c, sound: false, music: 0, condition: k })),
+    [quality, seed, cam, cond],
   );
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));

@@ -1,8 +1,10 @@
 import { Vector3 } from 'three/webgpu';
 import { Track, TRACK_STEP } from './track/track';
 import { World } from './render/world';
-import { recordSurfaceNodes, wetness } from './render/materials';
-import { conditionLabel, resolveCondition, type Condition, type ConditionChoice } from './track/conditions';
+import { rain, recordSurfaceNodes, rutWater, wetness } from './render/materials';
+import { conditionLabel, isCondition, isConditionChoice, resolveCondition, type Condition, type ConditionChoice } from './track/conditions';
+import { parseSetup, parseSetupCode, setupCode, type BikeSetup } from './physics/setup';
+import type { GhostRun } from './race/ghost';
 import { trackHash } from './track/trackHash';
 import { Atmosphere } from './render/atmosphere';
 import { Renderer, qualityPreset, type QualityLevel } from './render/renderer';
@@ -20,7 +22,7 @@ import { Venue, venueDebug } from './render/venue';
 import { crowdBudget } from './render/crowd';
 import { raceCourse } from './race/course';
 import { BikeSim, emptyPose, type RiderPose, type SimEvent } from './physics/bike';
-import { AiController, makeAiProfiles } from './ai/ai';
+import { AiController, aiSetup, makeAiProfiles } from './ai/ai';
 import { InputManager, isTouchDevice } from './input/input';
 import { isMobileDevice } from './util/device';
 import { tiltKeysLine, tiltLabel } from './input/gyro';
@@ -38,6 +40,8 @@ import { dailyKeyOfText, dailySeed, dailySeedText, dayKey } from './race/daily';
 import type { Challenge } from './race/link';
 import { parseSeedText } from './race/seedtext';
 import { DailyHub } from './ui/dailyHub';
+import { WeekendHub } from './ui/weekendHub';
+import { refreshSetupEditors, setupEditor } from './ui/setupEditor';
 import { loadHotSeat } from './race/records';
 import { ACTIONS, bindKey, bindPad, bindingText, keyAllowed, keyConflict, keyName, resetBindings, saveBindings, swapKey, type Action } from './input/bindings';
 import type { Device } from './input/input';
@@ -104,10 +108,26 @@ interface Settings {
   assists: Assists;
   /** Blue and orange split colours with signs. */
   colorBlind: boolean;
-  /** Track conditions: the seed's own, or always dry or damp. */
+  /** Track conditions: the seed's own, or always dry, damp or wet. */
   condition: ConditionChoice;
   /** Realism: flat tyres and arm pump (off by default). */
   realism: boolean;
+  /** Bike setup (Race, weekend and Head-to-head). */
+  setup: BikeSetup;
+}
+
+/** A run of a race weekend: what the game needs to start it (see ui/weekendHub.ts). */
+export interface WeekendRun {
+  seed: number;
+  seedText: string;
+  cond: Condition;
+  wear: number;
+  /** The leader of the session at the start (the hot seat in the final): ghost and splits as the target. */
+  rival: { label: string; run: GhostRun } | null;
+  /** A ranked run (Q1, Q2, final): one run only (no restart). Practice is free. */
+  ranked: boolean;
+  /** The line on the results screen ("Q1 · Val Ferrand"). */
+  title: string;
 }
 
 /** Section kinds as the HUD names them. */
@@ -228,8 +248,12 @@ export class Game {
   private lastCountBeep = 99;
   /** The daily, challenge, share and assist parts of the menu and the results. */
   private hub!: DailyHub;
-  /** What the current solo Race is: the daily day, a challenge, the assists locked at the start. */
-  private soloRun: { daily: string | null; challenge: Challenge | null; seedText: string } | null = null;
+  /** What the current solo Race is: the daily day, a challenge, a weekend run, the assists locked at the start. */
+  private soloRun: { daily: string | null; challenge: Challenge | null; seedText: string; weekend?: WeekendRun } | null = null;
+  /** The race weekend and series screens. */
+  private weekend!: WeekendHub;
+  /** The track wear the world mesh was built with (wet mud ruts): a run with other ruts builds it again. */
+  private worldMud = 0;
   private runAssists: Assists = { ...PRESETS.pro };
   private washAt = 0;
   private challengeNext: Challenge | null = null;
@@ -288,6 +312,23 @@ export class Game {
       riderName: () => this.playerName(),
     });
     this.hub.bind();
+    this.weekend = new WeekendHub({
+      playerName: () => this.playerName(),
+      seedText: () => (this.ui.el.seed.value || this.settings.seed).trim(),
+      ride: (run) => this.startWeekendRun(run),
+      show: () => this.showWeekend(),
+      toMenu: () => this.toMenu(),
+      setup: () => this.settings.setup,
+      setSetup: (su) => {
+        this.settings.setup = su;
+        this.saveSettings();
+      },
+    });
+    this.weekend.bind();
+    setupEditor(document.getElementById('menu-setup')!, () => this.settings.setup, (su) => {
+      this.settings.setup = su;
+      this.saveSettings();
+    });
     document.getElementById('btn-replay')?.addEventListener('click', () => this.openReplay(false));
     document.getElementById('btn-replay-target')?.addEventListener('click', () => this.openReplay(true));
     this.juice = new Juice(juiceQuality(this.settings.quality));
@@ -320,8 +361,9 @@ export class Game {
       // the old behaviour: every assist off, no warning, until they choose a preset.
       assists: saved.assists === undefined && Object.keys(saved).length > 0 ? { ...PRESETS.pro } : saved.assists === undefined ? { ...PRESETS.normal } : parseAssists(saved.assists),
       colorBlind: saved.colorBlind === true,
-      condition: saved.condition === 'dry' || saved.condition === 'damp' ? saved.condition : 'auto',
+      condition: isConditionChoice(saved.condition) ? saved.condition : 'auto',
       realism: saved.realism === true,
+      setup: parseSetup(saved.setup),
     };
   }
 
@@ -492,7 +534,12 @@ export class Game {
     e.start.addEventListener('click', () => this.hostStart());
     e.leave.addEventListener('click', () => this.toMenu());
     e.again.addEventListener('click', () => {
-      if (this.net?.isHost && !this.hostLost) {
+      if (this.soloRun?.weekend) {
+        this.endWeekendRun();
+        this.soloRun = null;
+        this.showWeekend();
+        this.weekend.back();
+      } else if (this.net?.isHost && !this.hostLost) {
         this.net.endRace();
         this.toLobby();
       } else this.startSolo();
@@ -505,6 +552,12 @@ export class Game {
     });
     e.restart.addEventListener('click', () => {
       this.setPaused(false);
+      // A weekend practice run starts again on the same ground; a ranked run has no restart.
+      const wr = this.soloRun?.weekend;
+      if (wr) {
+        if (!wr.ranked) this.startWeekendRun(wr);
+        return;
+      }
       this.startSolo();
     });
     e.quit.addEventListener('click', () => {
@@ -523,7 +576,9 @@ export class Game {
     this.paused = p && !this.net;
     this.helpOpen = false;
     this.ui.show(p ? 'pause' : 'none');
-    this.ui.el.restart.style.display = this.net ? 'none' : '';
+    const wr = this.soloRun?.weekend;
+    this.ui.el.restart.style.display = this.net || wr?.ranked ? 'none' : '';
+    this.ui.el.quit.textContent = wr ? (wr.ranked ? 'Back to the weekend (no time)' : 'Back to the weekend') : 'Quit to menu';
     this.ui.el.course.textContent = this.mode === 'race' ? 'Back to the course (+5 s)' : 'Back to the checkpoint';
     this.input.enabled = !p;
     if (p) this.renderControls();
@@ -652,24 +707,37 @@ export class Game {
   private applyCondition(c: Condition) {
     if (!this.track) return;
     this.track.condition = c;
-    wetness.value = c === 'damp' ? 1 : 0;
-    this.r.setDamp(c === 'damp');
-    this.juice?.setDamp(c === 'damp');
+    const wet = c === 'wet';
+    wetness.value = c === 'damp' ? 1 : wet ? 1.25 : 0;
+    rain.value = wet ? 1 : 0;
+    rutWater.value = this.track.mud;
+    this.r.setDamp(c !== 'dry', wet);
+    this.juice?.setDamp(c !== 'dry', wet);
+    this.atmosphere?.setWeather(wet ? 1 : 0, c !== 'dry');
+    this.audio.setRain(wet ? 1 : 0);
     const own = this.track.seededCondition;
     this.ui.setText('cond-note', `This track: ${conditionLabel(own).toLowerCase()}${c !== own ? ` · riding ${conditionLabel(c).toLowerCase()} (practice)` : ''}`);
-    this.ui.condChip(c === 'damp' ? 'DAMP' : 'DRY', c === 'damp');
+    this.ui.condChip(conditionLabel(c).toUpperCase(), c);
   }
 
-  private buildTrack(seed: number, force = false, cond?: Condition) {
+  private buildTrack(seed: number, force = false, cond?: Condition, wear = 0) {
     const want = cond ?? resolveCondition(seed >>> 0, this.settings.condition);
     if (!force && this.track && this.track.seed === seed >>> 0 && this.world) {
-      this.applyCondition(want);
-      return;
+      this.track.wear = wear;
+      this.track.condition = want;
+      // The mud ruts of a wet weekend are in the ground mesh: other ruts build the world again.
+      if (Math.abs(this.track.mud - this.worldMud) < 0.02) {
+        this.applyCondition(want);
+        return;
+      }
     }
     const t0 = performance.now();
     this.world?.dispose();
     this.releaseNodes?.();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
+    this.track.wear = wear;
+    this.track.condition = want;
+    this.worldMud = this.track.mud;
     setMotionTrack(this.track, () => this.r.quality.level);
     // The far-tree pictures belong to the tree species they were made from: new species need new pictures.
     if (this.impostors !== undefined && this.impostorTrees !== this.assets.trees()) {
@@ -824,14 +892,55 @@ export class Game {
     this.challengeNext = null;
     const dk = dailyKeyOfText(seedText);
     this.soloRun = { daily: dk !== null && dk === dayKey(Date.now()) ? dk : null, challenge: ch && ch.seed === seed ? ch : null, seedText };
-    // The daily rides the track's own condition (every player the same). A challenge rides the condition of its link.
-    // Else the menu choice.
+    // The daily rides the track's own condition (every player the same). A challenge rides the condition (and the wear)
+    // of its link. Else the menu choice.
     const cond = this.soloRun.challenge ? this.soloRun.challenge.condition : this.soloRun.daily ? resolveCondition(seed, 'auto') : resolveCondition(seed, this.settings.condition);
-    this.buildTrack(seed, false, cond);
+    this.buildTrack(seed, false, cond, this.soloRun.challenge?.wear ?? 0);
     this.selfId = 'me';
     const players: PlayerInfo[] = [{ id: 'me', name: this.playerName(), slot: 0 }];
     for (let i = 1; i <= 3; i++) players.push({ id: `ai-${i}`, name: AI_NAMES[i - 1], slot: i, ai: true });
     this.setupRace(players, true, undefined, this.settings.mode);
+  }
+
+  /** A run of a race weekend: the venue seed, the weather and the wear of the rider's start slot, the rival ghost. */
+  private startWeekendRun(run: WeekendRun) {
+    const up = this.maybeUpgradeWorld();
+    if (up) {
+      this.ui.toast('Loading the new models…', 2);
+      const token = ++this.soloToken;
+      void up.then(() => {
+        if (token === this.soloToken && !this.net) this.startWeekendRun(run);
+      });
+      return;
+    }
+    this.soloToken++;
+    this.leaveNet();
+    this.hub.dismissChallenge();
+    this.soloRun = { daily: null, challenge: null, seedText: run.seedText, weekend: run };
+    this.buildTrack(run.seed, false, run.cond, run.wear);
+    this.selfId = 'me';
+    // The field rides in the worker: only the player is on the course (the rival rides as a ghost).
+    this.setupRace([{ id: 'me', name: this.playerName(), slot: 0 }], true, undefined, 'race');
+  }
+
+  /** The weekend screen (between the runs of a weekend). */
+  private showWeekend() {
+    this.leaveNet();
+    this.clearRace();
+    this.phase = 'menu';
+    this.paused = false;
+    this.input.enabled = true;
+    this.ui.showHud(false, false);
+    this.ui.show('weekend');
+  }
+
+  /** The local rider leaves a weekend run (quit or the results screen): the time goes to the weekend. */
+  private endWeekendRun(): boolean {
+    const run = this.soloRun?.weekend;
+    if (!run || !this.weekend.riding) return false;
+    const t = this.local?.finishTime ?? null;
+    this.weekend.runDone(t);
+    return true;
   }
 
   private async hostRoom() {
@@ -978,6 +1087,13 @@ export class Game {
   }
 
   private toMenu() {
+    // Quitting a weekend run: a ranked run counts as not finished; then back to the weekend screen.
+    if (this.phase !== 'menu' && this.endWeekendRun()) {
+      this.soloRun = null;
+      this.showWeekend();
+      this.weekend.back();
+      return;
+    }
     this.leaveNet();
     this.clearRace();
     this.phase = 'menu';
@@ -985,6 +1101,7 @@ export class Game {
     this.input.enabled = true;
     this.ui.show('menu');
     this.ui.showHud(false, false);
+    this.weekend?.menuLines();
   }
 
   // ================================================================== race setup
@@ -1086,6 +1203,8 @@ export class Game {
         // Realism (flat tyres, arm pump) for the riders this machine simulates, Race only. Each run gets its own
         // mechanicals stream (track seed, slot and the run count).
         sim.realism = race && this.settings.realism;
+        // The bike setup: the player's from the settings, an AI rider's own choice for the condition.
+        sim.setup = p.id === this.selfId ? { ...this.settings.setup } : aiSetup(profiles[aiIndex % profiles.length], tr);
         sim.seedMechanicals((tr.seed ^ Math.imul(p.slot + 1, 0x9e3779b1) ^ Math.imul(++this.runCount, 0x85ebca6b)) >>> 0);
         entry.sim = sim;
         entry.contact.sim = sim;
@@ -1125,6 +1244,9 @@ export class Game {
         daily: !net ? this.soloRun?.daily ?? null : null,
         challenge: !net ? this.soloRun?.challenge ?? null : null,
         practice: tr.condition !== tr.seededCondition,
+        setup: this.settings.setup,
+        rival: !net ? this.soloRun?.weekend?.rival ?? null : null,
+        weekend: !net && !!this.soloRun?.weekend,
         sendSplit: net ? (id, i, time, pen, assisted) => !this.hostLost && net.sendSplit(id, i, time, pen, assisted) : undefined,
       });
       if (net?.isHost) this.startReference(tr.seed, tr.condition);
@@ -1135,6 +1257,7 @@ export class Game {
       }
     }
     this.input.gameActive = true;
+    this.r.lensDrops.clear();
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.lastCountBeep = 99;
     if (this.local?.sim) {
@@ -1303,6 +1426,7 @@ export class Game {
         this.r.setHelmetLens(false);
       }
       this.hub.tickMenu(now);
+      this.weekend.tick(now);
       this.juice.update(dt, null);
       this.cam.flyover(this.clock, dt);
       this.r.followSun(this.r.camera.position);
@@ -1338,6 +1462,10 @@ export class Game {
       this.r.camera.lookAt(p.x, p.y + 0.9, p.z);
     }
     this.juice.applyShake(this.r.camera, dt);
+    // Rain drops and mud on the lens of the helmet or chest camera (the chase camera and the menu have none).
+    const onRider = this.firstPerson && (this.phase === 'race' || this.phase === 'countdown') && !this.replays.active;
+    this.r.lensDrops.update(this.paused ? 0 : dt, this.track?.condition === 'wet' ? 1 : 0, this.local?.pose.speed ?? 0, onRider, this.r.lensFx);
+    this.r.lensWet.value = this.r.lensFx ? this.r.lensDrops.strength : 0;
     this.r.camera.updateMatrixWorld();
     // A camera jump (respawn, reset) gives one frame of huge motion vectors: no blur on that frame.
     if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
@@ -1635,6 +1763,8 @@ export class Game {
           }
           this.cam.bump(clamp(ev.impact / 18, 0, 0.8));
           this.helmetCam.kick(clamp(ev.impact / 14, 0, 1));
+          // In the mud a landing throws dirt onto the lens.
+          if (this.track.condition === 'wet' && this.firstPerson && ev.impact > 4) this.r.lensDrops.addMud(ev.impact > 8 ? 4 : 2);
           this.input.rumble(clamp(ev.impact / 16, 0.1, 1), 0.3, 120);
           if (ev.verdict === 'cased') this.ui.trick('Cased!', null, true);
           else if (ev.verdict === 'flat' && ev.loss > 0.15) this.ui.trick('Flat landing', null, true);
@@ -1662,6 +1792,7 @@ export class Game {
           break;
         case 'roughBrake':
           this.roughUntil = performance.now() + 500;
+          if (this.track.condition === 'wet' && this.firstPerson) this.r.lensDrops.addMud(1);
           this.input.rumble(0.2, 0.75, 110);
           break;
         case 'style':
@@ -2090,10 +2221,40 @@ export class Game {
           rockGardens: tr.rockGardens,
         };
       },
-      /** Ride with a condition now (dry or damp); null goes back to the menu choice. */
+      /** Ride with a condition now (dry, damp or wet); null goes back to the menu choice. */
       setCondition: (c: Condition | null) => {
-        this.applyCondition(c === 'dry' || c === 'damp' ? c : resolveCondition(this.track.seed, this.settings.condition));
+        this.applyCondition(isCondition(c) ? c : resolveCondition(this.track.seed, this.settings.condition));
         return this.track.condition;
+      },
+      /** The bike setup (a 4-letter code, see physics/setup.ts) for the next runs; returns the code in use. */
+      setSetup: (code: string) => {
+        const su = parseSetupCode(code);
+        if (su) {
+          this.settings.setup = su;
+          this.saveSettings();
+          refreshSetupEditors();
+        }
+        return setupCode(this.settings.setup);
+      },
+      /** The setup of the local rider and the AI riders of this run. */
+      setups: () => this.riders.map((r) => ({ id: r.id, su: r.sim ? setupCode(r.sim.setup) : null })),
+      /** Rain on the lens: the drop and mud count and the strength. */
+      lens: () => ({ drops: this.r.lensDrops.count, mud: this.r.lensDrops.mudCount, strength: Math.round(this.r.lensDrops.strength * 100) / 100, fx: this.r.lensFx, wear: this.track.wear, mud2: this.track.mud }),
+      /** Throw mud on the lens (for the screenshots). */
+      lensMud: (n = 6) => this.r.lensDrops.addMud(n),
+      /** The race weekend: its state, and the controls of the checks. */
+      weekend: () => this.weekend.debug(),
+      weekendOpen: (kind: 'weekend' | 'series' = 'weekend') => (kind === 'series' ? this.weekend.openSeries() : this.weekend.openWeekend()),
+      weekendNew: (kind: 'weekend' | 'series' = 'weekend') => this.weekend.restart(kind),
+      weekendSkip: () => this.weekend.skip(),
+      weekendFakeRun: (t: number | null) => this.weekend.fakeRun(t),
+      weekendBoardSpeed: (k: number) => (this.weekend.boardSpeed = clamp(k, 1, 50)),
+      /** Click the main weekend button (ride, next session, next round) by its id. */
+      weekendClick: (id: string) => {
+        const b = document.getElementById(id) as HTMLButtonElement | null;
+        if (!b || b.disabled) return false;
+        b.click();
+        return true;
       },
       /** Let a tyre of the local rider go flat now (realism indicators on for this run). */
       forceFlat: (wheel: 'front' | 'rear' = 'rear') => {
@@ -2280,7 +2441,11 @@ export class Game {
     // Replays: the last run (solo only), and the friend's challenge ghost when this run raced one.
     document.getElementById('btn-replay')?.classList.toggle('hidden', !!this.net || !this.replays.data);
     document.getElementById('btn-replay-target')?.classList.toggle('hidden', !!this.net || !race?.challengeRun);
+    const wr = this.soloRun?.weekend;
     this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, race ? { hot: race.resultHot, pb: race.resultPb, challenge: race.resultChallenge, assisted: race.assisted, daily: race.lastRun && !this.net ? this.hub.dailyLine(race.daily, dk, race.assisted) : '', canShare: !!race.lastRun } : undefined);
+    // A weekend run: the results go back to the weekend (the board, the next session).
+    this.ui.el.again.textContent = wr ? 'Back to the weekend' : 'Race again';
+    if (wr) this.ui.setText('res-title', `${wr.title.toUpperCase()} · ${conditionLabel(wr.cond).toUpperCase()}${wr.wear > 0.02 && wr.cond === 'wet' ? ` · RUTS ${Math.round(wr.wear * 100)} %` : ''}`);
   }
 
   // ================================================================== debug / test hooks

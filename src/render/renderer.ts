@@ -31,6 +31,7 @@ import {
   screenUV,
   smoothstep,
   step,
+  texture,
   uniform,
   vec2,
   vec3,
@@ -52,6 +53,7 @@ import { HELMET_LAYER } from './character';
 import { AutoExposure } from './exposure';
 import { sunUniforms } from './materials';
 import { mobilePreset } from './mobilePreset';
+import { LensDrops } from './lensDrops';
 import type { DynResConfig } from './dynres';
 
 export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra' | 'mobile';
@@ -181,6 +183,12 @@ export class Renderer {
   /** 0..1: the camera looks toward the sun (lens dirt and flare show). */
   private backlight = uniform(0);
   private lensKind: LensKind = 'chase';
+  /** Rain drops and mud on the helmet or chest camera lens (see lensDrops.ts). */
+  readonly lensDrops = new LensDrops();
+  /** 0..1: how strong the drops show in the camera read (from lensDrops.strength each frame). */
+  readonly lensWet = uniform(0);
+  /** True when the pipeline shows the drops (the camera read); else the overlay canvas draws them. */
+  lensFx = false;
   private snap = new Vector3();
   private lastQ = new Quaternion();
   private lastT = 0;
@@ -284,22 +292,35 @@ export class Renderer {
     }
     this.baseSun = this.sun.intensity;
     this.baseFog = (this.scene.fog as FogExp2).density;
+    this.baseEnv = this.scene.environmentIntensity;
+    this.baseHemi = this.hemi.intensity;
     this.applyWeather();
   }
 
   private baseSun = 0;
   private baseFog = 0.0016;
   private damp = false;
+  private wet = false;
+  private baseEnv = -1;
+  private baseHemi = -1;
 
-  /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. */
-  setDamp(on: boolean) {
+  /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. Wet: an overcast, rainy day. */
+  setDamp(on: boolean, wet = false) {
     this.damp = on;
+    this.wet = on && wet;
     this.applyWeather();
   }
 
   private applyWeather() {
-    if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.damp ? 0.62 : 1);
-    (this.scene.fog as FogExp2).density = this.baseFog * (this.damp ? 1.45 : 1);
+    if (this.baseEnv < 0) {
+      this.baseEnv = this.scene.environmentIntensity;
+      this.baseHemi = this.hemi.intensity;
+    }
+    if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.wet ? 0.05 : this.damp ? 0.62 : 1);
+    (this.scene.fog as FogExp2).density = this.baseFog * (this.wet ? 2.3 : this.damp ? 1.45 : 1);
+    // Rain: the light comes from the grey sky, not the sun: almost no direct sun (no hard shadows), more sky light.
+    this.scene.environmentIntensity = this.baseEnv * (this.wet ? 1.5 : 1);
+    this.hemi.intensity = this.baseHemi * (this.wet ? 3 : 1);
     // Foliage translucency uses the same sun.
     sunUniforms.dir.value.copy(this.sunDir);
     sunUniforms.color.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
@@ -386,6 +407,7 @@ export class Renderer {
    * aberration (one bent texture read) -> sharpening -> film grain. The pipeline's output transform only converts to sRGB.
    */
   private buildPipeline() {
+    this.lensFx = false;
     this.pipeline?.dispose();
     this.pipeline = null;
     this.exposure?.dispose();
@@ -522,8 +544,19 @@ export class Renderer {
     const c = uv0.add(rs).sub(0.5);
     const k = this.lens.mul(0.16);
     const r2 = dot(c, c);
-    const bent = c.mul(float(1).add(r2.mul(k))).mul(float(1).sub(k.mul(0.46)));
+    let bent = c.mul(float(1).add(r2.mul(k))).mul(float(1).sub(k.mul(0.46)));
     let out: Node<'vec4'>;
+    this.lensFx = cam;
+    // Rain drops on the lens (helmet and chest camera in the wet): the slope of each drop bends the read (refraction),
+    // the rim of a drop is a little darker, and mud covers the picture. The drop texture is 256 x 144.
+    const lt = this.lensDrops.texture;
+    lt.flipY = false;
+    const h0 = texture(lt, uv0).r;
+    const hx = texture(lt, uv0.add(vec2(1 / 256, 0))).r;
+    const hy = texture(lt, uv0.add(vec2(0, 1 / 144))).r;
+    const mud = texture(lt, uv0).g.mul(this.lensWet);
+    if (cam) bent = bent.sub(vec2(hx.sub(h0), hy.sub(h0)).mul(this.lensWet.mul(0.16)));
+    const rim = smoothstep(0.04, 0.25, h0).mul(float(1).sub(smoothstep(0.3, 0.8, h0))).mul(this.lensWet).mul(0.55);
     if (cam) {
       if (off.has('ca')) out = tex.sample(bent.add(0.5));
       else {
@@ -534,6 +567,7 @@ export class Renderer {
         const B = tex.sample(bent.mul(float(1).sub(ca)).add(0.5)).b;
         out = vec4(R, G, B, 1);
       }
+      out = vec4(mix(out.rgb.mul(float(1).sub(rim.mul(0.22))), vec3(0.055, 0.042, 0.03), mud.clamp(0, 1).mul(0.9)), 1);
       // Sharpening of the camera's processing, then a fine grain (zero mean: film() only adds light).
       if (!off.has('sharpen')) out = sharpen(out, 0.55) as unknown as Node<'vec4'>;
       if (!off.has('grain')) {

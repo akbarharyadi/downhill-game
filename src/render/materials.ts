@@ -328,22 +328,28 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
   n = n.div(sum).mul(float(1).sub(far.mul(0.4)));
   // Rain: a sheen on all the ground (it is wet through).
   let rr: N = clamp(r.div(sum), 0.25, 1).mul(mix(float(1), float(0.72), rain));
+  let puddle: N | null = null;
   if (opts.puddles) {
     // Standing water in the rut: a narrow band on the riding line, in patches along it. The water is dark (it shows the
     // sky and the trees by its reflection, from the low roughness), flat (no ground normal) and covers the soil colour.
     const { along, across } = opts.puddles;
-    const band = smoothstep(0.2, 0.06, across.abs());
-    const pn = mx_noise_float(vec3(along.mul(0.33), across.mul(1.5), 3.3)).add(mx_noise_float(vec3(along.mul(1.4), across.mul(3), 8.1)).mul(0.35));
-    const patch = smoothstep(mix(float(0.25), float(-0.15), rutWater), mix(float(0.5), float(0.15), rutWater), pn);
-    const k = rain.mul(band).mul(patch).mul(float(1).sub(far.mul(0.5)));
-    col = mix(col, col.mul(0.22).add(vec3(0.012, 0.014, 0.016)), k.mul(0.92));
+    const band = smoothstep(0.3, 0.08, across.abs());
+    const pn = mx_noise_float(vec3(along.mul(0.45), across.mul(1.5), 3.3)).add(mx_noise_float(vec3(along.mul(1.6), across.mul(3), 8.1)).mul(0.35));
+    const lo = mix(float(0.14), float(-0.25), rutWater);
+    const patch = smoothstep(lo, lo.add(0.3), pn);
+    // Far away the thin puddles would read as a painted line: they fade out from 10 m.
+    const k = rain.mul(band).mul(patch).mul(float(1).sub(smoothstep(10, 45, dist).mul(0.9)));
+    col = mix(col, col.mul(0.25).add(vec3(0.01, 0.012, 0.014)), k.mul(0.9));
     n = n.mul(float(1).sub(k));
-    rr = mix(rr, float(0.035), k);
+    rr = mix(rr, float(0.06), k);
+    puddle = k;
   }
   m.colorNode = col;
   m.normalNode = normalMap(encodeNormal(n));
   m.roughnessNode = rr;
-  m.aoNode = opts.canopy ? o.div(sum).mul(mix(float(1), float(0.45), opts.canopy)) : o.div(sum);
+  const aoN: N = opts.canopy ? o.div(sum).mul(mix(float(1), float(0.45), opts.canopy)) : o.div(sum);
+  // Standing water reflects the sky: no ambient occlusion of the ground on it.
+  m.aoNode = puddle ? mix(aoN, float(0.9), puddle) : aoN;
   return m;
 }
 

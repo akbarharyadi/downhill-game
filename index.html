@@ -60,13 +60,18 @@
             </button>
             <div class="daily-stats" id="daily-stats"></div>
           </div>
+          <div class="compete race-only">
+            <button id="btn-weekend" class="compete-btn" type="button"><b>RACE WEEKEND</b><small id="weekend-sub">Practice, qualifying, final</small></button>
+            <button id="btn-series" class="compete-btn" type="button"><b>SERIES</b><small id="series-sub">4 venues, points</small></button>
+          </div>
           <label class="field"><span>Rider name</span><input id="in-name" maxlength="16" autocomplete="off" /></label>
           <label class="field"><span>Track seed</span>
             <div class="row"><input id="in-seed" maxlength="20" autocomplete="off" /><button id="btn-dice" class="icon" title="Random seed">⟳</button></div>
           </label>
           <label class="field"><span>Conditions <small id="cond-note" class="cond-note"></small></span>
-            <select id="in-cond"><option value="auto">The track's own</option><option value="dry">Dry (dust)</option><option value="damp">Damp (slick roots and rock)</option></select>
+            <select id="in-cond"><option value="auto">The track's own</option><option value="dry">Dry (dust)</option><option value="damp">Damp (slick roots and rock)</option><option value="wet">Wet (rain and mud)</option></select>
           </label>
+          <div class="field"><span>Bike setup</span><div id="menu-setup"></div></div>
           <button id="btn-solo" class="primary">Start run</button>
           <button id="btn-fullscreen" class="hidden">Play fullscreen</button>
           <div class="split">
@@ -187,7 +192,7 @@
           <div class="host-only row opts">
             <label>Mode <select id="in-lobby-mode"><option value="race">Race</option><option value="h2h">Head-to-head</option></select></label>
             <label><input type="checkbox" id="in-fillai" checked /> Fill empty slots with AI riders</label>
-            <label>Conditions <select id="in-lobby-cond"><option value="auto">The track's own</option><option value="dry">Dry</option><option value="damp">Damp</option></select></label>
+            <label>Conditions <select id="in-lobby-cond"><option value="auto">The track's own</option><option value="dry">Dry</option><option value="damp">Damp</option><option value="wet">Wet</option></select></label>
           </div>
           <div class="client-only waiting" id="lobby-mode"></div>
           <div class="field host-only"><span>Track seed</span>
@@ -280,6 +285,24 @@
             <button id="btn-challenge" class="small">Challenge a friend</button>
             <button id="btn-card" class="small">Share result card</button>
           </div>
+        </div>
+      </div>
+
+      <!-- Race weekend and series -->
+      <div id="weekend" class="screen">
+        <div class="menu-card wide weekend-card">
+          <div class="wk-head">
+            <div><div class="label" id="wk-title">RACE WEEKEND</div><div class="wk-venue" id="wk-venue"></div></div>
+            <button id="btn-wk-standings" class="small hidden" type="button">Series standings</button>
+          </div>
+          <div class="wk-forecast" id="wk-forecast" aria-label="Forecast"></div>
+          <div class="wk-session" id="wk-session" role="status"></div>
+          <div class="wk-hot hidden" id="wk-hot"></div>
+          <div class="wk-board-wrap"><table class="res wk-board" id="wk-board"></table></div>
+          <details class="wk-setup-box"><summary>Bike setup</summary><div id="wk-setup"></div></details>
+          <div class="row wk-actions" id="wk-actions"></div>
+          <div class="row"><button id="btn-wk-menu" class="small" type="button">Menu (the weekend is saved)</button></div>
+          <div class="waiting" id="wk-note"></div>
         </div>
       </div>
 

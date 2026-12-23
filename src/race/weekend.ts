@@ -80,6 +80,11 @@ export interface WeekendState {
   q1: Times | null;
   q2: Times | null;
   final: Times | null;
+  /**
+   * The player's run of the session that is on (Q1, Q2 or the final), before the session is complete: the AI times are
+   * computed again when the weekend is continued (they are deterministic), the player's time is kept here.
+   */
+  pending?: { session: SessionId; time: number | null } | null;
   /** The weekend was made at this time (ms). */
   created: number;
 }
@@ -297,6 +302,7 @@ export function recordSession(w: WeekendState, session: 'q1' | 'q2' | 'final', t
   const out: Times = {};
   for (const id of order) out[id] = Object.prototype.hasOwnProperty.call(times, id) && isTime(times[id]) ? times[id] : null;
   w[session] = out;
+  w.pending = null;
   w.stage = session === 'q1' ? 'q2' : session === 'q2' ? 'final' : 'done';
 }
 
@@ -390,6 +396,8 @@ export function parseWeekend(v: unknown): WeekendState | null {
   if ((st === 'q2' || st === 'final' || st === 'done') && !o.q1) return null;
   if ((st === 'final' || st === 'done') && !o.q2) return null;
   if (st === 'done' && !o.final) return null;
+  const pe = o.pending as Record<string, unknown> | null | undefined;
+  if (pe !== undefined && pe !== null && (pe.session !== st || st === 'practice' || st === 'done' || (pe.time !== null && !isTime(pe.time)))) return null;
   return o as unknown as WeekendState;
 }
 

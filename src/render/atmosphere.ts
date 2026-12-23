@@ -130,9 +130,9 @@ export class Atmosphere {
     const along = smoothstep(0.0, 0.3, uv().y).mul(smoothstep(1.0, 0.6, uv().y));
     // Streaks near the camera are blurred and faint; far ones are lost in the mist.
     const dist = length(cameraPosition.sub(centre));
-    const fade = smoothstep(0.6, 2.5, dist).mul(smoothstep(13, 7, dist));
-    m.colorNode = vec3(0.72, 0.76, 0.8);
-    m.opacityNode = float(0.32).mul(across).mul(along).mul(fade).mul(r2.mul(0.5).add(0.5));
+    const fade = smoothstep(1.6, 4, dist).mul(smoothstep(13, 7, dist));
+    m.colorNode = vec3(0.6, 0.64, 0.68);
+    m.opacityNode = float(0.24).mul(across).mul(along).mul(fade).mul(r2.mul(0.5).add(0.5));
     m.mrtNode = mrt({ velocity: vec2(0, 0) });
     const mesh = new InstancedMesh(geo as BufferGeometry, m, count);
     mesh.frustumCulled = false;

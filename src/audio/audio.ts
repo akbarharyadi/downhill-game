@@ -67,6 +67,7 @@ export class GameAudio {
     this.makeLoop('freehub', 'highpass', false);
     this.makeLoop('crowd', 'lowpass', false);
     this.makeSkid();
+    this.makeRain();
     for (const name of ['land', 'crash', 'boost', 'beep']) this.loadSample(name);
     this.loadSample('music').then((buf) => this.startMusic(buf));
   }
@@ -155,6 +156,40 @@ export class GameAudio {
     this.loops.set('skid', { src, gain, filter, sample: false });
   }
 
+  /**
+   * Rain (synthesised): a soft hiss of drops on the leaves (band-passed noise) and a low wash under it. The patter of
+   * single drops on the helmet is a short noise tick at random times (see update).
+   */
+  private makeRain() {
+    const ctx = this.ctx!;
+    const voice = (type: BiquadFilterType, freq: number, q: number, name: string) => {
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = freq;
+      filter.Q.value = q;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      filter.connect(gain).connect(this.master);
+      const src = ctx.createBufferSource();
+      src.buffer = this.noise;
+      src.loop = true;
+      // Start the two voices at different points of the noise, so they do not sound like one.
+      src.connect(filter);
+      src.start(0, name === 'rainLow' ? 1 : 0);
+      this.loops.set(name, { src, gain, filter, sample: false });
+    };
+    voice('bandpass', 3800, 0.45, 'rainHiss');
+    voice('lowpass', 420, 0.7, 'rainLow');
+  }
+
+  private rainLevel = 0;
+  private rainTickAt = 0;
+
+  /** Rain 0..1 (the wet condition): the rain sound plays in the menu and in the race. */
+  setRain(level: number) {
+    this.rainLevel = clamp(level, 0, 1);
+  }
+
   private async loadSample(name: string): Promise<AudioBuffer | null> {
     const data = this.soundData(name);
     if (!data || !this.ctx) return null;
@@ -218,6 +253,15 @@ export class GameAudio {
       const sl = active && grounded ? clamp((ride.slide ?? 0) * 6, 0, 1) : 0;
       skid.gain.gain.setTargetAtTime(sl * 0.32, t, 0.04);
       skid.filter.frequency.setTargetAtTime(1300 + v * 30, t, 0.1);
+    }
+
+    const rl = this.rainLevel;
+    this.loops.get('rainHiss')?.gain.gain.setTargetAtTime(rl * 0.13, t, 0.4);
+    this.loops.get('rainLow')?.gain.gain.setTargetAtTime(rl * 0.09, t, 0.4);
+    // Drops on the helmet: a tick now and then, more at speed.
+    if (rl > 0 && t >= this.rainTickAt) {
+      this.rainTickAt = t + (0.05 + Math.random() * 0.3) / (rl * (1 + k));
+      this.noiseBurst(0.018, 2500 + Math.random() * 3500, (0.04 + Math.random() * 0.06) * rl, 'bandpass');
     }
 
     if (boosting && !this.boostWas) this.play('boost');
