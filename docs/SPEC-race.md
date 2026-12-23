@@ -256,7 +256,8 @@ Real downhill is a weekend: practice, qualifying, then a final in reverse order 
 ### Weather of a weekend
 
 - The forecast comes from the weekend seed (`makeForecast`). It gives the condition of each session. A session can change: from start position N on, the riders ride in another condition. The weekend screen shows the forecast as four cells with a weather icon and the change ("Dry, then wet from rider 6").
-- About a third of the weekends keep the track's own condition. The others bring rain into the final (the later starters ride in the rain), rain in Q1 that stays for Q2 and dries to damp for the final, a wet start that dries out, or a wet weekend.
+- 40 % of the weekends keep the track's own condition. 10 % bring rain into the final, 18 % have a wet start that dries out, 12 % are wet all through, and 20 % bring rain into Q1 that stays for Q2 and dries to damp for the final. Rain in the middle of a session has a strength from 0.4 to 1 (`Track.rain`): the wet grip and rolling are between damp and wet, and the effect grows with the strength to the power 2.5 (a shower costs about 2 to 9 s, a downpour about 14 to 17 s). The first 2 or 3 riders after the turn find the track damp (fresh rain). The player's start slot shows a warning line for dry tyres on a wet slot and for mud tyres on a dry slot.
+- A ranked run counts from the start: the weekend save has a run without a time as soon as the run starts, and the time at the finish line. A reload is a DNF, or the time stands. The weekend save has a revision counter: a tab that finds a newer save loads it and does not overwrite it. Practice runs add wear for 10 runs at most.
 - The board shows the weather of each rider's run.
 
 ### Bike setup
@@ -265,7 +266,7 @@ Real downhill is a weekend: practice, qualifying, then a final in reverse order 
   - Tyres: dry or mud. Dry tyres roll fast and grip well on dry and damp ground. In the wet they have 12 % less grip and pack with mud (+0.12 m/s² rolling). Mud tyres grip 6 % more in the wet, 4 % less on dry ground, and roll slower on dry ground (+0.12 m/s²).
   - Pressure: low, medium or high. Low: 5 % more grip, 10 % less loss on rough surfaces, a little more rolling (+0.02 m/s²), 2.2 times the chance of a flat tyre with Realism on. High: 4 % less grip, 10 % more loss on rough surfaces, less rolling (−0.03 m/s²), 0.45 times the flat chance.
   - Suspension: soft, balanced or firm. Soft: grip on rough ground 0.97 (balanced 0.93), 12 % less loss on roots and rock, 20 % less pump gain, 10 % less pedal force (the bike bobs). Firm: rough grip 0.9, 15 % more loss on rough surfaces, 12 % more pump gain, 4 % more pedal force, less rolling on smooth ground (−0.03 m/s²).
-  - Gearing: short, medium or tall. Short: 18 % more pedal force, 3 % lower top pedal speed. Tall: 18 % less pedal force, 4 % higher top pedal speed.
+  - Gearing: short, medium or tall. Short: 30 % more pedal force, 3 % lower top pedal speed. Tall: 30 % less pedal force, 6 % higher top pedal speed. A gearing moves a run by 1 % at most, and no gearing is best on every track (`tools/gearscan.ts`).
 - The default (dry tyres, medium, balanced, medium) changes nothing: a run with it rides as before setups existed.
 - Full steering lock asks for the grip of the loam of the condition with the tyres and pressure of the setup (at most the dry grip). So on wet loam full lock is at the limit; wet roots and rock still slide or wash out.
 - Records: runs with different setups share one record table. The ghost (`su`, 4 letters such as `MLSS`) and the challenge link carry the setup. The ghost label and the Tab panel show it ("Your best (mud, low psi, soft)").
