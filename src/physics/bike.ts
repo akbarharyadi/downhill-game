@@ -4,12 +4,9 @@ import type { RiderInput } from '../input/types';
 import { TUNING as T, speedTuning, type GameMode, type SpeedTuning } from './tuning';
 import { FEEL, armPumpBrake, armPumpStep, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
-<<<<<<< HEAD
 import { Rng } from '../util/rng';
 import type { Line, SurfaceKind } from '../track/sections/types';
-=======
-import { crashKindOf } from '../motion/ragdoll';
->>>>>>> 4cb21bf (Ragdoll crashes: a small Verlet ragdoll for the rider and a tumbling bike)
+import { CRASH, crashKindOf, type CrashKind } from '../motion/ragdoll';
 
 export type SimEvent =
   | { type: 'takeoff'; scrub: boolean }
@@ -342,9 +339,9 @@ export class BikeSim {
   }
 
   /** Knock the rider down (a takedown). False when the rider cannot crash now (crashed, ghost or finished). */
-  knockDown(reason: string): boolean {
+  knockDown(reason: string, kind: CrashKind = CRASH.washout): boolean {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return false;
-    this.crash(reason);
+    this.crash(reason, kind);
     return this.crashed;
   }
 
@@ -415,11 +412,12 @@ export class BikeSim {
     this.events.push({ type: 'respawn', reason: 'crash', penalty: 0 });
   }
 
-  private crash(reason: string) {
+  /** `kind`: the crash kind when the caller knows it; else it comes from the fixed reason text of the simulation (never from a name). */
+  private crash(reason: string, kind?: CrashKind) {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return;
     this.crashed = true;
     this.crashTimer = 0;
-    this.crashKind = crashKindOf(reason);
+    this.crashKind = kind ?? crashKindOf(reason);
     const v = Math.max(this.speed, Math.hypot(this.vel.x, this.vel.z));
     this.crashTime = clamp(T.crashTimeMin + v / T.crashSpeedTime, T.crashTimeMin, T.crashTimeMax);
     // A rider knocked sideways slides sideways.

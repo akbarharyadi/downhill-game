@@ -12,6 +12,7 @@ import { HELMET_LAYER } from './render/character';
 import { HelmetCamera, type CameraMount } from './render/helmetCam';
 import { RiderView } from './render/riderView';
 import { setMotionTrack } from './motion/world';
+import { CRASH } from './motion/ragdoll';
 import { ReplaySession } from './replay/session';
 import { SpeedLines } from './render/speedlines';
 import { RaceProps } from './render/raceProps';
@@ -2189,7 +2190,7 @@ export class Game {
       rockGardens: () => this.track.rockGardens.map((g) => [g.s0, g.s1]),
       /** Knock the local rider down with a crash of one kind (the ragdoll starts differently for each). */
       crashAs: (kind: 'otb' | 'washout' | 'casing' | 'tree') =>
-        this.local?.sim?.knockDown({ otb: 'Over the bars', washout: 'Washed out', casing: 'Cased it', tree: 'Hit a tree' }[kind] ?? 'Test crash') ?? false,
+        this.local?.sim?.knockDown({ otb: 'Over the bars', washout: 'Washed out', casing: 'Cased it', tree: 'Hit a tree' }[kind] ?? 'Test crash', CRASH[kind]) ?? false,
       setMode: (m: GameMode) => {
         this.settings.mode = m;
         this.mode = m;

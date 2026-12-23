@@ -1,6 +1,7 @@
 // Run: npx tsx src/motion/ragdoll.test.ts
 // Ragdoll stability: many seeded crashes of each kind on rough slopes with trees and rocks. No NaN, no explosion
 // (speeds stay bounded), no point deep in the ground, bones keep their length, and the rider comes to rest.
+import { motionQuality } from './world';
 import { BN, CRASH, CRASH_NAMES, J, Ragdoll, RN, ridingPoints, type CrashKind, type RagObstacle, type RagWorld } from './ragdoll';
 
 let fails = 0;
@@ -45,8 +46,19 @@ let worstStretch = 0;
 let worstDepth = 0;
 let settledCount = 0;
 let nanRuns = 0;
-for (const rate of [120, 60]) {
-  for (let seed = 1; seed <= 60; seed++) {
+// The settings the game ships (High, Medium, Low and Mobile in world.ts) at a slow, a normal and a fast frame rate, and the
+// first test settings (120 and 60 Hz at 60 fps).
+const CONFIGS: { rate: number; iterations: number; fps: number }[] = [
+  { rate: 120, iterations: 8, fps: 60 },
+  { rate: 60, iterations: 8, fps: 60 },
+];
+for (const level of ['high', 'medium', 'low', 'mobile']) {
+  const q = motionQuality(level);
+  for (const fps of [10, 60, 144]) CONFIGS.push({ rate: q.rate, iterations: q.iterations, fps });
+}
+for (const cfg of CONFIGS) {
+  const { rate, fps } = cfg;
+  for (let seed = 1; seed <= 40; seed++) {
     const kind = kinds[seed % kinds.length];
     const r = rng(seed * 7919);
     const slope = 0.05 + r() * 0.3;
@@ -65,7 +77,7 @@ for (const rate of [120, 60]) {
       vel[i * 3 + 1] = (r() - 0.5) * 2 - (kind === CRASH.casing ? 4 : 0);
       vel[i * 3 + 2] = fz * speed + (r() - 0.5);
     }
-    const rag = new Ragdoll(W, { rate, iterations: rate === 120 ? 6 : 8 });
+    const rag = new Ragdoll(W, { rate, iterations: cfg.iterations });
     rag.start({ kind, points: rider, vel, bike, bikeVel: [fx * speed, 0, fz * speed], yaw, roll: (r() - 0.5) * 1.2, seed });
     // Lengths of the bones at the start.
     const bones: [number, number][] = [
@@ -73,20 +85,20 @@ for (const rate of [120, 60]) {
     ];
     const len0 = bones.map(([a, b]) => rag.rider.dist(a, b));
     let bad = false;
-    for (let t = 0; t < 4; t += 1 / 60) {
+    for (let t = 0; t < 4; t += 1 / fps) {
       rag.setLeash(fx * Math.min(speed * t, (speed * speed) / 18), fz * Math.min(speed * t, (speed * speed) / 18));
-      rag.update(1 / 60);
+      rag.update(1 / fps);
       if (!rag.finite()) {
         bad = true;
         break;
       }
       maxSpeedSeen = Math.max(maxSpeedSeen, rag.rider.maxSpeed(rag.h), rag.bike.maxSpeed(rag.h));
-      bones.forEach(([a, b], k) => { const e = Math.abs(rag.rider.dist(a, b) / len0[k] - 1); if (e > 0.12 && process.env.DBG) console.log("stretch", seed, rate, CRASH_NAMES[kind], a, b, e.toFixed(2), t.toFixed(2)); worstStretch = Math.max(worstStretch, e); });
+      bones.forEach(([a, b], k) => { const e = Math.abs(rag.rider.dist(a, b) / len0[k] - 1); if (e > 0.12 && process.env.DBG) console.log("stretch", seed, rate, fps, CRASH_NAMES[kind], a, b, e.toFixed(2), t.toFixed(2)); worstStretch = Math.max(worstStretch, e); });
       if (t > 0.1)
         for (let i = 0; i < RN; i++) {
           const p = rag.rider.pos;
           const g = W.height(p[i * 3], p[i * 3 + 2]);
-          if (g - p[i * 3 + 1] > 0.08 && process.env.DBG) console.log('depth', seed, rate, CRASH_NAMES[kind], i, (g - p[i * 3 + 1]).toFixed(3), t.toFixed(2)); worstDepth = Math.max(worstDepth, g - p[i * 3 + 1]);
+          if (g - p[i * 3 + 1] > 0.08 && process.env.DBG) console.log("depth", seed, rate, fps, CRASH_NAMES[kind], i, (g - p[i * 3 + 1]).toFixed(3), t.toFixed(2)); worstDepth = Math.max(worstDepth, g - p[i * 3 + 1]);
         }
     }
     if (bad) nanRuns++;
@@ -100,7 +112,7 @@ for (const rate of [120, 60]) {
       else if (process.env.DBG) console.log('moving', seed, rate, CRASH_NAMES[kind], v.toFixed(2));
     }
     runs++;
-    if (seed <= 5 && rate === 120) {
+    if (seed <= 5 && cfg === CONFIGS[0]) {
       const p = rag.rider.pos;
       console.log(`     ${CRASH_NAMES[kind].padEnd(8)} v=${speed.toFixed(1)} -> pelvis at (${p[0].toFixed(2)}, ${(p[1] - W.height(p[0], p[2])).toFixed(2)} above ground, ${p[2].toFixed(2)}) settled=${rag.settled}`);
     }

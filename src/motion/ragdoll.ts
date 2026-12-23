@@ -558,6 +558,9 @@ export class Ragdoll {
       this.collideRider();
       this.collideBike();
     }
+    // The collisions come last in a pass and can pull a limb out of its length (seen at 60 Hz with 6 passes): one more
+    // pass of the bone lengths, with no collision, keeps the arms and legs at length.
+    R.solveLinks(this.boneLinks);
     R.friction();
     K.friction();
     if (this.leash) {
