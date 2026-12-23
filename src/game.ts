@@ -1261,7 +1261,7 @@ export class Game {
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.lastCountBeep = 99;
     if (this.local?.sim) {
-      this.autopilot = new AiController(tr, this.local.sim, { skill: 1.0, style: 0.7, line: 0, seed: 99 });
+      this.autopilot = new AiController(tr, this.local.sim, { skill: this.autopilotSkill, style: 0.7, line: 0, seed: 99 });
       this.autopilot.selfId = this.local.id;
       this.autopilot.others = race ? [] : this.neighbours;
     }
@@ -1484,6 +1484,8 @@ export class Game {
 
   private frames = 0;
 
+  /** Debug: the skill of the autopilot (1 = a fast AI rider). */
+  private autopilotSkill = 1;
   /** Debug: simulation speed-up for the browser checks (1 = real time). */
   private debugSpeed = 1;
   /** Touch: a swipe down shows the splits for a few seconds. */
@@ -2248,6 +2250,8 @@ export class Game {
       weekendNew: (kind: 'weekend' | 'series' = 'weekend') => this.weekend.restart(kind),
       weekendSkip: () => this.weekend.skip(),
       weekendFakeRun: (t: number | null) => this.weekend.fakeRun(t),
+      /** The skill of the autopilot for the next runs (0.85..1.08; 1 is a fast AI rider). */
+      autopilotSkill: (k: number) => (this.autopilotSkill = clamp(k, 0.85, 1.08)),
       weekendBoardSpeed: (k: number) => (this.weekend.boardSpeed = clamp(k, 1, 50)),
       /** Click the main weekend button (ride, next session, next round) by its id. */
       weekendClick: (id: string) => {
@@ -2445,6 +2449,11 @@ export class Game {
     this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, race ? { hot: race.resultHot, pb: race.resultPb, challenge: race.resultChallenge, assisted: race.assisted, daily: race.lastRun && !this.net ? this.hub.dailyLine(race.daily, dk, race.assisted) : '', canShare: !!race.lastRun } : undefined);
     // A weekend run: the results go back to the weekend (the board, the next session).
     this.ui.el.again.textContent = wr ? 'Back to the weekend' : 'Race again';
+    if (wr && race && this.local) {
+      const line = this.weekend.resultLine(this.local.finishTime);
+      const hot = document.getElementById('res-hot');
+      if (hot && line) hot.textContent = line;
+    }
     if (wr) this.ui.setText('res-title', `${wr.title.toUpperCase()} · ${conditionLabel(wr.cond).toUpperCase()}${wr.wear > 0.02 && wr.cond === 'wet' ? ` · RUTS ${Math.round(wr.wear * 100)} %` : ''}`);
   }
 

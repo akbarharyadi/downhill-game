@@ -116,9 +116,9 @@ export class WeekendHub {
 
   /** The menu lines under the weekend and series buttons: new, or continue. */
   menuLines() {
-    const w = loadWeekend();
+    const w = loadWeekend('single');
     const s = loadSeries();
-    $('weekend-sub').textContent = w && !w.series ? `Continue: ${w.venue} · ${w.stage === 'done' ? 'results' : SESSION_LABEL[w.stage]}` : 'Practice, qualifying, final';
+    $('weekend-sub').textContent = w ? `Continue: ${w.venue} · ${w.stage === 'done' ? 'results' : SESSION_LABEL[w.stage]}` : 'Practice, qualifying, final';
     $('series-sub').textContent = s ? (seriesDone(s) ? `Series ${s.seedText}: final standings` : `Continue: round ${s.round + 1}/${SERIES_ROUNDS} · ${s.venues[s.round].name}`) : `${SERIES_ROUNDS} venues, points`;
   }
 
@@ -126,8 +126,7 @@ export class WeekendHub {
 
   /** A single weekend: continue the saved one, or start one on the seed in the menu. */
   openWeekend() {
-    let w = loadWeekend();
-    if (w && w.series) w = null;
+    let w = loadWeekend('single');
     if (!w || w.stage === 'done') {
       const text = this.h.seedText().trim() || 'PINE42';
       const seed = parseSeedText(text);
@@ -153,7 +152,7 @@ export class WeekendHub {
       this.render();
       return;
     }
-    let w = loadWeekend();
+    let w = loadWeekend('series');
     if (!w || !w.series || w.series.id !== s.seedText || w.series.round !== s.round) {
       w = seriesWeekend(s)!;
       saveWeekend(w);
@@ -182,10 +181,10 @@ export class WeekendHub {
     this.stopWorker();
     if (kind === 'series') {
       saveSeries(null);
-      saveWeekend(null);
+      saveWeekend(null, 'series');
       this.openSeries();
     } else {
-      saveWeekend(null);
+      saveWeekend(null, 'single');
       this.openWeekend();
     }
   }
@@ -441,7 +440,7 @@ export class WeekendHub {
     if (!s) return;
     if (seriesDone(s)) {
       this.w = null;
-      saveWeekend(null);
+      saveWeekend(null, 'series');
       this.view = 'standings';
       this.render();
       return;
@@ -491,7 +490,8 @@ export class WeekendHub {
     hot.classList.add('hidden');
     if (st === 'done') {
       this.renderResults(w);
-      $('wk-session').innerHTML = `<b>Final results</b> · points for the ${w.series ? 'series' : 'weekend'}`;
+      const mine = weekendResults(w).find((r) => r.id === PLAYER_ID);
+      $('wk-session').innerHTML = `<b>Final results</b> · points for the ${w.series ? 'series' : 'weekend'}.${mine ? ` You: <b>${ordinal(mine.place)}</b>, <b>${mine.points}</b> points${mine.from === 'q2' ? ' (out in Q2)' : ''}.` : ''}`;
       if (s && w.series) button(seriesDone(s) ? 'Series result' : `Next round: ${s.venues[s.round].name}`, true, () => this.nextRound(), 'btn-wk-next');
       button('Share result card', !s, () => void this.shareCard('weekend'), 'btn-wk-card');
       if (!s) button('New weekend', false, () => this.restart('weekend'));
@@ -658,6 +658,34 @@ export class WeekendHub {
     } finally {
       this.busy = false;
     }
+  }
+
+  /**
+   * The line on the results screen after a weekend run: the provisional place among the riders down so far (or among
+   * the field's practice times), and what it means for the session.
+   */
+  resultLine(time: number | null): string {
+    const w = this.w;
+    const session = this.ridingSession;
+    if (!w || !session) return '';
+    if (time === null) return session === 'practice' ? 'Practice run: no time.' : `${SESSION_LABEL[session]}: no time (DNF).`;
+    const live = this.live;
+    const others: number[] = [];
+    if (session === 'practice') {
+      for (const [id, t] of Object.entries(w.practice.times)) if (id !== PLAYER_ID && t !== null) others.push(t);
+      if (live) for (const [id, r] of live.results) if (!(id in w.practice.times) && r.time !== null) others.push(r.time);
+    } else if (live?.session === session) {
+      for (const id of live.order.slice(0, live.shown)) {
+        const t = id === PLAYER_ID ? null : live.results.get(id)?.time ?? null;
+        if (t !== null) others.push(t);
+      }
+    }
+    const place = others.filter((t) => t < time).length + 1;
+    const of = others.length + 1;
+    if (session === 'practice') return `Practice: ${ordinal(place)} of ${of} on the practice board.`;
+    const cut = session === 'q1' ? Q1_TO_FINAL : session === 'q2' ? Q2_TO_FINAL : 1;
+    const what = session === 'final' ? (place === 1 ? 'You take the hot seat.' : 'Not the hot seat.') : place <= cut ? `In the top ${cut} for now.` : `Outside the top ${cut} for now.`;
+    return `${SESSION_LABEL[session]}: provisional ${ordinal(place)} of ${of} down. ${what}`;
   }
 
   /** Debug and checks: the player's run of the session that is on, without riding it (time in s, or null). */

@@ -357,7 +357,9 @@ export function hotSeatAfter(w: WeekendState, times: Times, n: number): { id: st
 
 // ---------------------------------------------------------------- storage
 
+/** A single weekend and the weekend of the series round that is on have their own keys, so one never ends the other. */
 const KEY = 'downhill.weekend';
+const SERIES_KEY = 'downhill.weekend.series';
 
 /** Check a stored weekend. Anything wrong (shape, generator version, numbers) gives null. */
 export function parseWeekend(v: unknown): WeekendState | null {
@@ -401,22 +403,27 @@ export function parseWeekend(v: unknown): WeekendState | null {
   return o as unknown as WeekendState;
 }
 
-export function loadWeekend(): WeekendState | null {
+export function loadWeekend(kind: 'single' | 'series' = 'single'): WeekendState | null {
+  const key = kind === 'series' ? SERIES_KEY : KEY;
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const w = parseWeekend(JSON.parse(raw));
-    if (!w) localStorage.removeItem(KEY);
+    if (!w || (kind === 'series') !== !!w.series) {
+      localStorage.removeItem(key);
+      return null;
+    }
     return w;
   } catch {
     return null;
   }
 }
 
-export function saveWeekend(w: WeekendState | null) {
+export function saveWeekend(w: WeekendState | null, kind?: 'single' | 'series') {
+  const key = (kind ?? (w?.series ? 'series' : 'single')) === 'series' ? SERIES_KEY : KEY;
   try {
-    if (w) localStorage.setItem(KEY, JSON.stringify(w));
-    else localStorage.removeItem(KEY);
+    if (w) localStorage.setItem(key, JSON.stringify(w));
+    else localStorage.removeItem(key);
   } catch {
     /* private mode: the weekend lives in memory only */
   }

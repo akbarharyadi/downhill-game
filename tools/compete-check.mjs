@@ -55,9 +55,11 @@ const shot = async (name) => {
 };
 
 /** Ride the current run on the autopilot to the finish (fast), then wait for the results screen. */
+let aLines = false;
 async function rideToFinish(timeoutMs = 240000) {
   await page.waitForFunction(() => ['countdown', 'race'].includes(window.__downhill.state().phase), null, { timeout: 30000 });
   await api('autopilot', true);
+  if (aLines) await api('autopilotLine', 'A');
   await api('speed', 6);
   await page.waitForFunction(() => window.__downhill.state().phase === 'results', null, { timeout: timeoutMs, polling: 500 });
   const t = await page.evaluate(() => window.__downhill.state().local?.finishTime ?? null);
@@ -152,10 +154,11 @@ async function playWeekend(label) {
     // A ranked session: wait for the player's turn (or the end), with the board playing.
     const ready = await page.waitForFunction(
       () => {
+        // A finished weekend has the card button (and in a series "Next round", which this loop must not press).
+        if (document.getElementById('btn-wk-card')) return 'done';
         const r = document.getElementById('btn-wk-ride');
         if (r && !r.disabled) return 'ride';
         if (document.getElementById('btn-wk-next')) return 'next';
-        if (document.getElementById('btn-wk-card')) return 'done';
         return false;
       },
       null,
@@ -185,6 +188,11 @@ async function playWeekend(label) {
 
 if (only.has('weekend')) {
   console.log('== race weekend');
+  // A faster autopilot reaches the final (the field's best riders are a little faster than the default autopilot):
+  // every A-line, and a fast setup for dry ground.
+  await api('autopilotSkill', Number(args.skill ?? 1.05));
+  await api('setSetup', 'DHBT');
+  aLines = true;
   await api('weekendNew', 'weekend');
   await page.waitForFunction(() => document.getElementById('weekend').classList.contains('show'), null, { timeout: 10000 });
   await sleep(800);

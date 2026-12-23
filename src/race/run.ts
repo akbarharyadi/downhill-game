@@ -402,6 +402,8 @@ export class RaceRun {
     } else if (local || (r.kind === 'ai' && this.d.solo)) {
       if (offerHotSeat(seed, entry)) this.hot = loadHotSeat(seed);
     } else if (time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
+    // A weekend run: the board in the finish arena shows the weekend's hot seat (the rival, or you when you beat it).
+    if (this.d.weekend && local && !assistedRun && time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
     if (local) {
       this.lastRun = run;
       const oldPb = loadPb(seed, this.assisted);

@@ -170,6 +170,12 @@ check('a bad forecast is not loaded', bad((o) => ((o.forecast as Record<string, 
 check('a stage without its results is not loaded', bad((o) => (o.q2 = null)));
 store.set('downhill.weekend', '{not json');
 check('a broken stored weekend gives null', W.loadWeekend() === null);
+{
+  const sw = W.newWeekend({ seed: 5, seedText: '5', venue: 'S', playerName: 'P', series: { id: 'ALPS', round: 1 } });
+  W.saveWeekend(w);
+  W.saveWeekend(sw);
+  check('a single weekend and a series weekend are kept apart', W.loadWeekend('single')?.seed === w.seed && W.loadWeekend('series')?.seed === 5);
+}
 
 // ---------------------------------------------------------------- series
 

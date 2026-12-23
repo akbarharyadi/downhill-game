@@ -124,8 +124,10 @@ export class Atmosphere {
     const len = r4.mul(0.25).add(0.4);
     // The share of streaks that show: instances above the rain level are folded to nothing.
     const on = smoothstep(r1.mul(0.999), r1.mul(0.999).add(0.001), this.rainLevel);
-    // A streak that is off has no size (no pixels).
-    m.positionNode = centre.add(axis.mul(positionLocal.y.mul(len).mul(on))).add(side.mul(positionLocal.x.mul(0.012).mul(on)));
+    // A streak that is off has no size (no pixels). Far streaks are wider, so they stay about a pixel wide on a small
+    // screen.
+    const wide = float(0.01).add(length(cameraPosition.sub(centre)).mul(0.0022));
+    m.positionNode = centre.add(axis.mul(positionLocal.y.mul(len).mul(on))).add(side.mul(positionLocal.x.mul(wide).mul(on)));
     const across = smoothstep(0.5, 0.0, abs(uv().x.sub(0.5)));
     const along = smoothstep(0.0, 0.3, uv().y).mul(smoothstep(1.0, 0.6, uv().y));
     // Streaks near the camera are blurred and faint; far ones are lost in the mist.
