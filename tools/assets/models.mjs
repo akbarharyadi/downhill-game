@@ -7,7 +7,7 @@ import { ALL_EXTENSIONS, KHRTextureBasisu } from '@gltf-transform/extensions';
 import { compactPrimitive, dedup, meshopt, prune, resample, simplifyPrimitive, weld, weldPrimitive, listTextureSlots } from '@gltf-transform/functions';
 import { MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
 import sharp from 'sharp';
-import { MODELS, RIDER, RIDER_ANIMS, RIDER_MTB } from './catalog.mjs';
+import { MODELS, RIDER, RIDER_ANIMS, RIDER_MTB, TRAIL_ROCKS } from './catalog.mjs';
 import { OUT, ensureDir, kb, parseArgs, rawDir } from './config.mjs';
 import { encodeRgba } from './ktx.mjs';
 
@@ -162,6 +162,17 @@ async function buildRiderMtb(args, outDir) {
   console.log(`model ${RIDER_MTB.id.padEnd(24)} ${sceneTris(doc)} tris, ${root.listSkins()[0]?.listJoints().length ?? 0} joints, clips ${root.listAnimations().map((a) => a.getName()).join(', ')}  ${kb(size)}`);
 }
 
+/** The baked trail rocks (Blender, tools/blender/trail_detail.py): KTX2 textures and meshopt, the four meshes kept. */
+async function buildTrailRocks(raw, outDir) {
+  const src = path.join(raw, TRAIL_ROCKS.src);
+  if (!fs.existsSync(src)) return console.log(`model ${TRAIL_ROCKS.id}: source not found, the trail stones use the rock models`);
+  const doc = await io.read(src);
+  await texturesToKtx2(doc, TRAIL_ROCKS.size, 'etc1s-linear');
+  const out = path.join(outDir, `${TRAIL_ROCKS.id}.glb`);
+  const size = await finish(doc, out);
+  console.log(`model ${TRAIL_ROCKS.id.padEnd(24)} ${sceneTris(doc)} tris, ${doc.getRoot().listMeshes().length} meshes  ${kb(size)}`);
+}
+
 export async function buildModels(args = parseArgs()) {
   const mtbOnly = args['rider-mtb'] && args.only === RIDER_MTB.id;
   const raw = mtbOnly ? '' : rawDir(args);
@@ -172,6 +183,7 @@ export async function buildModels(args = parseArgs()) {
   if (want(RIDER.id)) await buildRider(raw, outDir);
   if (want(RIDER_ANIMS.id)) await buildAnims(raw, outDir);
   if (want(RIDER_MTB.id)) await buildRiderMtb(args, outDir);
+  if (want(TRAIL_ROCKS.id)) await buildTrailRocks(raw, outDir);
 }
 
 if (process.argv[1]?.endsWith('models.mjs')) {

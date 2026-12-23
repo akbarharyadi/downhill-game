@@ -164,6 +164,8 @@ const FALLBACK: Record<Surface, { kind: SurfaceKind; scale: number }> = {
   // Scan tiles (trail tread and rock slab): without the files the trail material leaves them out.
   tread: { kind: 'dirt', scale: 2.4 },
   slab: { kind: 'rock', scale: 3 },
+  // Bark relief of the roots across the trail (baked; without the files the roots use the plain bark).
+  rootbark: { kind: 'wood', scale: 1.2 },
 };
 
 /**
@@ -199,6 +201,9 @@ export class AssetLibrary {
   private store: AssetStore | null = null;
   /** Set when the asset store refuses a file (quota, eviction): later downloads use the HTTP cache again. */
   private storeFailed = false;
+  /** Time and bytes of the hash checks of stored files (measured at load). */
+  private hashMs = 0;
+  private hashBytes = 0;
   private storeOpened = false;
   private manifestReady = false;
   private inFlight = new Map<string, number>();
@@ -638,11 +643,21 @@ export class AssetLibrary {
       const key = assetHref(t.path, t.hash);
       const hit = await store.get(key);
       if (hit) {
-        if (t.bytes === undefined || hit.byteLength === t.bytes) {
+        // Models and textures are also checked by hash (corrupted stored bytes are downloaded again); the size alone does not show them.
+        let bad: string | null = null;
+        if (t.bytes !== undefined && hit.byteLength !== t.bytes) bad = 'the wrong size';
+        else if (t.hash && (t.kind === 'gltf' || t.kind === 'texture' || t.kind === 'texture-linear')) {
+          const t0 = performance.now();
+          const why = await verifyAsset(hit, t);
+          this.hashMs += performance.now() - t0;
+          this.hashBytes += hit.byteLength;
+          if (why) bad = `a ${why}`;
+        }
+        if (!bad) {
           this.progress.stored++;
           return { buf: hit, key, fromStore: true };
         }
-        this.log.push(`${t.path}: stored copy has the wrong size, deleted`);
+        this.log.push(`${t.path}: stored copy has ${bad}, deleted`);
         await store.delete(key);
       }
       // The store is the cache: no second copy in the HTTP cache (cache: no-store).
@@ -858,7 +873,8 @@ export class AssetLibrary {
           sm.roughnessMap = null;
           sm.roughness = 0.88;
         }
-        if (group === 'rock' && sm.isMeshStandardMaterial) p.material = rockMaterial(sm);
+        // Rocks and the baked trail stones: the grey-brown of the hillside rock, darker near the ground.
+        if ((group === 'rock' || group === 'trailrock') && sm.isMeshStandardMaterial) p.material = rockMaterial(sm);
         const m = p.material as Material & { alphaTest?: number; transparent?: boolean };
         if (m.transparent) {
           // Instanced foliage cards: alpha test instead of blending so sorting does not matter.
@@ -1040,6 +1056,7 @@ export class AssetLibrary {
       deferred: this.deferred.size,
       queued: this.swapQueue.length,
       progress: { done: this.progress.done, total: this.progress.total, bytes: this.progress.bytes },
+      storeHash: { ms: Math.round(this.hashMs), bytes: this.hashBytes },
     };
   }
 
@@ -1309,7 +1326,7 @@ function markShared(variants: InstancePart[][]): InstancePart[][] {
 const DEFERRED = Symbol('deferred');
 
 /** Download order in background mode: the ground textures first (they show at once), then sounds, bike, rider, trees, sky, scatter. */
-const SURFACE_ORDER = ['trail', 'forest', 'dirt', 'grass', 'rock', 'gravel', 'mud', 'leaves', 'bark', 'tread', 'slab'];
+const SURFACE_ORDER = ['trail', 'forest', 'dirt', 'grass', 'rock', 'gravel', 'mud', 'leaves', 'bark', 'tread', 'slab', 'rootbark'];
 function priority(t: Task): number {
   if (t.kind === 'texture' || t.kind === 'texture-linear') {
     const i = SURFACE_ORDER.findIndex((s) => t.label.startsWith(`${s} `));

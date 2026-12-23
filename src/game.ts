@@ -11,6 +11,9 @@ import { ChaseCamera } from './render/camera';
 import { HELMET_LAYER } from './render/character';
 import { HelmetCamera, type CameraMount } from './render/helmetCam';
 import { RiderView } from './render/riderView';
+import { setMotionTrack } from './motion/world';
+import { CRASH } from './motion/ragdoll';
+import { ReplaySession } from './replay/session';
 import { SpeedLines } from './render/speedlines';
 import { RaceProps } from './render/raceProps';
 import { Venue, venueDebug } from './render/venue';
@@ -242,6 +245,8 @@ export class Game {
   /** The section and the fork line the local rider was in at the last HUD update. */
   private lastSection = -1;
   private lastLine: 'A' | 'B' | null = null;
+  /** Replays: the recording of the current run and the player (see replay/session.ts). */
+  private replays = new ReplaySession();
   /** Frees the texture nodes of the current world (see recordSurfaceNodes). */
   private releaseNodes: (() => void) | null = null;
 
@@ -283,6 +288,8 @@ export class Game {
       riderName: () => this.playerName(),
     });
     this.hub.bind();
+    document.getElementById('btn-replay')?.addEventListener('click', () => this.openReplay(false));
+    document.getElementById('btn-replay-target')?.addEventListener('click', () => this.openReplay(true));
     this.juice = new Juice(juiceQuality(this.settings.quality));
     this.r.scene.add(this.juice.group);
     this.buildTrack(parseSeed(this.settings.seed));
@@ -663,6 +670,7 @@ export class Game {
     this.world?.dispose();
     this.releaseNodes?.();
     if (!this.track || this.track.seed !== seed >>> 0) this.track = new Track(seed);
+    setMotionTrack(this.track, () => this.r.quality.level);
     // The far-tree pictures belong to the tree species they were made from: new species need new pictures.
     if (this.impostors !== undefined && this.impostorTrees !== this.assets.trees()) {
       for (const i of this.impostors) i?.dispose();
@@ -981,7 +989,36 @@ export class Game {
 
   // ================================================================== race setup
 
+  /** Watch the last run again (or the challenge ghost), with the broadcast cameras and the photo mode. */
+  private openReplay(target: boolean) {
+    if (this.phase !== 'results' || this.net) return;
+    this.firstPerson = false;
+    const ok = this.replays.open(
+      {
+        renderer: this.r,
+        track: this.track,
+        assets: this.assets,
+        chase: this.cam,
+        helmet: this.helmetCam,
+        seedLabel: this.soloRun?.seedText ?? String(this.track.seed),
+        blocked: this.world ? (x, z, r) => this.world!.blockedAt(x, z, r) : undefined,
+        hideGame: (on) => {
+          for (const r of this.riders) r.view.setHidden(on);
+          this.race?.setGhostsVisible(on ? false : this.settings.ghosts);
+          this.juice.update(0, null);
+        },
+        onExit: () => {
+          this.cam.setTrack(this.track);
+          this.r.blurAmount.value = 0;
+        },
+      },
+      target ? this.race?.challengeRun ?? null : null,
+    );
+    if (!ok) this.ui.toast('No replay of this run', 1.5);
+  }
+
   private clearRace() {
+    this.replays.close();
     for (const r of this.riders) {
       r.view.dispose();
       this.ui.removeTag(r.id);
@@ -1271,6 +1308,8 @@ export class Game {
       this.r.followSun(this.r.camera.position);
       this.audio.update(0, false, true, false, false);
       this.speedlines.draw(0, false);
+    } else if (this.replays.active) {
+      this.replays.frame(dt);
     } else if (!this.paused) {
       this.updateRace(dt * this.debugSpeed, now);
     }
@@ -1368,6 +1407,7 @@ export class Game {
         else this.audio.play('beep', 2);
         this.venue?.startBeep(beeps + 1, beeps, 'GO');
         this.race?.start(local);
+        this.replays.start(this.track.seed, this.mode);
         const bootStats = (window as unknown as { __boot?: Record<string, number> }).__boot;
         if (bootStats && bootStats.go === undefined) bootStats.go = Math.round(performance.now());
         this.ui.countdown('GO!');
@@ -1421,6 +1461,8 @@ export class Game {
       this.ui.washFlash();
     }
 
+    // The local rider's pedalling turns the cranks (and silences the freehub, see audio.update below).
+    if (local) local.view.setPedalHint(!local.sim?.finished && (this.autopilotOn ? 0.5 : input.pedal) > 0.1);
     // Poses: own riders from the sim, remote ones from the snapshot buffer.
     for (const r of this.riders) {
       if (r.sim) r.sim.pose(r.pose);
@@ -1434,6 +1476,7 @@ export class Game {
       }
       r.view.update(r.pose, dt, this.r.camera.position);
     }
+    if (this.phase === 'race') this.replays.capture(this.raceTime, this.riders, this.firstPerson ? this.mount : 'chase', racing);
     this.afterContactFrame(now);
     this.race?.frame(dt, this.phase === 'countdown' ? 0 : this.raceTime, this.riders, this.local, this.input.isHeld('splits') || now < this.splitsUntil, this.r.camera);
 
@@ -2121,6 +2164,31 @@ export class Game {
       },
       /** Knock the local rider down (to check the tumble and the remount). */
       crashLocal: () => this.local?.sim?.knockDown('Test crash') ?? false,
+      /** The crash ragdoll, suspension and replay state of the local rider. */
+      motion: () => this.local?.view.motionDebug() ?? null,
+      /** Replays: the state, open the last run (or the challenge ghost), and drive the player. */
+      replay: () => this.replays.debug(),
+      replayStrip: () => this.replays.stripCrashFrames(),
+      replayOpen: (target = false) => {
+        this.openReplay(target);
+        return this.replays.active;
+      },
+      replayDo: (cmd: { seek?: number; speed?: number; camera?: string; pause?: boolean; photo?: boolean; exit?: boolean }) => {
+        const p = this.replays.player;
+        if (!p) return null;
+        if (cmd.seek !== undefined) p.seek(cmd.seek);
+        if (cmd.speed !== undefined) p.setSpeed(cmd.speed);
+        if (cmd.camera) p.setCamera(cmd.camera as 'tv');
+        if (cmd.pause !== undefined && cmd.pause !== p.paused) p.togglePause();
+        if (cmd.photo !== undefined) p.setPhoto(cmd.photo);
+        if (cmd.exit) p.exit();
+        return this.replays.player?.debug() ?? null;
+      },
+      /** Rock gardens of the course (track s from, to), for the suspension check. */
+      rockGardens: () => this.track.rockGardens.map((g) => [g.s0, g.s1]),
+      /** Knock the local rider down with a crash of one kind (the ragdoll starts differently for each). */
+      crashAs: (kind: 'otb' | 'washout' | 'casing' | 'tree') =>
+        this.local?.sim?.knockDown({ otb: 'Over the bars', washout: 'Washed out', casing: 'Cased it', tree: 'Hit a tree' }[kind] ?? 'Test crash', CRASH[kind]) ?? false,
       setMode: (m: GameMode) => {
         this.settings.mode = m;
         this.mode = m;
@@ -2157,6 +2225,7 @@ export class Game {
     if (local.finishTime !== null && !this.resultsShown && this.raceTime > local.finishTime + 2.5) {
       this.resultsShown = true;
       this.phase = 'results';
+      this.replays.stop();
       this.ui.showHud(false, false);
       this.ui.show('results');
       this.showResults();
@@ -2208,6 +2277,9 @@ export class Game {
     // In a room the seed is the room's: the host's own text, or the number for a guest.
     const seedText = this.soloRun?.seedText ?? (this.net && !this.net.isHost ? String(this.track.seed) : this.ui.el.seed.value || this.settings.seed);
     if (race) this.hub.setRun(race.lastRun ? race : null, this.track.seed, seedText, this.net ? null : dk);
+    // Replays: the last run (solo only), and the friend's challenge ghost when this run raced one.
+    document.getElementById('btn-replay')?.classList.toggle('hidden', !!this.net || !this.replays.data);
+    document.getElementById('btn-replay-target')?.classList.toggle('hidden', !!this.net || !race?.challengeRun);
     this.ui.results(rows, this.selfId, this.resultsFinal, canRestart, race ? { hot: race.resultHot, pb: race.resultPb, challenge: race.resultChallenge, assisted: race.assisted, daily: race.lastRun && !this.net ? this.hub.dailyLine(race.daily, dk, race.assisted) : '', canShare: !!race.lastRun } : undefined);
   }
 

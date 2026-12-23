@@ -27,7 +27,11 @@ import type { BikeContacts } from '../assets/models';
 import type { RiderPose } from '../physics/bike';
 import { clamp, damp } from '../util/math';
 import { bindToModel, clothMaterial, dhHelmet, firstPersonMask, fpValue, neckBrace, prepareKit } from './riderKit';
-import { riderMaterials, type RiderMaterials } from './riderModel';
+import { addClothValues, riderMaterials, type RiderMaterials } from './riderModel';
+import { currentMotionQuality } from '../motion/world';
+import { RagdollSkeleton } from './ragdollPose';
+import { J, RN } from '../motion/ragdoll';
+import type { CrashFrame } from '../motion/crash';
 
 /**
  * Body regions for the kit colours, from the bone that moves each vertex most.
@@ -245,6 +249,7 @@ const ATTACK = new Vector3(0, 0.25, 0.36);
 /** Attack position: hip height over the bottom bracket and how far behind it (pivot space, metres). */
 const ATTACK_UP = 0.86;
 const ATTACK_BACK = 0.27;
+const _seatUp = new Vector3(0, 0.1, 0.02);
 /** Layer of the local rider's helmet: the helmet camera does not draw it. */
 export const HELMET_LAYER = 2;
 
@@ -290,6 +295,7 @@ export class CharacterRider {
   private contactInit = false;
   private pedalLocal = [new Vector3(), new Vector3()];
   private seatLocal = SEAT.clone();
+  private bbRestY = 0;
   /** Bind-pose local rotations of the torso bones (the attack position is built from them). */
   private rest = new Map<Bone, Quaternion>();
   /** Forward lean of the back (rad), kept between frames. */
@@ -336,7 +342,192 @@ export class CharacterRider {
       const b = this.bones[n];
       if (b) this.rest.set(b, b.quaternion.clone());
     }
+    // Ragdoll mapping: measured on the bind pose (before any clip plays).
+    this.model.updateMatrixWorld(true);
+    this.ragSkel = new RagdollSkeleton((n) => this.bones[n as BoneName] ?? (this.model.getObjectByName(n) as Bone | undefined));
+    this.ragSkel.bind();
+    this.skinned = this.findSkinned();
     this.startClips(ch);
+  }
+
+  // ------------------------------------------------------------------ crash ragdoll
+
+  private ragSkel: RagdollSkeleton;
+  private skinned: SkinnedMesh | null = null;
+  /** Joint points of the last two frames (world), for the velocities at the crash moment. */
+  private pts = new Float32Array(RN * 3);
+  private ptsPrev = new Float32Array(RN * 3);
+  private ptsDt = 0;
+  private ptsCount = 0;
+  /** The crash frame to show in this update (set by the view before update), and the state of the get-up. */
+  private crashShow: CrashFrame | null = null;
+  private inRagdoll = false;
+  private getup: { action: AnimationAction | null; local: Map<Object3D, Quaternion>; pelvisPos: Vector3; pelvisQuat: Quaternion; anchor: Vector3; yaw: number } | null = null;
+
+  private findSkinned(): SkinnedMesh | null {
+    let out: SkinnedMesh | null = null;
+    this.model.traverse((o) => {
+      if (!out && (o as SkinnedMesh).isSkinnedMesh) out = o as SkinnedMesh;
+    });
+    return out;
+  }
+
+  /** True when this rider can be shown as a ragdoll (the skeleton has every joint). */
+  get ragdollReady(): boolean {
+    return this.ragSkel.ok && this.ptsCount >= 2;
+  }
+
+  /** Joint points (world) and their velocities (m/s) of the last riding frame: the start of a crash. */
+  ragdollStart(points: Float32Array, vel: Float32Array) {
+    points.set(this.pts);
+    const k = this.ptsDt > 1e-4 ? 1 / this.ptsDt : 0;
+    for (let i = 0; i < RN * 3; i++) vel[i] = Math.max(-40, Math.min(40, (this.pts[i] - this.ptsPrev[i]) * k));
+  }
+
+  /** The pose jumped (a replay seek): the joint history is not valid, a crash right after uses the canned tumble. */
+  resetMotion() {
+    this.ptsCount = 0;
+    this.ptsDt = 0;
+  }
+
+  /** Show this crash frame in the next update (null: no ragdoll, the canned crash or riding). */
+  showCrash(f: CrashFrame | null) {
+    this.crashShow = f;
+  }
+
+  private capturePoints(dt: number) {
+    this.ptsPrev.set(this.pts);
+    this.ragSkel.capture(this.pts);
+    this.ptsDt = dt;
+    this.ptsCount = Math.min(2, this.ptsCount + 1);
+  }
+
+  /** All bones back to the bind pose (the clips then write over it). */
+  private resetSkeleton() {
+    this.skinned?.skeleton.pose();
+    this.hasSaved = false;
+  }
+
+  /** The ragdoll pose, then the get-up clip blended in from it while the body moves to the bike. */
+  private updateCrash(f: CrashFrame) {
+    if (!this.inRagdoll) {
+      this.inRagdoll = true;
+      this.getup = null;
+      for (const n of ['Death01', 'Sitting_Exit', 'GetUp', 'GetUp_Back', 'Hit_Chest']) this.actions.get(n)?.stop();
+      this.blendWeight('Driving_Loop', 0);
+      this.blendWeight('Sitting_Idle_Loop', 0);
+      this.ik = 0;
+      this.hasSaved = false;
+      this.holder.position.set(0, 0, 0);
+      this.holder.quaternion.identity();
+      this.setDrape(0);
+    }
+    if (f.getup <= 0 || !this.skinned) {
+      this.holder.position.set(0, 0, 0);
+      this.holder.quaternion.identity();
+      this.holder.updateMatrixWorld(true);
+      this.ragSkel.apply(f.rider);
+      return;
+    }
+    if (!this.getup) this.startGetUp(f);
+    const G = this.getup!;
+    const u = f.getup;
+    const e = u * u * (3 - 2 * u);
+    // The body moves from where it lies to the bike (the pivot), turning to the bike's heading.
+    this.pivot.updateMatrixWorld(true);
+    const a = this.pivot.worldToLocal(G.anchor.clone());
+    this.holder.position.copy(a).multiplyScalar(1 - e);
+    this.holder.position.y = Math.min(this.holder.position.y, 0);
+    const pq = this.pivot.getWorldQuaternion(new Quaternion());
+    const want = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), G.yaw);
+    const local = pq.clone().invert().multiply(want);
+    this.holder.quaternion.copy(local).slerp(new Quaternion(), e);
+    this.holder.updateMatrixWorld(true);
+    // Clip pose at this point of the get-up.
+    this.resetSkeleton();
+    if (G.action) {
+      G.action.time = Math.min(G.action.getClip().duration - 1e-3, u * G.action.getClip().duration);
+      this.mixer.update(0);
+    }
+    // Blend in from the ragdoll pose over the first third.
+    const w = Math.min(1, u / 0.3);
+    const ws = w * w * (3 - 2 * w);
+    if (ws < 1) {
+      const pel = this.bones.pelvis;
+      for (const [bone, q] of G.local) bone.quaternion.copy(q.clone().slerp(bone.quaternion, ws));
+      if (pel) {
+        // The pelvis keeps its world place from the ragdoll (its parent has moved with the holder).
+        pel.parent!.updateMatrixWorld(true);
+        const lp = pel.parent!.worldToLocal(G.pelvisPos.clone());
+        const pw = pel.parent!.getWorldQuaternion(new Quaternion());
+        const lq = pw.invert().multiply(G.pelvisQuat);
+        pel.position.copy(lp.lerp(pel.position, ws));
+        pel.quaternion.copy(lq.slerp(pel.quaternion, ws));
+      }
+    }
+  }
+
+  private startGetUp(f: CrashFrame) {
+    const p = f.rider;
+    // Apply the last ragdoll pose and keep it as the start of the blend.
+    this.holder.position.set(0, 0, 0);
+    this.holder.quaternion.identity();
+    this.holder.updateMatrixWorld(true);
+    this.ragSkel.apply(p);
+    const local = new Map<Object3D, Quaternion>();
+    for (const n of BONES) {
+      const b = this.bones[n];
+      if (b && n !== 'pelvis') local.set(b, b.quaternion.clone());
+    }
+    const pel = this.bones.pelvis!;
+    const pelvisPos = pel.getWorldPosition(new Vector3());
+    const pelvisQuat = pel.getWorldQuaternion(new Quaternion());
+    // Lying face down or on the back: the chest's forward direction (hips to shoulders frame) points down or up.
+    const up = new Vector3(p[J.Chest * 3] - p[J.Pelvis * 3], p[J.Chest * 3 + 1] - p[J.Pelvis * 3 + 1], p[J.Chest * 3 + 2] - p[J.Pelvis * 3 + 2]);
+    const right = new Vector3(p[J.ShR * 3] - p[J.ShL * 3], p[J.ShR * 3 + 1] - p[J.ShL * 3 + 1], p[J.ShR * 3 + 2] - p[J.ShL * 3 + 2]);
+    const fwd = new Vector3().crossVectors(up, right);
+    const prone = fwd.y < 0;
+    // Facing of the clip: GetUp starts face down with the head forward, GetUp_Back on the back with the head backward.
+    const hx = p[J.Head * 3] - p[J.Pelvis * 3];
+    const hz = p[J.Head * 3 + 2] - p[J.Pelvis * 3 + 2];
+    const yaw = prone ? Math.atan2(-hx, -hz) : Math.atan2(hx, hz);
+    let lowest = Infinity;
+    for (let i = 0; i < RN; i++) lowest = Math.min(lowest, p[i * 3 + 1]);
+    const anchor = new Vector3(p[J.Pelvis * 3], lowest - 0.06, p[J.Pelvis * 3 + 2]);
+    const action = this.actions.get(prone ? 'GetUp' : 'GetUp_Back') ?? this.actions.get('GetUp') ?? this.actions.get('Sitting_Exit') ?? null;
+    if (action) {
+      action.reset();
+      action.setLoop(LoopOnce, 1);
+      action.clampWhenFinished = true;
+      action.setEffectiveTimeScale(0);
+      action.setEffectiveWeight(1);
+      action.play();
+    }
+    this.getup = { action, local, pelvisPos, pelvisQuat, anchor, yaw };
+    // The clip's first pelvis is not at the model origin: move the anchor so that it falls on the ragdoll's pelvis.
+    if (action) {
+      this.pivot.updateMatrixWorld(true);
+      this.holder.position.copy(this.pivot.worldToLocal(anchor.clone()));
+      const pq = this.pivot.getWorldQuaternion(new Quaternion());
+      this.holder.quaternion.copy(pq.invert().multiply(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), yaw)));
+      this.holder.updateMatrixWorld(true);
+      this.resetSkeleton();
+      action.time = 0;
+      this.mixer.update(0);
+      const at = pel.getWorldPosition(new Vector3());
+      anchor.x += pelvisPos.x - at.x;
+      anchor.z += pelvisPos.z - at.z;
+    }
+  }
+
+  /** The crash is over: back to the riding pose (the clips and the IK take over, fading in). */
+  private endCrash() {
+    this.inRagdoll = false;
+    this.getup?.action?.stop();
+    this.getup = null;
+    this.holder.position.set(0, 0, 0);
+    this.holder.quaternion.identity();
+    this.resetSkeleton();
   }
 
   /** The code-made rider (the old Quaternius body with a loose kit, helmet, brace and shoes). */
@@ -394,7 +585,8 @@ export class CharacterRider {
    * built. Per rider: the materials with the team colour, the LOD sets and the finger bones.
    */
   private setupModel(grip: Map<string, Quaternion>, primary: Color) {
-    const mats = riderMaterials(this.model, primary, this.hideHead);
+    addClothValues(this.model);
+    const mats = riderMaterials(this.model, primary, this.hideHead, currentMotionQuality().cloth);
     const lods: [Object3D[], Object3D[]] = [[], []];
     const drape: SkinnedMesh[] = [];
     this.model.traverse((o) => {
@@ -571,6 +763,7 @@ export class CharacterRider {
     this.pedalLocal[0].copy(loc(C.pedalL));
     this.pedalLocal[1].copy(loc(C.pedalR));
     const bb = this.pedalLocal[0].clone().add(this.pedalLocal[1]).multiplyScalar(0.5);
+    this.bbRestY = bb.y;
     this.seatLocal.copy(loc(C.seat)).add(new Vector3(0, 0.1, 0.02));
     // Attack position on level cranks: hips low and back, about 0.63 m over the bottom bracket and 0.18 m behind it.
     this.attackLocal.set(0, bb.y + ATTACK_UP, bb.z + ATTACK_BACK);
@@ -584,6 +777,19 @@ export class CharacterRider {
     }
     this.footVec.applyAxisAngle(new Vector3(1, 0, 0), 0.1);
     this.ankleOff.set(0, 0.045, 0).sub(this.footVec);
+  }
+
+  /** The pedals turn with the cranks and the frame moves on the suspension: the pedal and seat points every frame. */
+  private refreshContacts() {
+    const C = this.contacts!;
+    const loc = (o: Object3D, out: Vector3) => this.pivot.worldToLocal(o.getWorldPosition(out));
+    loc(C.pedalL, this.pedalLocal[0]);
+    loc(C.pedalR, this.pedalLocal[1]);
+    loc(C.seat, this.seatLocal).add(_seatUp);
+    const bbY = (this.pedalLocal[0].y + this.pedalLocal[1].y) * 0.5;
+    const bbZ = (this.pedalLocal[0].z + this.pedalLocal[1].z) * 0.5;
+    // The legs soak up 40 % of the frame's suspension motion: the hips move with the rest.
+    this.attackLocal.set(0, this.bbRestY + (bbY - this.bbRestY) * 0.6 + ATTACK_UP, bbZ + ATTACK_BACK);
   }
 
   /** World position between the two grips. */
@@ -627,6 +833,34 @@ export class CharacterRider {
     for (const [bone, q] of this.mtb.fingers) bone.quaternion.copy(q);
   }
 
+  /** Spring of the goggle strap's back half (model space, metres) and its velocity. */
+  private strap = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, lastSpeed: NaN };
+
+  /**
+   * Jersey flutter and the goggle strap: the flutter grows with the speed (no flutter below about 4 m/s); the strap is a
+   * spring "bone" behind the head that lags the bike's vertical and fore-aft accelerations (landings, braking).
+   */
+  private updateCloth(p: RiderPose, dt: number, ay: number) {
+    const c = this.mtb?.mats.cloth;
+    if (!c || dt <= 0) return;
+    c.time.value += dt;
+    const wind = clamp((p.speed - 4) / 18, 0, 1.2);
+    c.amp.value = wind * 0.018;
+    const S = this.strap;
+    if (Number.isNaN(S.lastSpeed)) S.lastSpeed = p.speed;
+    const ax = clamp((p.speed - S.lastSpeed) / Math.max(dt, 1e-3), -15, 15);
+    S.lastSpeed = p.speed;
+    const k = 220;
+    const d = 9;
+    S.vy += (-k * S.y - d * S.vy - (p.grounded ? ay : 0) * 0.02) * dt;
+    S.vz += (-k * S.z - d * S.vz + ax * 0.02) * dt;
+    S.y = clamp(S.y + S.vy * dt, -0.012, 0.012);
+    S.z = clamp(S.z + S.vz * dt, -0.012, 0.012);
+    // A fine buzz of the strap's tail at speed.
+    const buzz = wind * 0.0015 * Math.sin(this.time * 41);
+    c.strap.value.set(0, S.y + buzz, S.z - wind * 0.002);
+  }
+
   /** The jersey hem follows the lean of the back (0 upright, 1 attack position). */
   private setDrape(w: number) {
     for (const m of this.mtb?.drape ?? []) {
@@ -636,6 +870,21 @@ export class CharacterRider {
   }
 
   update(p: RiderPose, dt: number, viewer?: Vector3) {
+    const show = this.crashShow;
+    this.crashShow = null;
+    if (show) {
+      this.time += dt;
+      this.updateLod(viewer);
+      this.updateCrash(show);
+      this.ptsCount = 0;
+      return;
+    }
+    if (this.inRagdoll) this.endCrash();
+    this.updateRide(p, dt, viewer);
+    this.capturePoints(dt);
+  }
+
+  private updateRide(p: RiderPose, dt: number, viewer?: Vector3) {
     this.time += dt;
     this.updateLod(viewer);
     const crashing = p.crash > 0;
@@ -688,6 +937,7 @@ export class CharacterRider {
     this.applyGrip();
     this.pivot.updateMatrixWorld(true);
     if (this.contacts && !this.contactInit) this.initContacts();
+    else if (this.contacts) this.refreshContacts();
     if (this.ik < 0.01 || !this.bones.pelvis) {
       this.hasSaved = false;
       this.setDrape(0);
@@ -742,6 +992,7 @@ export class CharacterRider {
     D.lastRoll = p.roll;
     // The head leads the turn: it looks toward where the bike will point in about 0.6 s.
     D.look += (clamp(D.yawRate * 0.6, -0.55, 0.55) - D.look) * damp(4, dt);
+    this.updateCloth(p, dt, ay);
 
     // ---- pelvis over the bike: seated when idle, standing attack position when riding
     const crouch = p.crouch;
@@ -789,7 +1040,10 @@ export class CharacterRider {
       }
       this.lean = L;
       pose(L + extra);
-      this.setDrape(clamp((L + extra) / 0.8, 0, 1) * w);
+      // Jersey: the hem follows the lean of the back and the wind presses it on at speed, with a small flutter.
+      const wind = clamp((p.speed - 4) / 16, 0, 1);
+      const flutter = wind * 0.07 * Math.sin(this.time * 19 + 0.6 * Math.sin(this.time * 7.3));
+      this.setDrape(clamp(clamp((L + extra) / 0.8, 0, 1) * 0.8 + wind * 0.3 + flutter, 0, 1) * w);
       // Head up: the face turns back toward the trail ahead (about 20 degrees below the horizon).
       const back = L + extra + 0.22 - 0.35;
       if (B.neck_01) rotateBoneWorld(B.neck_01, side, back * 0.45);
@@ -798,6 +1052,20 @@ export class CharacterRider {
       const upAxis = _d.set(0, 1, 0).transformDirection(this.pivot.matrixWorld);
       if (B.neck_01) rotateBoneWorld(B.neck_01, upAxis, -D.look * 0.35);
       if (B.Head) rotateBoneWorld(B.Head, upAxis, -D.look * 0.65);
+      // Whip (the bike yaws under the rider) and table-top (the bike lies over): the hips go with the bike, the upper
+      // body and the head turn back toward the line of flight.
+      const whip = p.grounded ? 0 : clamp(p.spin, -1.2, 1.2);
+      if (Math.abs(whip) > 0.01) {
+        if (B.spine_02) rotateBoneWorld(B.spine_02, upAxis, whip * 0.25);
+        if (B.spine_03) rotateBoneWorld(B.spine_03, upAxis, whip * 0.25);
+        if (B.Head) rotateBoneWorld(B.Head, upAxis, whip * 0.3);
+      }
+      const table = p.grounded ? 0 : clamp(p.roll, -1, 1);
+      if (Math.abs(table) > 0.01) {
+        const fwd = _c.set(0, 0, -1).transformDirection(this.pivot.matrixWorld);
+        if (B.spine_02) rotateBoneWorld(B.spine_02, fwd, -table * 0.2);
+        if (B.Head) rotateBoneWorld(B.Head, fwd, -table * 0.35);
+      }
       if (w < 0.999)
         for (const n of torso) {
           const b = B[n];
@@ -819,6 +1087,11 @@ export class CharacterRider {
         : new Vector3(PEDAL.x * s, PEDAL.y, PEDAL.z + (s < 0 ? -0.14 : 0.14));
       if (g > 0.01 && p.grabKind === 1) ped.lerp(new Vector3(0.18 * s, 0.25, 0.95), g);
       if (g > 0.01 && p.grabKind === 2) ped.lerp(new Vector3(0.24 * s, 0.05, -0.25), g);
+      // Dab: the foot on the side the bike tips to comes off the pedal and down to the ground beside the bike.
+      if (p.foot > 0.01 && !crashing) {
+        const tip = p.roll >= 0 ? -1 : 1;
+        if (s === tip) ped.lerp(new Vector3(0.44 * s, -0.78, -0.12), Math.sin(Math.min(1, p.foot) * Math.PI));
+      }
       const tgt = this.pivotPoint(ped, new Vector3());
       // Knees forward and a little out over the pedals.
       // Knees forward and out; they open more when the legs absorb a bump and swing against the roll for a moment.
@@ -866,6 +1139,9 @@ export class CharacterRider {
 
   dispose() {
     this.mixer.stopAllAction();
+    // The clip bindings of the mixer and the bone texture of each skinned mesh (cloned per rider) stay otherwise.
+    this.mixer.uncacheRoot(this.model);
+    this.model.traverse((o) => (o as SkinnedMesh).isSkinnedMesh && (o as SkinnedMesh).skeleton?.dispose());
     this.holder.removeFromParent();
     this.kitMat?.dispose();
     this.mtb?.mats.dispose();

@@ -13,6 +13,7 @@ import {
   MeshStandardMaterial,
   MeshStandardNodeMaterial,
   PlaneGeometry,
+  SphereGeometry,
   Quaternion,
   Vector3,
   type Material,
@@ -26,7 +27,7 @@ import type { InstancePart } from '../assets/models';
 import { clamp, smoothstep } from '../util/math';
 import { fbm2, noise2 } from '../util/noise';
 import { Rng } from '../util/rng';
-import { registerCutout, splatMaterial, surfaceMaterial, surfaceTexture } from './materials';
+import { registerCutout, rootMaterial, splatMaterial, surfaceMaterial, surfaceTexture } from './materials';
 import { Forest, type Impostor } from './forest';
 import { raceCourse } from '../race/course';
 import { inZone, venueZones } from './venueLayout';
@@ -79,7 +80,7 @@ interface PropChunk {
 /** Builds all static meshes for a track. Call dispose() before building another. */
 export class World {
   readonly group = new Group();
-  stats = { terrainVerts: 0, corridorVerts: 0, trees: 0, rocks: 0, stones: 0, roots: 0, props: 0, grass: 0, drawables: 0, buildMs: 0 };
+  stats = { terrainVerts: 0, corridorVerts: 0, trees: 0, rocks: 0, stones: 0, roots: 0, props: 0, decals: 0, grass: 0, drawables: 0, buildMs: 0 };
   private forest: Forest;
   private grass: GrassField;
   private props: PropChunk[] = [];
@@ -1369,7 +1370,9 @@ export class World {
   /** Stones set into the riding line and the rock gardens: only the top sticks out, as in the physics surface. */
   private buildStones() {
     const tr = this.track;
-    const variants = this.assets.rocks();
+    // The baked trail stones (worn flat tops, normal maps) when they loaded, else the rock models.
+    const baked = this.assets.scatter('trailrock');
+    const variants = baked.length ? baked : this.assets.rocks();
     if (!variants.length) return;
     const boxes = variants.map((v) => this.variantBox(v));
     const list: Placement[] = [];
@@ -1395,7 +1398,12 @@ export class World {
     const tr = this.track;
     if (!tr.roots.length) return;
     // Exposed roots: dark, damp bark, only a little lighter where the wheels wore it.
-    const mat = surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.64, 0.5, 0.4), wet: 1 });
+    // With the baked root relief (rootbark): its own material, UVs in metres along the root and once around it.
+    const relief = this.assets.surface('rootbark');
+    const deep = relief.real;
+    const mat = deep
+      ? rootMaterial(this.assets.surface('bark'), relief, new Color(0.64, 0.5, 0.4), 1)
+      : surfaceMaterial(this.assets.surface('bark'), { tint: new Color(0.64, 0.5, 0.4), wet: 1 });
     const RAD = 7;
     const chunk = 300;
     const byChunk = new Map<number, typeof tr.roots>();
@@ -1461,7 +1469,7 @@ export class World {
             pos.push(path[k].x + B.x * cx * w + N.x * cy * radii[k], path[k].y + B.y * cx * w + N.y * cy * radii[k], path[k].z + B.z * cx * w + N.z * cy * radii[k]);
             nrm.push(nx, ny, nz);
             // The bark texture covers 1.4 m: stretch it so a thin root shows several bark ridges around it.
-            uvs.push(arc * 2.5, (j / RAD) * 0.9);
+            uvs.push(deep ? arc : arc * 2.5, deep ? j / RAD : (j / RAD) * 0.9);
           }
           if (k > 0) {
             const prev = base - (RAD + 1);
@@ -1495,6 +1503,7 @@ export class World {
       root: [],
       branch: [],
       fern: [],
+      trailrock: [],
       pebble: [],
       edgeLog: [],
     };
@@ -1549,7 +1558,9 @@ export class World {
     const far = this.quality.propDistance;
     let n = 0;
     n += this.instance(a.scatter('root'), items.root, { cast: true, far });
-    n += this.instance(a.rocks(), items.pebble, { cast: false, far: far * 0.5 });
+    // Loose stones on the edges: the baked trail stones when they loaded (they are seen close up).
+    const pebbles = a.scatter('trailrock');
+    n += this.instance(pebbles.length ? pebbles : a.rocks(), items.pebble, { cast: false, far: far * 0.5 });
     n += this.instance(a.scatter('branch'), items.branch, { cast: false, far: far * 0.6 });
     n += this.instance(a.scatter('stump'), items.stump, { cast: true, far: far * 1.5 });
     n += this.instance(a.scatter('trunk'), items.trunk, { cast: true, far: far * 1.5 });
@@ -1619,7 +1630,66 @@ export class World {
     const twig = twigGeo.clone().scale(0.012, 1, 0.012);
     twig.userData.shared = false;
     n += this.instance([[{ geometry: twig, material: twigMat }]], twigs, { cast: true, far });
+    n += this.buildEdgeDecals(rng, k, far);
     this.stats.props += n;
+  }
+
+  /**
+   * The decal layer at the trail edges: mats of fallen pine needles that reach over the bench edge (flat cards with
+   * many thin strokes, rust brown to grey) and a few pine cones. Same instancing and chunks as the litter.
+   */
+  private buildEdgeDecals(rng: Rng, k: number, far: number): number {
+    const tr = this.track;
+    const card = new PlaneGeometry(1, 1);
+    card.rotateX(-Math.PI / 2);
+    card.userData.shared = true;
+    const m = new MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0, side: DoubleSide });
+    const lu = uv().sub(0.5);
+    const ih = hash(instanceIndex.add(311));
+    // Needles: three layers of short strokes at random angles (rotate the card space per layer), round mat outline.
+    let cover = float(0) as unknown as ReturnType<typeof lu.x.max>;
+    for (let i = 0; i < 3; i++) {
+      const a = ih.mul(6.28).add(i * 1.9);
+      const ca = a.cos();
+      const sa = a.sin();
+      const p = vec2(lu.x.mul(ca).sub(lu.y.mul(sa)), lu.x.mul(sa).add(lu.y.mul(ca)));
+      const along = fract(p.y.mul(3.3).add(hash(fract(p.x.mul(41)).mul(97).floor().add(i * 13)).mul(3)));
+      const strand = step(0.86, fract(p.x.mul(41))).mul(step(0.18, along));
+      cover = cover.max(strand);
+    }
+    const edge = float(1).sub(smoothstepNode(0.32, 0.5, lu.length().add(mx_noise_float(vec3(lu.mul(6), ih.mul(9))).mul(0.06))));
+    m.opacityNode = cover.mul(edge);
+    m.alphaTest = 0.5;
+    m.colorNode = mix(vec3(0.24, 0.13, 0.06), vec3(0.33, 0.27, 0.2), hash(instanceIndex.add(7))).mul(mix(float(0.7), float(1.05), ih));
+    registerCutout(m);
+    const cone = new SphereGeometry(1, 7, 5);
+    cone.scale(0.03, 0.028, 0.05);
+    cone.translate(0, 0.022, 0);
+    const coneMat = new MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 });
+    // Scales: dark rings along the cone.
+    coneMat.colorNode = mix(vec3(0.16, 0.09, 0.05), vec3(0.3, 0.19, 0.1), step(0.5, fract(uv().y.mul(9))));
+    const mats: Placement[] = [];
+    const cones: Placement[] = [];
+    for (let s = 10; s < tr.length - 10; s += 1.1 / k) {
+      const hw = tr.halfWidthAt(s);
+      for (const side of [-1, 1]) {
+        if (rng.chance(0.55)) {
+          // A mat lies over the bench edge: half on the edge of the riding corridor, half beside it.
+          const d = side * (hw - 0.05 + rng.range(0, 0.9));
+          const p = tr.pointXZ(s + rng.range(-0.4, 0.4), d);
+          mats.push({ x: p.x, y: this.groundSD(s, d) + 0.006, z: p.z, scale: rng.range(0.35, 0.85), rot: rng.range(0, 6.28), variant: 0, tilt: rng.range(-0.15, 0.15), roll: rng.range(-0.15, 0.15), sy: 1 });
+        }
+        if (rng.chance(0.22)) {
+          const d = side * (hw + rng.range(0.1, 1.4));
+          const p = tr.pointXZ(s + rng.range(-0.5, 0.5), d);
+          cones.push({ x: p.x, y: this.groundSD(s, d), z: p.z, scale: rng.range(0.8, 1.2), rot: rng.range(0, 6.28), variant: 0, roll: rng.range(-0.3, 0.3) });
+        }
+      }
+    }
+    let n = this.instance([[{ geometry: card, material: m }]], mats, { cast: false, far });
+    n += this.instance([[{ geometry: cone, material: coneMat }]], cones, { cast: false, far: far * 0.7 });
+    this.stats.decals = mats.length + cones.length;
+    return n;
   }
 
   /** Grass clumps in clearings and on open ground near the trail, in 30 m chunks. */

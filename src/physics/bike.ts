@@ -6,6 +6,7 @@ import { FEEL, armPumpBrake, armPumpStep, availableGrip, caseShortness, gripBudg
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
 import { Rng } from '../util/rng';
 import type { Line, SurfaceKind } from '../track/sections/types';
+import { CRASH, crashKindOf, type CrashKind } from '../motion/ragdoll';
 
 export type SimEvent =
   | { type: 'takeoff'; scrub: boolean }
@@ -57,6 +58,8 @@ export interface RiderPose {
   grounded: boolean;
   /** Foot-down (dab) animation amount, 0..1. */
   foot: number;
+  /** Kind of the current crash for the ragdoll (see motion/ragdoll.ts CRASH); absent for remote riders and ghosts. */
+  crashKind?: number;
 }
 
 const GRAB_NAMES = ['Seat Snatch', 'Sky Reach', 'Tuck Grab'];
@@ -116,6 +119,8 @@ export class BikeSim {
   crashTimer = 0;
   /** Tumble time of the current crash (s). */
   crashTime = 0;
+  /** Kind of the current crash (render only: the ragdoll's start). */
+  crashKind = 0;
   ghostTimer = 0;
   offTrackTimer = 0;
   private farTimer = 0;
@@ -334,9 +339,9 @@ export class BikeSim {
   }
 
   /** Knock the rider down (a takedown). False when the rider cannot crash now (crashed, ghost or finished). */
-  knockDown(reason: string): boolean {
+  knockDown(reason: string, kind: CrashKind = CRASH.washout): boolean {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return false;
-    this.crash(reason);
+    this.crash(reason, kind);
     return this.crashed;
   }
 
@@ -407,10 +412,12 @@ export class BikeSim {
     this.events.push({ type: 'respawn', reason: 'crash', penalty: 0 });
   }
 
-  private crash(reason: string) {
+  /** `kind`: the crash kind when the caller knows it; else it comes from the fixed reason text of the simulation (never from a name). */
+  private crash(reason: string, kind?: CrashKind) {
     if (this.crashed || this.ghostTimer > 0 || this.finished) return;
     this.crashed = true;
     this.crashTimer = 0;
+    this.crashKind = kind ?? crashKindOf(reason);
     const v = Math.max(this.speed, Math.hypot(this.vel.x, this.vel.z));
     this.crashTime = clamp(T.crashTimeMin + v / T.crashSpeedTime, T.crashTimeMin, T.crashTimeMax);
     // A rider knocked sideways slides sideways.
@@ -1064,6 +1071,7 @@ export class BikeSim {
     out.boosting = this.boosting;
     out.grounded = this.grounded;
     out.foot = this.foot;
+    out.crashKind = this.crashed ? this.crashKind : 0;
     return out;
   }
 }

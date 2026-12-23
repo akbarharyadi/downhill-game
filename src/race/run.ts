@@ -161,6 +161,12 @@ export class RaceRun {
     this.ghostSlots.push({ player, view, pose, label });
   }
 
+  /** The ghost of the friend's challenge in this run (for its replay), or null. */
+  get challengeRun(): GhostRun | null {
+    const ch = this.d.challenge;
+    return ch && ch.seed === this.d.track.seed >>> 0 ? ch.run : null;
+  }
+
   /** Debug: where the ghosts are. */
   ghostDebug() {
     return this.ghostSlots.map((g) => ({ label: g.label, s: g.pose.s, x: g.pose.x, y: g.pose.y, z: g.pose.z, visible: g.view.object.visible, samples: g.player.length }));

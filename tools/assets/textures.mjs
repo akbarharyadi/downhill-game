@@ -20,6 +20,11 @@ function sourceMaps(raw, src) {
     // ARM map: R = AO, G = roughness.
     return { albedo: f('diff'), normal: f('nor_gl'), arm: f('arm') };
   }
+  if (src.manual) {
+    // Our own bakes (PNG): <prefix>_albedo.png, _normal.png (OpenGL), _rough.png; no AO map (white).
+    const f = (m) => path.join(raw, 'manual', `${src.manual}_${m}.png`);
+    return { albedo: f('albedo'), normal: f('normal'), rough: f('rough'), ao: null };
+  }
   if (src.acg) {
     const zip = path.join(raw, 'ambientcg', `${src.acg}_2K-JPG.zip`);
     const files = unzipSync(fs.readFileSync(zip), { filter: (e) => /\.jpg$/i.test(e.name) });
@@ -49,7 +54,7 @@ export async function buildTextures(args = parseArgs()) {
 
     const nrm = await readRgba(maps.normal, size);
     const rough = maps.arm ? await readChannel(maps.arm, size, 1) : await readChannel(maps.rough, size, 0);
-    const ao = maps.arm ? await readChannel(maps.arm, size, 0) : await readChannel(maps.ao, size, 0);
+    const ao = maps.arm ? await readChannel(maps.arm, size, 0) : maps.ao ? await readChannel(maps.ao, size, 0) : new Uint8Array(size * size).fill(255);
     const nra = new Uint8Array(size * size * 4);
     for (let i = 0; i < size * size; i++) {
       nra[i * 4] = nrm.data[i * 4];

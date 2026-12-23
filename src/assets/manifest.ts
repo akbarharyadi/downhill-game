@@ -49,11 +49,11 @@ export interface VenueEntry {
 }
 
 /** Surface texture sets the game uses. */
-export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark', 'tread', 'slab'] as const;
+export const SURFACES = ['trail', 'dirt', 'gravel', 'forest', 'grass', 'rock', 'mud', 'leaves', 'bark', 'tread', 'slab', 'rootbark'] as const;
 export type Surface = (typeof SURFACES)[number];
 
 /** Model groups the game scatters. */
-export const SCATTER_GROUPS = ['rock', 'stump', 'trunk', 'root', 'branch', 'fern'] as const;
+export const SCATTER_GROUPS = ['rock', 'stump', 'trunk', 'root', 'branch', 'fern', 'trailrock'] as const;
 export type ScatterGroup = (typeof SCATTER_GROUPS)[number];
 
 export interface AssetManifest {

@@ -19,7 +19,17 @@ export const TEXTURES = [
   { id: 'leaves', src: { ph: 'brown_mud_leaves_01' }, scale: 2.6 },
   // Bark for the trees and the kickers, taken from the Poly Haven dead tree trunk scan.
   { id: 'bark', src: { phModel: 'dead_tree_trunk' }, scale: 1.4, size: 1024 },
+  // Bark relief of the roots across the trail: baked in Blender (tools/blender/trail_detail.py) on CC0 inputs.
+  // u runs along the root (1.2 m a repeat), v once around it.
+  { id: 'rootbark', src: { manual: 'trail-detail/root_bark' }, scale: 1.2, size: 512 },
 ];
+
+/**
+ * Stones set into the trail and the rock gardens: four sculpted stones baked onto low-poly meshes (about 420 triangles
+ * each) with a 1024 px albedo, normal and roughness atlas, from the Poly Haven rock_face_03 maps (CC0), by
+ * tools/blender/trail_detail.py. Group `trailrock` (each mesh is a variant).
+ */
+export const TRAIL_ROCKS = { id: 'trail_rocks', src: 'manual/trail-detail/trail_rocks.glb', size: 1024 };
 
 /**
  * Models. `target` is the triangle budget per mesh after simplification.
@@ -93,13 +103,17 @@ export const SOUNDS = [
   { id: 'music', src: 'opengameart/super_wreck_roadway_loop.wav', start: 0, dur: 0, loop: true, kbps: 128, music: true },
 ];
 
-/** Animation clips from the Quaternius Universal Animation Library (optional, assets-raw/manual). Same rig as RIDER. */
+/**
+ * Animation clips (optional, assets-raw/manual). Same rig as RIDER. The source is the Quaternius Universal Animation
+ * Library re-exported by tools/blender/getup_clips.py with our two get-up clips added (see manual/rider-getup/SOURCES.md).
+ */
 export const RIDER_ANIMS = {
   id: 'rider_anims',
-  src: 'manual/quaternius-ual/Universal Animation Library[Standard]/Unreal-Godot/UAL1_Standard.glb',
+  src: 'manual/rider-getup/rider_anims_getup.glb',
   // Driving_Loop: seated base pose for riding (the code bends it into the attack position).
-  // Sitting_Idle_Loop: wait at the start gate. Death01: crash. Sitting_Exit: get up. Hit_Chest: hard landing.
-  keep: ['Driving_Loop', 'Sitting_Idle_Loop', 'Death01', 'Sitting_Exit', 'Hit_Chest'],
+  // Sitting_Idle_Loop: wait at the start gate. Death01: crash without a ragdoll. Sitting_Exit: get up without a ragdoll.
+  // Hit_Chest: hard landing. GetUp / GetUp_Back: get up after the ragdoll (lying face down / on the back).
+  keep: ['Driving_Loop', 'Sitting_Idle_Loop', 'Death01', 'Sitting_Exit', 'Hit_Chest', 'GetUp', 'GetUp_Back'],
 };
 
 /**

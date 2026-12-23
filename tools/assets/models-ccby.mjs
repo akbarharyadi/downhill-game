@@ -305,10 +305,15 @@ async function buildFern(raw, f, outDir) {
 
 /**
  * Bike layout (game space: forward is -z, right is +x, y up, ground at y = 0, origin between the wheels):
- *   Frame (swing arm, shock, seat, chain, ...), Cranks (rotated so that the cranks are level, left pedal forward),
- *   WheelR, and ForkPivot > Steer > { Fork (bars, fork legs), WheelF, GripL, GripR }.
- * ForkPivot sits at the front axle and leans back along the steering axis; rotate Steer about its y axis to steer.
- * Anchor nodes in the root: PedalL, PedalR (top centre of the pedal platforms) and Seat (top of the saddle).
+ *   Frame (front triangle, seat, cables), Chain (the source chain; the game draws a moving one instead),
+ *   Swingarm (main pivot) > { SwingarmMesh, WheelR, SeatstayPivot (rear axle) > Seatstay },
+ *   Rocker (frame pivot) > RockerMesh, Shock (lower eye, +y along the shock) > ShockMesh,
+ *   Cranks (bottom bracket; cranks level, left pedal forward) > { CranksMesh, PedalBodyL/R (spindle) > { mesh, PedalL/R } },
+ *   ForkPivot > Steer > { Fork (bars, crowns, stanchions), Lowers > { LowersMesh (lowers, front caliper), WheelF }, GripL, GripR }.
+ * ForkPivot sits at the front axle and leans back along the steering axis; rotate Steer about its y axis to steer and
+ * move Lowers along its y axis for the fork travel. Turn Swingarm about x for the rear travel (src/render/bikeRig.ts).
+ * Meshes are on leaf nodes only (the quantization of meshopt moves the mesh nodes). Anchors: PedalL, PedalR (top centre
+ * of the pedal platforms), Seat (top of the saddle), and the linkage points EyeFront, EyeRear and SeatstayTop.
  */
 async function buildBike(raw, B, outDir) {
   const dir = path.join(raw, B.dir);
@@ -401,43 +406,170 @@ async function buildBike(raw, B, outDir) {
     }
   }
 
+  // ---- suspension and drivetrain parts (moved by the game, see src/render/bikeRig.ts)
+  // Pieces by their bounds (bike space, metres): the stays and the rear axle parts swing about the main pivot, the
+  // rocker turns on the frame, the shock shortens, the front caliper and the fork lowers slide with the front wheel.
+  const split = (p, label) => {
+    const out = new Map();
+    for (const tris of pieces(p)) {
+      const l = label(triBounds(p, tris), tris);
+      if (!out.has(l)) out.set(l, []);
+      out.get(l).push(...tris);
+    }
+    return out;
+  };
+  const sub = (p, tris) => (tris?.length ? subPrimitive(doc, p, tris) : null);
+  const bodyMatPrim = prim(byName(/^Body_Mat/)[0]);
+  const matParts = split(bodyMatPrim, (b) => (b.mn[2] > 0.1 && b.mx[2] > 0.6 ? (b.mx[1] > 0.5 ? 'seatstay' : 'chainstay') : 'frame'));
+  const texParts = split(bodyClean, (b, tris) => {
+    const size = b.mx.map((v, k) => v - b.mn[k]);
+    if (tris.length > 1000 && size[0] < 0.012) return 'chain';
+    if (b.mx[2] < -0.45) return 'frontBrake';
+    if (b.mn[2] > 0.45) return 'rear';
+    if (b.mn[1] > 0.38 && b.mx[1] > 0.6 && b.mn[2] > 0.05 && b.mx[2] < 0.2 && size[0] < 0.06) return 'shock';
+    if (b.mn[1] > 0.55 && b.mx[1] < 0.66 && b.mn[2] > 0.08 && b.mx[2] < 0.31) return 'rocker';
+    return 'frame';
+  });
+  // Fork: the lowers (below the arch) slide; the legs are cut at the top of the lowers (a ring of the mesh at 0.41 m).
+  const LOWERS_TOP = 0.42;
+  const forkParts = new Map([
+    ['fork', []],
+    ['lowers', []],
+  ]);
+  {
+    const idx = forkPrim.getIndices().getArray();
+    const P = forkPrim.getAttribute('POSITION');
+    const v = [0, 0, 0];
+    for (const tris of pieces(forkPrim)) {
+      const b = triBounds(forkPrim, tris);
+      const leg = b.mn[1] < 0.1 && b.mx[1] > 0.6 && b.mx[0] - b.mn[0] < 0.06;
+      if (!leg) {
+        forkParts.get(b.mx[1] < LOWERS_TOP + 0.03 ? 'lowers' : 'fork').push(...tris);
+        continue;
+      }
+      for (const t of tris) {
+        let y = 0;
+        for (let k = 0; k < 3; k++) y += P.getElement(idx[t * 3 + k], v)[1] / 3;
+        forkParts.get(y < LOWERS_TOP ? 'lowers' : 'fork').push(t);
+      }
+    }
+  }
+  // Pivots (bike space): main pivot by the bottom bracket, rocker pivot on the seat tube, rocker eyes, shock eyes.
+  const P_MAIN = [0, 0.36, 0.17];
+  const P_ROCKER = [0, 0.574, 0.253];
+  const EYE_FRONT = [0, 0.625, 0.105];
+  const EYE_REAR = [0, 0.57, 0.28];
+  const SHOCK_LOW = [0, 0.4, 0.155];
+  const shockAngle = Math.atan2(EYE_FRONT[2] - SHOCK_LOW[2], EYE_FRONT[1] - SHOCK_LOW[1]);
+  const neg = (p) => T4(-p[0], -p[1], -p[2]);
+
   // ---- assemble
-  const frameMesh = doc.createMesh('Frame');
-  for (const n of byName(/^Body_Mat/)) for (const p of n.getMesh().listPrimitives()) frameMesh.addPrimitive(p);
-  frameMesh.addPrimitive(bodyClean);
-  frameMesh.addPrimitive(steerRest);
-  const cranksMesh = doc.createMesh('Cranks');
-  for (const n of crankNodes) for (const p of n.getMesh().listPrimitives()) cranksMesh.addPrimitive(p);
-  const wheelMesh = (list, name) => {
-    const mesh = doc.createMesh(name);
-    for (const n of list) for (const p of n.getMesh().listPrimitives()) mesh.addPrimitive(p);
-    return mesh;
+  const meshOf = (name, prims) => {
+    const m = doc.createMesh(name);
+    for (const p of prims) if (p) m.addPrimitive(p);
+    return m;
+  };
+  const frameMesh = meshOf('Frame', [sub(bodyMatPrim, matParts.get('frame')), sub(bodyClean, texParts.get('frame')), steerRest]);
+  // Swing arm: chainstays and the rear axle parts, relative to the main pivot.
+  const swingPrims = [sub(bodyMatPrim, matParts.get('chainstay')), sub(bodyClean, texParts.get('rear'))].filter(Boolean);
+  transformPrims(swingPrims, neg(P_MAIN));
+  // Seatstays: relative to the rear axle (they turn about it to follow the rocker).
+  const seatPrims = [sub(bodyMatPrim, matParts.get('seatstay'))].filter(Boolean);
+  transformPrims(seatPrims, neg(rearAxle));
+  const rockerPrims = [sub(bodyClean, texParts.get('rocker'))].filter(Boolean);
+  transformPrims(rockerPrims, neg(P_ROCKER));
+  // Shock: local +y along the shock from its lower eye.
+  const shockPrims = [sub(bodyClean, texParts.get('shock'))].filter(Boolean);
+  transformPrims(shockPrims, mul(RX(-shockAngle), neg(SHOCK_LOW)));
+  const chainPrims = [sub(bodyClean, texParts.get('chain'))].filter(Boolean);
+  // Fork: the crowns, stanchions and bars stay on the steerer; the lowers and the front caliper slide.
+  const forkUpper = subPrimitive(doc, forkPrim, forkParts.get('fork'));
+  const forkLower = subPrimitive(doc, forkPrim, forkParts.get('lowers'));
+  const brakeF = sub(bodyClean, texParts.get('frontBrake'));
+  if (brakeF) transformPrims([brakeF], toFork);
+  // Cranks: the crank arms and the chainring turn about the bottom bracket; the pedal bodies about their spindles.
+  const pedalNodeL = crankNodes.find((n) => n.getName() === 'Pedal_L_Textures_0');
+  const pedalNodeR = crankNodes.find((n) => n.getName() === 'Pedal_R_Textures_0');
+  const bbAxle = [0, bb[1], bb[2]];
+  const pedLb = boundsOf([prim(pedalNodeL)]);
+  const pedRb = boundsOf([prim(pedalNodeR)]);
+  transformPrims(crankSet.getMesh().listPrimitives(), neg(bbAxle));
+  transformPrims(pedalNodeL.getMesh().listPrimitives(), neg(pedLb.ctr));
+  transformPrims(pedalNodeR.getMesh().listPrimitives(), neg(pedRb.ctr));
+  // Brake rotors: their own shiny material (they are part of the wheel's palette primitive in the source).
+  const rotorMat = doc.createMaterial('Mat_Rotor').setBaseColorFactor([0.62, 0.63, 0.66, 1]).setMetallicFactor(0.9).setRoughnessFactor(0.28);
+  const splitRotor = (list) => {
+    for (const n of list)
+      for (const p of n.getMesh().listPrimitives()) {
+        if (p.getMaterial()?.getName() !== 'Textures') continue;
+        const parts = split(p, (b) => {
+          const size = b.mx.map((v, k) => v - b.mn[k]);
+          return size[0] < 0.01 && size[1] > 0.15 && size[1] < 0.26 && size[2] > 0.15 ? 'rotor' : 'rest';
+        });
+        if (!parts.get('rotor')) continue;
+        const rotor = subPrimitive(doc, p, parts.get('rotor')).setMaterial(rotorMat);
+        const rest = subPrimitive(doc, p, parts.get('rest'));
+        n.getMesh().removePrimitive(p);
+        n.getMesh().addPrimitive(rest).addPrimitive(rotor);
+      }
   };
   // Wheels turn about their own centre: shift the vertices to the axle and put the axle in the node.
   transformPrims(wheelR.flatMap((n) => n.getMesh().listPrimitives()), T4(-rearAxle[0], -rearAxle[1], -rearAxle[2]));
-  const meshR = wheelMesh(wheelR, 'WheelR');
-  const meshF = wheelMesh(wheelF, 'WheelF');
+  splitRotor(wheelR);
+  splitRotor(wheelF);
+  const meshR = meshOf('WheelR', wheelR.flatMap((n) => n.getMesh().listPrimitives()));
+  const meshF = meshOf('WheelF', wheelF.flatMap((n) => n.getMesh().listPrimitives()));
 
   for (const n of scene.listChildren()) scene.removeChild(n);
   const q = (rx) => [Math.sin(rx / 2), 0, 0, Math.cos(rx / 2)];
+  const rel = (p, o) => p.map((v, k) => v - o[k]);
   const frame = doc.createNode('Frame').setMesh(frameMesh);
-  const cranksNode = doc.createNode('Cranks').setMesh(cranksMesh);
-  const wr = doc.createNode('WheelR').setMesh(meshR).setTranslation(rearAxle);
+  const chain = doc.createNode('Chain').setMesh(meshOf('Chain', chainPrims));
+  // Swing arm (empty) > SwingarmMesh, WheelR, SeatstayPivot (at the rear axle) > Seatstay.
+  const swing = doc.createNode('Swingarm').setTranslation(P_MAIN);
+  swing.addChild(doc.createNode('SwingarmMesh').setMesh(meshOf('Swingarm', swingPrims)));
+  const wr = doc.createNode('WheelR').setMesh(meshR).setTranslation(rel(rearAxle, P_MAIN));
+  const stayPivot = doc.createNode('SeatstayPivot').setTranslation(rel(rearAxle, P_MAIN));
+  stayPivot.addChild(doc.createNode('Seatstay').setMesh(meshOf('Seatstay', seatPrims)));
+  swing.addChild(wr).addChild(stayPivot);
+  const rocker = doc.createNode('Rocker').setTranslation(P_ROCKER);
+  rocker.addChild(doc.createNode('RockerMesh').setMesh(meshOf('Rocker', rockerPrims)));
+  const shock = doc.createNode('Shock').setTranslation(SHOCK_LOW).setRotation(q(shockAngle));
+  shock.addChild(doc.createNode('ShockMesh').setMesh(meshOf('Shock', shockPrims)));
+  // Linkage points for the game (bike space): the rocker eyes and the top of the seatstays.
+  const marks = [
+    ['EyeFront', EYE_FRONT],
+    ['EyeRear', EYE_REAR],
+    ['SeatstayTop', [0, 0.578, 0.25]],
+  ].map(([n, p]) => doc.createNode(n).setTranslation(p));
   const pivot = doc.createNode('ForkPivot').setTranslation(frontAxle).setRotation(q(tilt));
   const steer = doc.createNode('Steer');
-  const fork = doc.createNode('Fork').setMesh(doc.createMesh('Fork').addPrimitive(forkPrim));
-  const wf = doc.createNode('WheelF').setMesh(meshF);
+  const fork = doc.createNode('Fork').setMesh(meshOf('Fork', [forkUpper]));
+  // Lowers (empty, slides along the steering axis) > LowersMesh, WheelF.
+  const lowers = doc.createNode('Lowers');
+  lowers.addChild(doc.createNode('LowersMesh').setMesh(meshOf('Lowers', [forkLower, brakeF])));
+  lowers.addChild(doc.createNode('WheelF').setMesh(meshF));
   const gl = doc.createNode('GripL').setTranslation(apply(toFork, grips[-1]));
   const gr = doc.createNode('GripR').setTranslation(apply(toFork, grips[1]));
-  steer.addChild(fork).addChild(wf).addChild(gl).addChild(gr);
+  steer.addChild(fork).addChild(lowers).addChild(gl).addChild(gr);
   pivot.addChild(steer);
-  // Pedal anchors: top centre of the pedal platforms (after the crank rotation).
-  const pedR = boundsOf([prim(crankNodes.find((n) => n.getName() === 'Pedal_R_Textures_0'))]);
-  const pedLb = boundsOf([prim(crankNodes.find((n) => n.getName() === 'Pedal_L_Textures_0'))]);
-  const pl = doc.createNode('PedalL').setTranslation([pedLb.ctr[0], pedLb.mx[1], pedLb.ctr[2]]);
-  const pr = doc.createNode('PedalR').setTranslation([pedR.ctr[0], pedR.mx[1], pedR.ctr[2]]);
+  // Cranks (empty, at the bottom bracket) > CranksMesh, PedalBodyL/R (at the spindles) > PedalMesh, PedalL/R anchor.
+  const cranksNode = doc.createNode('Cranks').setTranslation(bbAxle);
+  cranksNode.addChild(doc.createNode('CranksMesh').setMesh(meshOf('Cranks', crankSet.getMesh().listPrimitives())));
+  const anchors = {};
+  for (const [side, node, b] of [
+    ['L', pedalNodeL, pedLb],
+    ['R', pedalNodeR, pedRb],
+  ]) {
+    const body = doc.createNode(`PedalBody${side}`).setTranslation(rel(b.ctr, bbAxle));
+    body.addChild(doc.createNode(`PedalMesh${side}`).setMesh(meshOf(`Pedal${side}`, node.getMesh().listPrimitives())));
+    // Anchor: top centre of the platform (the rider's foot), relative to the spindle.
+    anchors[side] = doc.createNode(`Pedal${side}`).setTranslation([0, b.mx[1] - b.ctr[1], 0]);
+    body.addChild(anchors[side]);
+    cranksNode.addChild(body);
+  }
   const st = doc.createNode('Seat').setTranslation(seat);
-  for (const n of [frame, cranksNode, wr, pivot, pl, pr, st]) scene.addChild(n);
+  for (const n of [frame, chain, swing, rocker, shock, ...marks, cranksNode, pivot, st]) scene.addChild(n);
 
   // ---- materials
   for (const m of root.listMaterials()) {
@@ -460,7 +592,8 @@ async function buildBike(raw, B, outDir) {
   const f2 = (a) => a.map((v) => v.toFixed(3)).join(',');
   console.log(`model ${B.id.padEnd(24)} ${sceneTris(doc)} tris (${letters} letter tris removed)  ${kb(size)}`);
   console.log(`  wheelbase ${(frontAxle[2] - rearAxle[2]).toFixed(3)}  wheel dia ${(bR.size[1]).toFixed(3)}  tilt ${((tilt * 180) / Math.PI).toFixed(1)} deg`);
-  console.log(`  grips ${f2(grips[-1])} | ${f2(grips[1])}  pedals ${f2(pl.getTranslation())} | ${f2(pr.getTranslation())}  seat ${f2(seat)}`);
+  console.log(`  grips ${f2(grips[-1])} | ${f2(grips[1])}  pedals ${f2(pedLb.ctr)} | ${f2(pedRb.ctr)}  seat ${f2(seat)}`);
+  console.log(`  parts: swing ${swingPrims.length}, seatstays ${seatPrims.length}, rocker ${rockerPrims.length}, shock ${shockPrims.length}, chain ${chainPrims.length}, front brake ${brakeF ? 1 : 0}, lowers ${forkParts.get('lowers').length} tris`);
 }
 
 export async function buildCcbyModels(args = parseArgs()) {
