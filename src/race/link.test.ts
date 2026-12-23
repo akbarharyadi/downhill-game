@@ -52,7 +52,8 @@ function makeRun(seconds = 210, noise = 1) {
   return rec.finish({ seed: SEED, name: 'Tester', time: seconds - 0.1, splits: [40.1, 80.2, 120.3, 160.4], trap: 17.4, ai: false });
 }
 const run = makeRun();
-const ch = { seed: SEED, mode: 'race' as const, day: '2026-12-23', condition: 'dry' as const, assisted: false, run };
+const { DEFAULT_SETUP, parseSetupCode, setupCode } = await import('../physics/setup');
+const ch = { seed: SEED, mode: 'race' as const, day: '2026-12-23', condition: 'dry' as 'dry' | 'damp' | 'wet', assisted: false, setup: { ...DEFAULT_SETUP }, wear: 0, run };
 
 const enc = await L.encodeChallenge(ch);
 check('a 3.5 minute run fits a link of at most 8000 characters', !!enc && enc.fragment.length <= 8000);
@@ -100,8 +101,8 @@ const enc8 = new TextEncoder();
 await rejects('gzip of text', async () => L.decodeChallenge(L.toBase64Url(await L.gzip(enc8.encode('just some words here, nothing else')))));
 await rejects('gzip bomb', async () => L.decodeChallenge(L.toBase64Url(await L.gzip(new Uint8Array(5_000_000)))));
 // Forged headers: build a container by hand.
-async function forged(over: Record<string, unknown>, bodyN?: number, version = 2) {
-  const meta = { g: TRACK_GEN, k: 'dry', s: 5, m: 'race', n: 'X', t: 200, sp: [50, 100], tr: 10, a: 0, r: 10, c: 2000, x: 0, y: 0, z: 0, ...over };
+async function forged(over: Record<string, unknown>, bodyN?: number, version = 3) {
+  const meta = { g: TRACK_GEN, k: 'dry', ...(version >= 3 ? { su: 'DMBM' } : {}), s: 5, m: 'race', n: 'X', t: 200, sp: [50, 100], tr: 10, a: 0, r: 10, c: 2000, x: 0, y: 0, z: 0, ...over };
   const head = enc8.encode(JSON.stringify(meta));
   const body = new Uint8Array((bodyN ?? (meta.c as number)) * 17);
   const raw = new Uint8Array(5 + head.length + body.length);
@@ -149,7 +150,29 @@ check('a link of a newer generator version says so', await failsWith(async () =>
 check('a file of the first version gets the older-course message', await failsWith(async () => L.decodeChallengeFile(JSON.stringify({ app: 'downhill', kind: 'challenge', v: 1, c: await forged({}, undefined, 1) })), oldMsg));
 check('the condition round trips (damp)', (await L.decodeChallenge((await L.encodeChallenge({ ...ch, condition: 'damp' }))!.fragment)).condition === 'damp');
 check('the condition round trips (dry, file)', (await L.decodeChallengeFile(await L.encodeChallengeFile(ch))).condition === 'dry');
-await rejects('a bad condition', async () => L.decodeChallenge(await forged({ k: 'wet' })));
+await rejects('a bad condition', async () => L.decodeChallenge(await forged({ k: 'snow' })));
+check('the condition round trips (wet)', (await L.decodeChallenge((await L.encodeChallenge({ ...ch, condition: 'wet' }))!.fragment)).condition === 'wet');
+await rejects('wet in a version 2 link (version 2 had no wet)', async () => L.decodeChallenge(await forged({ k: 'wet' }, undefined, 2)));
+// Bike setup and wear (version 3).
+{
+  const mud = parseSetupCode('MLSS')!;
+  const d1 = await L.decodeChallenge((await L.encodeChallenge({ ...ch, setup: mud, wear: 0.437 }))!.fragment);
+  check('the setup round trips', setupCode(d1.setup) === 'MLSS' && d1.run.su === 'MLSS');
+  check('the wear round trips (2 decimals)', Math.abs(d1.wear - 0.44) < 1e-9);
+  const d2 = await L.decodeChallengeFile(await L.encodeChallengeFile({ ...ch, setup: parseSetupCode('DHFT')! }));
+  check('the setup round trips in a file', setupCode(d2.setup) === 'DHFT' && d2.wear === 0);
+  const v2 = await L.decodeChallenge(await forged({}, undefined, 2));
+  check('a version 2 link opens with the default setup and no wear', setupCode(v2.setup) === 'DMBM' && v2.wear === 0);
+  await rejects('version 3 without a setup', async () => L.decodeChallenge(await forged({ su: undefined })));
+  await rejects('a bad setup code', async () => L.decodeChallenge(await forged({ su: 'XXXX' })));
+  await rejects('a setup code with extra letters', async () => L.decodeChallenge(await forged({ su: 'DMBMM' })));
+  await rejects('a setup that is not a string', async () => L.decodeChallenge(await forged({ su: 7 })));
+  await rejects('wear above 1', async () => L.decodeChallenge(await forged({ w: 1.5 })));
+  await rejects('wear not a number', async () => L.decodeChallenge(await forged({ w: 'deep' })));
+  await rejects('a version 2 link with a setup field', async () => L.decodeChallenge(await forged({ su: 'DMBM' }, undefined, 2)));
+  const nv = (e: unknown) => e instanceof L.ChallengeError && /newer version/.test(e.message);
+  check('a link of version 4 says to reload', await failsWith(async () => L.decodeChallenge(await forged({}, undefined, 4)), nv));
+}
 await rejects('a missing condition', async () => L.decodeChallenge(await forged({ k: undefined })));
 check('the decoded ghost has the generator version', dec.run.g === TRACK_GEN);
 // A name with markup or control characters is cleaned.

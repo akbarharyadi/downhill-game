@@ -1,6 +1,6 @@
 import { Track } from '../track/track';
 import { BikeSim } from '../physics/bike';
-import { AiController, makeAiProfiles } from '../ai/ai';
+import { AiController, aiSetup, makeAiProfiles } from '../ai/ai';
 import type { Condition } from '../track/conditions';
 
 /**
@@ -14,6 +14,7 @@ export function referenceTime(seed: number, maxT = 420, count = 4, cond?: Condit
   let best: number | null = null;
   for (const profile of makeAiProfiles(seed, count)) {
     const sim = new BikeSim(tr, 'race');
+    sim.setup = aiSetup(profile, tr);
     sim.lane = 0;
     sim.placeAt(tr.startS, 0, 0);
     const ai = new AiController(tr, sim, profile);

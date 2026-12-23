@@ -52,6 +52,8 @@ export interface AtmosphereQuality {
   dust: number;
   /** 0..1: layers of haze between the trunks. */
   haze: number;
+  /** Rain streaks around the camera in the wet (0 = none). */
+  rain?: number;
 }
 
 /**
@@ -69,6 +71,10 @@ export class Atmosphere {
   private dustAge: Float32Array = new Float32Array(0);
   private dustLife: Float32Array = new Float32Array(0);
   private dustNext = 0;
+  /** True while a dust particle may be alive (the loop and the buffer uploads are skipped when it is not). */
+  private dustBusy = false;
+  /** Share of the full emission rate: a smaller pool (Medium, Low) gets fewer, not shorter-lived, puffs. */
+  private dustRate = 1;
   private emitAcc = new Map<string, number>();
   private rng = new Rng(9001);
 
@@ -78,6 +84,71 @@ export class Atmosphere {
     if (q.shafts > 0) this.buildShafts(track, q.shafts);
     if (q.dust > 0) this.buildDust(q.dust);
     if (q.leaves > 0) this.buildLeaves(q.leaves);
+    if ((q.rain ?? 0) > 0) this.buildRain(q.rain!);
+  }
+
+  /** 0..1: how hard it rains (0 hides the rain). */
+  private rainLevel = uniform(0);
+  private rainMesh: InstancedMesh | null = null;
+  /** Wet or damp: the tyres throw no dust. */
+  private noDust = false;
+  /** Debug (`?dust=0`): no tyre dust at all, to time what it costs (tools/perf.mjs --params=dust=0). */
+  private dustOff = typeof location !== 'undefined' && new URLSearchParams(location.search).get('dust') === '0';
+
+  /** The weather: rain 0..1 (wet), and no tyre dust on wet or damp ground. */
+  setWeather(rainLevel: number, damp: boolean) {
+    this.rainLevel.value = rainLevel;
+    if (this.rainMesh) this.rainMesh.visible = rainLevel > 0;
+    this.noDust = damp || rainLevel > 0;
+  }
+
+  /**
+   * Rain: thin streaks in a box around the camera, moved on the GPU (no CPU cost). Each streak is a quad along the
+   * fall direction (a little slant from the wind), turned around that axis toward the camera. The share of streaks
+   * that show follows the rain level.
+   */
+  private buildRain(count: number) {
+    const geo = new PlaneGeometry(1, 1, 1, 1);
+    const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, fog: false });
+    const i = instanceIndex;
+    const r1 = hash(i);
+    const r2 = hash(i.add(7919));
+    const r3 = hash(i.add(104729));
+    const r4 = hash(i.add(15485863));
+    const box = vec3(26, 14, 26);
+    const half = box.mul(0.5);
+    // Fall at 8 to 10 m/s with a light wind from one side.
+    const fall = vec3(1.4, -9, 0.6);
+    const speed = r4.mul(0.25).add(0.9);
+    const start = vec3(r1, r2, r3).mul(box);
+    const rel = start.add(fall.mul(time.mul(speed))).sub(this.camPos).add(half);
+    const wrapped = vec3(fract(rel.x.div(box.x)), fract(rel.y.div(box.y)), fract(rel.z.div(box.z))).mul(box).sub(half);
+    const centre = this.camPos.add(wrapped);
+    const axis = normalize(fall);
+    const toCam = normalize(cameraPosition.sub(centre));
+    const side = normalize(cross(axis, toCam));
+    const len = r4.mul(0.25).add(0.4);
+    // The share of streaks that show: instances above the rain level are folded to nothing.
+    const on = smoothstep(r1.mul(0.999), r1.mul(0.999).add(0.001), this.rainLevel);
+    // A streak that is off has no size (no pixels). Far streaks are wider, so they stay about a pixel wide on a small
+    // screen.
+    const wide = float(0.01).add(length(cameraPosition.sub(centre)).mul(0.0022));
+    m.positionNode = centre.add(axis.mul(positionLocal.y.mul(len).mul(on))).add(side.mul(positionLocal.x.mul(wide).mul(on)));
+    const across = smoothstep(0.5, 0.0, abs(uv().x.sub(0.5)));
+    const along = smoothstep(0.0, 0.3, uv().y).mul(smoothstep(1.0, 0.6, uv().y));
+    // Streaks near the camera are blurred and faint; far ones are lost in the mist.
+    const dist = length(cameraPosition.sub(centre));
+    const fade = smoothstep(1.6, 4, dist).mul(smoothstep(13, 7, dist));
+    m.colorNode = vec3(0.6, 0.64, 0.68);
+    m.opacityNode = float(0.24).mul(across).mul(along).mul(fade).mul(r2.mul(0.5).add(0.5));
+    m.mrtNode = mrt({ velocity: vec2(0, 0) });
+    const mesh = new InstancedMesh(geo as BufferGeometry, m, count);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 13;
+    mesh.name = 'rain';
+    mesh.visible = false;
+    this.rainMesh = mesh;
+    this.group.add(mesh);
   }
 
   setSun(dir: Vector3) {
@@ -184,6 +255,7 @@ export class Atmosphere {
 
   /** Tyre dust: soft brown puffs behind the wheels, simulated on the CPU (a small pool). */
   private buildDust(count: number) {
+    this.dustRate = Math.min(1, count / 200);
     this.dustPos = new InstancedBufferAttribute(new Float32Array(count * 3), 3);
     this.dustPos.setUsage(DynamicDrawUsage);
     // x: opacity, y: size.
@@ -249,9 +321,9 @@ export class Atmosphere {
       const p = r.pose;
       const dx = p.x - cam.x;
       const dz = p.z - cam.z;
-      if (dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
+      if (this.noDust || this.dustOff || dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
       // More dust with speed; the rear wheel throws it back, a little goes up and to the sides.
-      const rate = Math.min(60, (p.speed - 3) * 2.2);
+      const rate = Math.min(60, (p.speed - 3) * 2.2) * this.dustRate;
       let acc = (this.emitAcc.get(r.id) ?? 0) + rate * dt;
       const fx = Math.sin(p.yaw);
       const fz = -Math.cos(p.yaw);
@@ -271,9 +343,12 @@ export class Atmosphere {
       }
       this.emitAcc.set(r.id, acc);
     }
+    // No particle alive and none new: nothing to move, nothing to upload.
+    if (!this.dustBusy) return;
     const pos = this.dustPos.array as Float32Array;
     const dat = this.dustData.array as Float32Array;
     const n = this.dustAge.length;
+    let alive = 0;
     for (let i = 0; i < n; i++) {
       const age = (this.dustAge[i] += dt);
       const life = this.dustLife[i];
@@ -282,6 +357,7 @@ export class Atmosphere {
         dat[i * 2 + 1] = 0;
         continue;
       }
+      alive++;
       const v = this.dustVel;
       const drag = Math.exp(-2.2 * dt);
       v[i * 3] *= drag;
@@ -297,6 +373,8 @@ export class Atmosphere {
     }
     this.dustPos.needsUpdate = true;
     this.dustData.needsUpdate = true;
+    // The pass that empties the last particles is uploaded; the next one is skipped.
+    if (alive === 0) this.dustBusy = false;
   }
 
   private spawn(x: number, y: number, z: number, vx: number, vy: number, vz: number, life: number) {
@@ -311,6 +389,7 @@ export class Atmosphere {
     this.dustVel[i * 3 + 2] = vz;
     this.dustAge[i] = 0;
     this.dustLife[i] = life;
+    this.dustBusy = true;
   }
 
   dispose() {

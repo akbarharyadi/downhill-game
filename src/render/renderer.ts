@@ -31,6 +31,7 @@ import {
   screenUV,
   smoothstep,
   step,
+  texture,
   uniform,
   vec2,
   vec3,
@@ -52,6 +53,7 @@ import { HELMET_LAYER } from './character';
 import { AutoExposure } from './exposure';
 import { sunUniforms } from './materials';
 import { mobilePreset } from './mobilePreset';
+import { LensDrops } from './lensDrops';
 import type { DynResConfig } from './dynres';
 
 export type QualityLevel = 'low' | 'medium' | 'high' | 'ultra' | 'mobile';
@@ -101,7 +103,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 35,
       post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: false },
       world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5, canopy: 0.5, clutter: 0.3 },
-      atmosphere: { shafts: 0, leaves: 0, dust: 64, haze: 0 },
+      atmosphere: { shafts: 0, leaves: 0, dust: 48, haze: 0, rain: 900 },
     };
   if (level === 'medium')
     return {
@@ -112,7 +114,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 45,
       post: { ao: false, bloom: true, motionBlur: false, grade: true, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
       world: { antiTile: true, grassDensity: 0.45, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8, canopy: 0.8, clutter: 0.7 },
-      atmosphere: { shafts: 0.7, leaves: 260, dust: 192, haze: 0.7 },
+      atmosphere: { shafts: 0.7, leaves: 260, dust: 96, haze: 0.7, rain: 1800 },
     };
   // High: the god rays march 24 steps in a half-size buffer (they were 48: the most expensive single step of the chain).
   if (level === 'high')
@@ -124,7 +126,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 60,
       post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 24, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
       world: { antiTile: true, grassDensity: 0.8, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1, canopy: 1, clutter: 1 },
-      atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1 },
+      atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1, rain: 3000 },
     };
   // Ultra: High with the most expensive steps at full strength: 48 god-ray steps in a 3/4 size buffer, GTAO at 3/4 size
   // with 16 samples, a pixel ratio of 2, and longer draw distances.
@@ -136,7 +138,7 @@ export function qualityPreset(level: QualityLevel): Quality {
     shadowBox: 60,
     post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 48, godrayScale: 0.75, aoScale: 0.75, aoSamples: 16, camera: true },
     world: { antiTile: true, grassDensity: 1, grassDistance: 95, treeLod: [80, 190, 380], treeShadowLods: 2, forestDensity: 1, propDistance: 240, undergrowth: 1, canopy: 1, clutter: 1 },
-    atmosphere: { shafts: 0.6, leaves: 700, dust: 400, haze: 1 },
+    atmosphere: { shafts: 0.6, leaves: 700, dust: 400, haze: 1, rain: 4000 },
   };
 }
 
@@ -181,6 +183,12 @@ export class Renderer {
   /** 0..1: the camera looks toward the sun (lens dirt and flare show). */
   private backlight = uniform(0);
   private lensKind: LensKind = 'chase';
+  /** Rain drops and mud on the helmet or chest camera lens (see lensDrops.ts). */
+  readonly lensDrops = new LensDrops();
+  /** 0..1: how strong the drops show in the camera read (from lensDrops.strength each frame). */
+  readonly lensWet = uniform(0);
+  /** True when the pipeline shows the drops (the camera read); else the overlay canvas draws them. */
+  lensFx = false;
   private snap = new Vector3();
   private lastQ = new Quaternion();
   private lastT = 0;
@@ -284,22 +292,54 @@ export class Renderer {
     }
     this.baseSun = this.sun.intensity;
     this.baseFog = (this.scene.fog as FogExp2).density;
+    this.baseEnv = this.scene.environmentIntensity;
+    this.baseHemi = this.hemi.intensity;
+    this.baseBg = this.scene.backgroundIntensity;
+    this.baseFogColor.copy((this.scene.fog as FogExp2).color);
     this.applyWeather();
   }
 
   private baseSun = 0;
+  /** Strength of the god-ray light (follows the sun; a uniform, so the weather needs no new pipeline). */
+  private sunGlow = uniform(0.01);
   private baseFog = 0.0016;
   private damp = false;
+  private wet = false;
+  private baseEnv = -1;
+  private baseHemi = -1;
+  private baseBg = -1;
+  private baseFogColor = new Color(-1, -1, -1);
 
-  /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. */
-  setDamp(on: boolean) {
+  /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. Wet: an overcast, rainy day. */
+  setDamp(on: boolean, wet = false) {
     this.damp = on;
+    this.wet = on && wet;
+    // Uniforms only: no material and no pipeline is compiled again when the weather changes.
     this.applyWeather();
   }
 
   private applyWeather() {
-    if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.damp ? 0.62 : 1);
-    (this.scene.fog as FogExp2).density = this.baseFog * (this.damp ? 1.45 : 1);
+    if (this.baseEnv < 0) {
+      this.baseEnv = this.scene.environmentIntensity;
+      this.baseHemi = this.hemi.intensity;
+      this.baseBg = this.scene.backgroundIntensity;
+    }
+    if (this.baseFogColor.r < 0) this.baseFogColor.copy((this.scene.fog as FogExp2).color);
+    // Rain: a dull, blurred sky and a grey mist (the clear-day sky picture stays, but it no longer reads as blue sky).
+    this.scene.backgroundIntensity = this.baseBg * (this.wet ? 0.6 : 1);
+    this.scene.backgroundBlurriness = this.wet ? 0.55 : 0;
+    const fc = (this.scene.fog as FogExp2).color.copy(this.baseFogColor);
+    if (this.wet) fc.lerp(new Color(0.36, 0.38, 0.39), 0.65);
+    if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.wet ? 0.05 : this.damp ? 0.62 : 1);
+    // At 5 % sun the shadows are not visible. `castShadow` stays fixed (a change compiles every material again):
+    // in the rain the shadow strength is 0 (a uniform) and the shadow map is not drawn (a whole pass less).
+    this.sun.shadow.intensity = this.wet ? 0 : 1;
+    this.sun.shadow.autoUpdate = !this.wet;
+    this.sunGlow.value = this.sun.intensity * 0.01;
+    (this.scene.fog as FogExp2).density = this.baseFog * (this.wet ? 2.3 : this.damp ? 1.45 : 1);
+    // Rain: the light comes from the grey sky, not the sun: almost no direct sun (no hard shadows), more sky light.
+    this.scene.environmentIntensity = this.baseEnv * (this.wet ? 1.5 : 1);
+    this.hemi.intensity = this.baseHemi * (this.wet ? 3 : 1);
     // Foliage translucency uses the same sun.
     sunUniforms.dir.value.copy(this.sunDir);
     sunUniforms.color.value.copy(this.sun.color).multiplyScalar(this.sun.intensity);
@@ -385,9 +425,21 @@ export class Renderer {
    * auto exposure -> colour grade -> action-camera tone curve -> rolling shutter, barrel distortion and chromatic
    * aberration (one bent texture read) -> sharpening -> film grain. The pipeline's output transform only converts to sRGB.
    */
+  private postNodes: { dispose?: () => void }[] = [];
+
   private buildPipeline() {
+    this.lensFx = false;
     this.pipeline?.dispose();
     this.pipeline = null;
+    // The pipeline only frees its own quad: the passes and their render targets are freed here.
+    for (const n of this.postNodes) {
+      try {
+        n.dispose?.();
+      } catch {
+        /* already freed */
+      }
+    }
+    this.postNodes = [];
     this.exposure?.dispose();
     this.exposure = null;
     const p = this.quality.post;
@@ -408,6 +460,7 @@ export class Renderer {
     if (!p.ao && !p.bloom && !p.motionBlur && !p.grade && !cam && !this.photoDof) return;
     const pipeline = new RenderPipeline(this.renderer);
     const scenePass = pass(this.scene, this.camera, useTraa ? { samples: 0 } : {});
+    this.postNodes.push(scenePass);
     const useMb = p.motionBlur && !off.has('motionblur');
     const needVel = useMb || useTraa;
     if (needVel) {
@@ -420,6 +473,7 @@ export class Renderer {
     let colorTex: Node<'vec4'> = color;
     if (useTraa) {
       const t = traa(color, depth, scenePass.getTextureNode('velocity'), this.camera);
+      this.postNodes.push(t as unknown as { dispose?: () => void });
       colorTex = (t as unknown as { getTextureNode(): Node<'vec4'> }).getTextureNode();
       rgb = colorTex.rgb;
     }
@@ -433,6 +487,7 @@ export class Renderer {
     }
     if (p.ao && !off.has('ao')) {
       const aoPass = ao(depth, null as unknown as Node, this.camera);
+      this.postNodes.push(aoPass as unknown as { dispose?: () => void });
       aoPass.resolutionScale = p.aoScale;
       aoPass.radius.value = 1.4;
       aoPass.distanceExponent.value = 1.5;
@@ -443,11 +498,13 @@ export class Renderer {
     if (this.photoDof) {
       // Photo mode only: depth of field (a gather blur by the circle of confusion from the depth).
       const d = dof(vec4(rgb, 1), scenePass.getViewZNode(), this.dofFocus, this.dofRange, this.dofBokeh) as unknown as Node<'vec4'>;
+      this.postNodes.push(d as unknown as { dispose?: () => void });
       rgb = d.rgb;
     }
     if (p.godrays && this.quality.shadows && !off.has('godrays')) {
       // Light shafts: in-scattered sun light where the air between the camera and a surface is lit (sun shadow map).
       const g = godrays(depth, this.camera, this.sun);
+      this.postNodes.push(g as unknown as { dispose?: () => void });
       g.raymarchSteps.value = grSteps;
       g.density.value = 0.5;
       g.maxDensity.value = 0.45;
@@ -455,11 +512,12 @@ export class Renderer {
       g.resolutionScale = p.godrayScale;
       const shaft = g.getTextureNode().sample(screenUV).r;
       const sc = this.sun.color;
-      rgb = rgb.add(vec3(sc.r, sc.g, sc.b).mul(shaft).mul(this.sun.intensity * 0.01));
+      rgb = rgb.add(vec3(sc.r, sc.g, sc.b).mul(shaft).mul(this.sunGlow));
     }
     let bloomRgb: Node<'vec3'> | null = null;
     if (p.bloom && !off.has('bloom')) {
       const b = bloom(vec4(rgb, 1), 0.12, 0.35, 0.85);
+      this.postNodes.push(b as unknown as { dispose?: () => void });
       bloomRgb = b.rgb;
       rgb = rgb.add(b.rgb);
     }
@@ -515,6 +573,7 @@ export class Renderer {
     // One bent texture read: rolling shutter (rows are read from top to bottom, so a turning camera skews the
     // picture), barrel distortion of the wide lens, and chromatic aberration that grows toward the edges.
     const tex = convertToTexture(vec4(rgb, 1));
+    this.postNodes.push(tex as unknown as { dispose?: () => void });
     const uv0 = screenUV;
     // Row time from -0.5 (top) to 0.5 (bottom).
     const row = uv0.y.sub(0.5);
@@ -522,8 +581,26 @@ export class Renderer {
     const c = uv0.add(rs).sub(0.5);
     const k = this.lens.mul(0.16);
     const r2 = dot(c, c);
-    const bent = c.mul(float(1).add(r2.mul(k))).mul(float(1).sub(k.mul(0.46)));
+    let bent = c.mul(float(1).add(r2.mul(k))).mul(float(1).sub(k.mul(0.46)));
     let out: Node<'vec4'>;
+    this.lensFx = cam;
+    // Rain drops on the lens (helmet and chest camera in the wet): the slope of each drop bends the read (refraction),
+    // the rim of a drop is a little darker, and mud covers the picture. The drop texture is 256 x 144.
+    // The read is always in the pipeline (a new pipeline compiles every material again): `lensWet` is 0 on a dry or
+    // damp track, then the drop texture is empty and the read changes nothing.
+    const lensOn = cam;
+    let mud: Node<'float'> = float(0);
+    let rim: Node<'float'> = float(0);
+    if (lensOn) {
+      const lt = this.lensDrops.texture;
+      lt.flipY = false;
+      const h0 = texture(lt, uv0).r;
+      const hx = texture(lt, uv0.add(vec2(1 / 256, 0))).r;
+      const hy = texture(lt, uv0.add(vec2(0, 1 / 144))).r;
+      mud = texture(lt, uv0).g.mul(this.lensWet);
+      bent = bent.sub(vec2(hx.sub(h0), hy.sub(h0)).mul(this.lensWet.mul(0.16)));
+      rim = smoothstep(0.04, 0.25, h0).mul(float(1).sub(smoothstep(0.3, 0.8, h0))).mul(this.lensWet).mul(0.55);
+    }
     if (cam) {
       if (off.has('ca')) out = tex.sample(bent.add(0.5));
       else {
@@ -534,6 +611,7 @@ export class Renderer {
         const B = tex.sample(bent.mul(float(1).sub(ca)).add(0.5)).b;
         out = vec4(R, G, B, 1);
       }
+      if (lensOn) out = vec4(mix(out.rgb.mul(float(1).sub(rim.mul(0.22))), vec3(0.055, 0.042, 0.03), mud.clamp(0, 1).mul(0.9)), 1);
       // Sharpening of the camera's processing, then a fine grain (zero mean: film() only adds light).
       if (!off.has('sharpen')) out = sharpen(out, 0.55) as unknown as Node<'vec4'>;
       if (!off.has('grain')) {

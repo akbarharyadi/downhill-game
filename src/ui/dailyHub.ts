@@ -276,7 +276,7 @@ export class DailyHub {
     const info = this.runInfo;
     const run = info?.race.lastRun;
     if (!info || !run) return null;
-    return { seed: info.seed, mode: 'race', day: info.dailyKey ?? undefined, condition: info.race.condition, assisted: info.race.assisted, run };
+    return { seed: info.seed, mode: 'race', day: info.dailyKey ?? undefined, condition: info.race.condition, assisted: info.race.assisted, setup: info.race.setup, wear: info.race.wear, run };
   }
 
   /** "Challenge a friend": a link with the seed and your ghost; a file when the ghost is too long for a link. */
@@ -292,16 +292,18 @@ export class DailyHub {
       $('challenge-title').dataset.text = `Beat my ${formatTime(ch.run.time)} on Downhill.`;
       $('btn-challenge-share').classList.toggle('hidden', !enc || typeof navigator.share !== 'function');
       $('btn-challenge-file').classList.remove('hidden');
+      // A wet run sets no records: the challenge is a practice challenge.
+      const wetNote = ch.condition === 'wet' ? 'Practice challenge: wet runs set no records. ' : '';
       if (enc) {
         url.value = challengeUrl(location.origin + location.pathname, enc.fragment);
         url.classList.remove('hidden');
         $('btn-challenge-copy').classList.remove('hidden');
-        $('challenge-msg').textContent = `Send this link. It holds the seed${ch.day ? ' (the daily)' : ''}, your time and your ghost${enc.thin > 1 ? ` (sampled, ${(10 / enc.thin).toFixed(1)} points a second)` : ''}. The part after # never goes to a server.`;
+        $('challenge-msg').textContent = `${wetNote}Send this link. It holds the seed${ch.day ? ' (the daily)' : ''}, your time and your ghost${enc.thin > 1 ? ` (sampled, ${(10 / enc.thin).toFixed(1)} points a second)` : ''}. The part after # never goes to a server.`;
       } else {
         url.value = '';
         url.classList.add('hidden');
         $('btn-challenge-copy').classList.add('hidden');
-        $('challenge-msg').textContent = 'The ghost is too long for a link. Save the file and send it. Your friend opens it with "Open a challenge file" in the menu.';
+        $('challenge-msg').textContent = `${wetNote}The ghost is too long for a link. Save the file and send it. Your friend opens it with "Open a challenge file" in the menu.`;
       }
       dlg.showModal();
     } catch {

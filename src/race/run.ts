@@ -18,6 +18,7 @@ import { Commentator, deltaText } from './commentator';
 import { assistCode, isAssisted, type Assists } from './assist';
 import { recordDailyRun, type DailyOutcome } from './daily';
 import { challengeResultLine, type Challenge } from './link';
+import { DEFAULT_SETUP, parseSetupCode, setupCode, setupShort, type BikeSetup } from '../physics/setup';
 
 /** What the Race run needs to know about a rider (the game's rider entry has these). */
 export interface RaceRider {
@@ -67,8 +68,17 @@ export interface RaceDeps {
   solo: boolean;
   /** The assists the local rider uses in this run. */
   assists: Assists;
+  /** The bike setup of the local rider in this run (records, ghosts and links carry it). */
+  setup?: BikeSetup;
+  /** Weekend: no personal best, hot seat or daily result is offered for the AI field (the weekend has its own board). */
+  weekend?: boolean;
   /** The day key when this run is the daily seed (its result is recorded as ranked or practice). */
   daily?: string | null;
+  /**
+   * A weekend rival: the leader of the session when the player starts (the hot seat in the final). Their ghost and
+   * splits are the target, like a challenge. `label` names them in the split bubble ("HOT SEAT", "LEADER").
+   */
+  rival?: { label: string; run: GhostRun } | null;
   /** A friend's challenge: their ghost and splits are the target. */
   challenge?: Challenge | null;
   /** A practice run (the condition is not the track's own): no personal best, hot seat or daily result is saved. */
@@ -113,30 +123,41 @@ export class RaceRun {
   readonly condition: Condition;
   /** True when the local run used assists that change the controls. */
   readonly assisted: boolean;
+  /** The bike setup of the local run, and the track wear at the start (for the challenge link). */
+  readonly setup: BikeSetup;
+  readonly wear: number;
   /** How the daily run was recorded (null when this is not a daily run, or it did not finish). */
   daily: DailyOutcome | null = null;
-  private target: { name: string; time: number; splits: number[] } | null = null;
+  private target: { name: string; time: number; splits: number[]; sub: string } | null = null;
 
   constructor(private d: RaceDeps) {
     const tr = d.track;
     this.course = raceCourse(tr);
     this.condition = tr.condition;
     this.assisted = isAssisted(d.assists);
+    this.setup = { ...(d.setup ?? DEFAULT_SETUP) };
+    this.wear = tr.wear;
     // An assisted run is compared with the assisted best when there is one, else with the unassisted best.
     this.pb = (this.assisted ? loadPb(tr.seed, true) : null) ?? loadPb(tr.seed);
-    this.hot = loadHotSeat(tr.seed);
+    // A weekend run has the weekend's hot seat (the leader when the player starts), not the stored one of the seed.
+    this.hot = d.weekend ? null : loadHotSeat(tr.seed);
+    if (d.weekend && d.rival) this.memHot = { name: d.rival.run.name, time: d.rival.run.time, splits: d.rival.run.splits, ai: true, ghost: null };
     this.ghostsOn = d.ghosts;
     this.tipsDone = tipsShown();
     // Recorded ghosts: the personal best, and the hot-seat holder when that is someone else.
-    if (this.pb) this.addGhost(this.pb, 'Your best');
+    if (this.pb) this.addGhost(this.pb, withSetup('Your best', this.pb.su));
     if (this.hot?.ghost && (!this.pb || Math.abs(this.hot.time - this.pb.time) > 0.005 || this.hot.ghost.name !== this.pb.name)) {
       // An AI leader already rides live in a solo run (the AI is deterministic): no second copy.
-      if (!this.hot.ai) this.addGhost(this.hot.ghost, `Leader: ${this.hot.name}`);
+      if (!this.hot.ai) this.addGhost(this.hot.ghost, withSetup(`Leader: ${this.hot.name}`, this.hot.ghost.su));
     }
     const ch = d.challenge;
     if (ch && ch.seed === tr.seed >>> 0) {
-      this.target = { name: ch.run.name, time: ch.run.time, splits: ch.run.splits };
-      this.addGhost(ch.run, `Challenge: ${ch.run.name}`);
+      this.target = { name: ch.run.name, time: ch.run.time, splits: ch.run.splits, sub: `TARGET ${ch.run.name.toUpperCase()}` };
+      this.addGhost(ch.run, withSetup(`Challenge: ${ch.run.name}`, ch.run.su));
+    } else if (d.rival && d.rival.run.seed === tr.seed >>> 0) {
+      const rv = d.rival.run;
+      this.target = { name: rv.name, time: rv.time, splits: rv.splits, sub: `${d.rival.label} ${rv.name.toUpperCase()}` };
+      this.addGhost(rv, withSetup(`${d.rival.label === 'HOT SEAT' ? 'Hot seat' : 'Leader'}: ${rv.name}`, rv.su));
     }
     this.setGhostsVisible(this.ghostsOn);
   }
@@ -165,6 +186,11 @@ export class RaceRun {
   get challengeRun(): GhostRun | null {
     const ch = this.d.challenge;
     return ch && ch.seed === this.d.track.seed >>> 0 ? ch.run : null;
+  }
+
+  /** The ghosts of this run with their labels (the label has the setup when it is not the default). */
+  ghostLabels(): string[] {
+    return this.ghostSlots.map((g) => g.label);
   }
 
   /** Debug: where the ghosts are. */
@@ -283,7 +309,7 @@ export class RaceRun {
     let line = '';
     if (this.target && tg !== undefined && tg >= 0) {
       const dt = time - tg;
-      chips.push({ text: deltaText(dt), sub: `TARGET ${this.target.name.toUpperCase()}`, kind: dt < 0 ? 'green' : 'red' });
+      chips.push({ text: deltaText(dt), sub: this.target.sub, kind: dt < 0 ? 'green' : 'red' });
       line = this.comm.line(dt < 0 ? 'green' : 'red', { name: r.name, d: Math.abs(dt).toFixed(2), i: i + 1 });
     } else if (lead) {
       const dt = time - lead.time;
@@ -361,7 +387,8 @@ export class RaceRun {
     const splits = t.splits.map((x) => x ?? -1);
     const local = r.kind === 'local';
     const as = local ? assistCode(this.d.assists) : '';
-    const run = t.recorder.finish({ seed, name: r.name, time, splits, trap: t.trap, ai: r.isAi, ...(as ? { as } : {}) });
+    const su = setupCode(local ? this.setup : r.sim?.setup ?? DEFAULT_SETUP);
+    const run = t.recorder.finish({ seed, name: r.name, time, splits, trap: t.trap, ai: r.isAi, ...(as ? { as } : {}), su });
     const before = this.hotSeat();
     const entry: HotSeat = { name: r.name, time, splits, ai: r.isAi, ghost: run.n > 10 ? run : null };
     // Only our own run, and the AI riders of a solo run, are written to localStorage. Riders of a room (a stranger
@@ -370,11 +397,13 @@ export class RaceRun {
     const assistedRun = local ? this.assisted : !!r.assisted;
     if (assistedRun) {
       /* no hot seat */
-    } else if (this.d.practice) {
-      /* practice: no stored hot seat */
+    } else if (this.d.practice || (this.d.weekend && !local)) {
+      /* practice: no stored hot seat; a weekend's AI field has the weekend board */
     } else if (local || (r.kind === 'ai' && this.d.solo)) {
       if (offerHotSeat(seed, entry)) this.hot = loadHotSeat(seed);
     } else if (time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
+    // A weekend run: the board in the finish arena shows the weekend's hot seat (the rival, or you when you beat it).
+    if (this.d.weekend && local && !assistedRun && time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
     if (local) {
       this.lastRun = run;
       const oldPb = loadPb(seed, this.assisted);
@@ -529,7 +558,11 @@ export class RaceRun {
       };
       html += `<tr><td>${i + 1}</td><td class="sec">${esc(this.course.splitNames[i] ?? '')}</td><td>${me !== undefined ? formatTime(me) : '-'}</td>${cell(pb)}${cell(lead?.time)}</tr>`;
     }
-    html += '</table><div class="cap">STANDINGS</div><table>';
+    html += '</table>';
+    const labels = this.ghostSlots.map((g) => g.label);
+    if (labels.length) html += `<div class="cap">GHOSTS</div><div class="sec">${labels.map(esc).join(' · ')}</div>`;
+    html += `<div class="cap">YOUR SETUP</div><div class="sec">${esc(setupShort(this.setup) || 'Default setup')}</div>`;
+    html += '<div class="cap">STANDINGS</div><table>';
     const rows = riders
       .map((r) => {
         const t = this.riders.get(r.id);
@@ -555,4 +588,11 @@ export class RaceRun {
     for (const g of this.ghostSlots) g.view.dispose();
     this.ghostSlots = [];
   }
+}
+
+/** A ghost label with the setup of its run, when it is not the default: "Your best (mud, soft)". */
+function withSetup(label: string, su: string | undefined): string {
+  const s = parseSetupCode(su);
+  const t = s ? setupShort(s) : '';
+  return t ? `${label} (${t})` : label;
 }

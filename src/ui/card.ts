@@ -154,6 +154,77 @@ export function renderResultCard(d: CardData, canvas: HTMLCanvasElement = docume
   return canvas;
 }
 
+/** What a weekend or series card shows: a title, a line under it, and a table (the player's row is marked). */
+export interface StandingsCardData {
+  /** "RACE WEEKEND" or "SERIES". */
+  kind: string;
+  /** "Val Ferrand" or "Series ALPS · 4 rounds". */
+  title: string;
+  /** A line under the title: the weather of the final, or the venues. */
+  sub: string;
+  /** The player's place and points ("2nd · 180 pts"). */
+  headline: string;
+  rows: { place: number; name: string; value: string; points: number; me: boolean }[];
+}
+
+/** Draw a weekend or series result card (1200 x 630): the player's place, and the top of the table. */
+export function renderStandingsCard(d: StandingsCardData, canvas: HTMLCanvasElement = document.createElement('canvas')): HTMLCanvasElement {
+  canvas.width = CARD_W;
+  canvas.height = CARD_H;
+  const c = canvas.getContext('2d')!;
+  const sans = '"Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif';
+  const bg = c.createLinearGradient(0, 0, CARD_W, CARD_H);
+  bg.addColorStop(0, '#0f141b');
+  bg.addColorStop(1, '#22201a');
+  c.fillStyle = bg;
+  c.fillRect(0, 0, CARD_W, CARD_H);
+  c.fillStyle = '#ffd23f';
+  c.fillRect(0, 0, 12, CARD_H);
+  c.fillStyle = '#ff8a2a';
+  c.font = `italic 900 40px ${sans}`;
+  c.fillText('DOWNHILL', 48, 72);
+  c.fillStyle = '#ffd23f';
+  c.font = `800 24px ${sans}`;
+  c.fillText(d.kind, 48, 110);
+  c.fillStyle = '#ffffff';
+  c.font = `900 56px ${sans}`;
+  c.fillText(d.title.slice(0, 22), 48, 178);
+  c.fillStyle = '#9fb0c2';
+  c.font = `700 22px ${sans}`;
+  c.fillText(d.sub.slice(0, 48), 48, 214);
+  c.fillStyle = '#3be58b';
+  c.font = `900 64px ${sans}`;
+  c.fillText(d.headline, 48, 320);
+  // The table: the top 10, and the player's row when it is lower.
+  const top = d.rows.slice(0, 10);
+  const mine = d.rows.find((r) => r.me);
+  if (mine && !top.includes(mine)) top.push(mine);
+  const x0 = 640;
+  let y = 76;
+  c.fillStyle = 'rgba(255,255,255,0.05)';
+  roundRect(c, x0 - 20, 40, 560, 550, 18);
+  c.fill();
+  for (const r of top) {
+    if (r.me) {
+      c.fillStyle = 'rgba(255,138,42,0.22)';
+      c.fillRect(x0 - 12, y - 30, 544, 42);
+    }
+    c.fillStyle = r.me ? '#ffd23f' : '#c9d4df';
+    c.font = `800 24px ${sans}`;
+    c.fillText(String(r.place), x0, y);
+    c.fillText(r.name.slice(0, 18), x0 + 52, y);
+    c.font = `700 22px ${sans}`;
+    c.fillStyle = '#9fb0c2';
+    c.fillText(r.value, x0 + 300, y);
+    c.fillStyle = r.me ? '#ffd23f' : '#ffffff';
+    c.font = `900 24px ${sans}`;
+    const pts = `${r.points}`;
+    c.fillText(pts, x0 + 520 - c.measureText(pts).width, y);
+    y += 48;
+  }
+  return canvas;
+}
+
 function roundRect(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   c.beginPath();
   c.moveTo(x + r, y);

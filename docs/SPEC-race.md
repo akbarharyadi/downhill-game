@@ -1,4 +1,4 @@
-# Downhill — real downhill race spec (v2, 2026-12-22)
+# Downhill — real downhill race spec (v3, 2026-12-23)
 
 The game must play like real downhill (DHI) racing. Real DHI is a solo time trial: about 2–4 minutes, about 500 m of drop, about 40–45 km/h average, and wins by fractions of a second. Research sources are in the PR that implements this spec.
 
@@ -96,7 +96,7 @@ Rules:
 - "Challenge a friend" makes a URL with the seed, the mode, the day (for a daily), the track condition, the track generator version, your time, splits, speed trap and your ghost. The data is in the fragment: `#c=<base64url>`. The fragment never goes to a server.
 - Format: a gzip container (`CompressionStream`) with a magic number, a JSON header and the ghost samples (17 bytes each), written as base64url. The ghost is sampled every 2nd, 3rd, 4th ... sample until the value is at most 8000 characters. A real 3 min 20 s run needs about 7400 characters (2 samples a second).
 - If the ghost is too long for a link, the game saves a `.json` file with the full ghost. The friend opens it with "Open a challenge file" in the menu.
-- A link is untrusted input. `decodeChallenge` checks the characters, the length (at most 16000 characters), the size after gzip (at most 600 KB), the magic number and link version (version 2), the generator version, the condition (`dry` or `damp`), every field of the header (type, range), the number of splits, the exact size of the ghost data, every position (inside 50 km) and that the ghost length fits the time. A name loses control characters and markup. Any failure gives a short message: "This challenge link is damaged or not from Downhill." A link or file of version 1, or of another generator version, gets this message: "This challenge is from an older course." A link of a newer version says to reload the game. The game does not run on a bad link.
+- A link is untrusted input. `decodeChallenge` checks the characters, the length (at most 16000 characters), the size after gzip (at most 600 KB), the magic number and link version (version 3; version 2 still opens), the generator version, the condition (`dry`, `damp` or `wet`), the setup code and the wear (version 3), every field of the header (type, range), the number of splits, the exact size of the ghost data, every position (inside 50 km) and that the ghost length fits the time. A name loses control characters and markup. Any failure gives a short message: "This challenge link is damaged or not from Downhill." A link or file of version 1, or of another generator version, gets this message: "This challenge is from an older course." A link of a newer version says to reload the game. The game does not run on a bad link.
 - A good link shows a banner in the menu: "NAME rode the daily of DATE in 3:12.45". "Race this challenge" loads that seed and that condition. A run on a condition other than the track's own is practice for the friend too: no record is saved, but the ghost and the splits compare. The friend's ghost rides as the target. The split bubble and the Tab panel compare with the friend's splits ("TARGET NAME"). The results screen says who was faster.
 - The result card is a 1200 x 630 canvas image: time, splits, speed trap, daily date or seed, rider name, ranked or practice, an assisted mark, and a small map of the course with the split points. "Share result card" shares the image as a file with the Web Share API where the browser supports files. Else it downloads a PNG.
 
@@ -146,13 +146,13 @@ Players learn a real course: named sections, lines to choose, and a condition th
 
 ### Conditions
 
-- Dry or damp. The seed gives the track's own condition (about one track in three is damp). The menu offers "the track's own", dry or damp. The daily always uses the track's own condition. A challenge link carries the condition of the run and loads it.
+- Dry, damp or wet. The seed gives the track's own condition (about one track in three is damp). A seed never gives wet (see "Wet"). The menu offers "the track's own", dry, damp or wet. The daily always uses the track's own condition. A challenge link carries the condition of the run and loads it.
 - Grip factor by surface (times the dry grip): dry loam 1.0, roots 0.9, rock 0.94, wood 0.92, gravel 0.86; damp loam 1.07, roots 0.66, rock 0.74, wood 0.6, gravel 0.88. A wheel within 0.6 m of a root is on roots.
 - Rough ground costs speed: rock 1.3 m/s², roots 0.5 m/s², the loose B-line 1.5 m/s² of extra rolling resistance (`SURFACE_ROLLING.loose`).
 - The AI plans with the expected grip along its line, keeps more margin on a damp day, and does not brake hard or steer hard on slick ground.
 - Look: damp ground is darker, rock, roots and planks have a wet sheen, the sun is weaker and the mist thicker. Dry landings throw dust, damp landings throw wet clumps.
 - A run on another condition than the track's own is practice: no personal best, hot seat or daily result is saved. This holds in a room too: a room race on a condition other than the track's own saves nothing on the host or on a client. The lobby condition is for the room only: it does not change the condition setting of the solo menu.
-- Rooms: the host chooses the condition. The welcome, lobby and start messages carry it (`cond`, protocol version 5). A client drops a message without a valid condition.
+- Rooms: the host chooses the condition. The welcome, lobby and start messages carry it (`cond`, protocol version 5; version 6 allows `wet`). A client drops a message without a valid condition.
 
 ### Realism (flat tyres and arm pump)
 
@@ -224,7 +224,78 @@ Players learn a real course: named sections, lines to choose, and a condition th
 
 `node tools/motion-check.mjs --url=<preview url>` forces a crash of each kind, rides a rock garden, plays a replay with the TV cameras and saves a photo. Options: `--webgl`, `--headless`, `--only=crash,suspension,replay,photo`, `--quality=`.
 
+## Compete (milestone 4)
+
+Real downhill is a weekend: practice, qualifying, then a final in reverse order with a hot seat. A series goes over several venues with points. The weather changes results: the later starters of a final can ride in the rain. Riders set up their bikes for the track and the weather. Research sources are in the PR that implements this section.
+
+### Weekend and series
+
+- A race weekend is solo against an AI field of 15 riders (`src/race/weekend.ts`). The player is the 16th rider. The menu has "Race weekend" (on the seed in the menu) and "Series". The daily stays separate.
+- Sessions, in this order:
+  1. Practice: free runs. The board shows your best time and one practice time of each AI rider. "Go to Qualifying 1" ends practice.
+  2. Q1: one ranked run for each rider, in a seeded start order. The fastest 6 go to the final. The other 10 ride Q2.
+  3. Q2: one run each, the slowest of Q1 first. The fastest 4 go to the final. A rider who went through in Q1 watches Q2.
+  4. Final: 10 riders. The slowest qualifier starts first and the fastest of Q1 starts last. The fastest finisher takes the hot seat until someone beats the time.
+- In Q1, Q2 and the final there is one run: the pause menu has no "Restart race", and "Back to the weekend (no time)" records a run that did not finish (DNF).
+- The AI riders run their times with the same simulation as the AI riders in the game (`src/race/field.ts`, 120 steps a second), in a worker (`field.worker.ts`). The times are deterministic: a weekend that continues after a reload computes the same times again.
+- The board fills while you wait: one rider comes down about every 1.1 s, in start order. "Skip to your run" jumps to your start. After your run, "Skip to the end" shows the rest of the session.
+- The rival: when you start in Q1, Q2 or the final, the leader of the session so far rides as a ghost (label "LEADER" or "HOT SEAT") and is the target of the split bubble. The game simulates that run again with a recorded ghost (about 0.3 s).
+- The form of a rider changes a little from session to session: the skill changes by at most 1.2 % (a hash of the rider and the session, no random draw at run time).
+- Points (an original table in the style of the World Cup):
+
+| Final place | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Points | 100 | 80 | 65 | 55 | 48 | 42 | 37 | 33 | 30 | 27 |
+
+  The 6 riders who did not reach the final get points by their Q2 place: 20, 17, 15, 13, 11, 10. The 5 fastest of Q1 get qualifying points on top: 12, 9, 7, 5, 3. A rider without a finish in a session gets no points for it.
+- The weekend is saved in `localStorage` after each run and session: a single weekend in `downhill.weekend`, the weekend of a series round in `downhill.weekend.series`, so one never ends the other. The player's time of a session that is not complete is saved too (`pending`). A weekend of another track generator version, or with a damaged field, stage or time, is not loaded.
+- A series (`src/race/series.ts`) has 4 venues. The series seed is the seed text in the menu. Each venue has a track seed (the hash of `SERIES-<SEED>-<round>`) and an original place name. The same field rides every round. The standings add the points of the rounds. A tie goes to more wins, then to the better place in the last round. The series is saved in `downhill.series`; the venues must be the ones of the seed text.
+- After the last round the weekend screen shows the final series standings. "Share result card" makes a 1200 x 630 image with your place, your points and the top of the table (`renderStandingsCard` in `src/ui/card.ts`). A finished weekend has a card too.
+- Records: a weekend run is a solo Race run on the venue seed. It saves a personal best only on the track's own condition, as any other run. The AI field never writes the stored hot seat.
+
+### Weather of a weekend
+
+- The forecast comes from the weekend seed (`makeForecast`). It gives the condition of each session. A session can change: from start position N on, the riders ride in another condition. The weekend screen shows the forecast as four cells with a weather icon and the change ("Dry, then wet from rider 6").
+- 40 % of the weekends keep the track's own condition. 10 % bring rain into the final, 18 % have a wet start that dries out, 12 % are wet all through, and 20 % bring rain into Q1 that stays for Q2 and dries to damp for the final. Rain in the middle of a session has a strength from 0.4 to 1 (`Track.rain`): the wet grip and rolling are between damp and wet, and the effect grows with the strength to the power 2.5 (a shower costs about 2 to 9 s, a downpour about 14 to 17 s). The first 2 or 3 riders after the turn find the track damp (fresh rain). The player's start slot shows a warning line for dry tyres on a wet slot and for mud tyres on a dry slot.
+- A ranked run counts from the start: the weekend save has a run without a time as soon as the run starts, and the time at the finish line. A reload is a DNF, or the time stands. The weekend save has a revision counter: a tab that finds a newer save loads it and does not overwrite it. Practice runs add wear for 10 runs at most.
+- The board shows the weather of each rider's run.
+
+### Bike setup
+
+- The setup has four choices (`src/physics/setup.ts`). The menu and the weekend screen show them. The setup applies in Race, in a weekend and in Head-to-head. The game saves it with the settings.
+  - Tyres: dry or mud. Dry tyres roll fast and grip well on dry and damp ground. In the wet they have 12 % less grip and pack with mud (+0.12 m/s² rolling). Mud tyres grip 6 % more in the wet, 4 % less on dry ground, and roll slower on dry ground (+0.12 m/s²).
+  - Pressure: low, medium or high. Low: 5 % more grip, 10 % less loss on rough surfaces, a little more rolling (+0.02 m/s²), 2.2 times the chance of a flat tyre with Realism on. High: 4 % less grip, 10 % more loss on rough surfaces, less rolling (−0.03 m/s²), 0.45 times the flat chance.
+  - Suspension: soft, balanced or firm. Soft: grip on rough ground 0.97 (balanced 0.93), 12 % less loss on roots and rock, 20 % less pump gain, 10 % less pedal force (the bike bobs). Firm: rough grip 0.9, 15 % more loss on rough surfaces, 12 % more pump gain, 4 % more pedal force, less rolling on smooth ground (−0.03 m/s²).
+  - Gearing: short, medium or tall. Short: 30 % more pedal force, 3 % lower top pedal speed. Tall: 30 % less pedal force, 6 % higher top pedal speed. A gearing moves a run by 1 % at most, and no gearing is best on every track (`tools/gearscan.ts`).
+- The default (dry tyres, medium, balanced, medium) changes nothing: a run with it rides as before setups existed.
+- Full steering lock asks for the grip of the loam of the condition with the tyres and pressure of the setup (at most the dry grip). So on wet loam full lock is at the limit; wet roots and rock still slide or wash out.
+- Records: runs with different setups share one record table. The ghost (`su`, 4 letters such as `MLSS`) and the challenge link carry the setup. The ghost label and the Tab panel show it ("Your best (mud, low psi, soft)").
+- The AI chooses a setup for the condition (`aiSetup`): mud tyres in the wet, soft suspension on a rough track or in the wet, more pressure and the tall gear for the bolder and faster riders.
+- Effect sizes (`npx tsx tools/simcheck.ts 12345 777 4242 1 2 3 --race --<cond> --setup <code>`, mean of 24 AI runs, about 200 s): mud tyres +5.3 s dry, +1.1 s damp, −6.6 s wet; the other choices move a run by 0.1 to 2 s, and the best one depends on the track.
+
+### Wet
+
+- `wet` is the third condition (rain). Grip by surface (times the dry grip): loam 0.86, roots 0.54, rock 0.62, wood 0.5, gravel 0.8, loose 0.78. The mud adds rolling resistance: loam +0.32 m/s², roots +0.15, rock +0.1, gravel +0.1, loose +0.45.
+- Track wear (`Track.wear`, 0..1) counts the runs ridden in the wet in a weekend (60 wet rider-runs give 1). It acts only in the wet: the rut of the riding line gets up to 7 cm deeper, the loam loses up to 5 % of its grip and gets up to +0.12 m/s² more rolling resistance. In a final with rain, each wet run before you deepens the ruts. Outside a weekend the wear is 0, so a seed builds the same track (the golden track hashes do not change and `TRACK_GEN` stays 2).
+- A seed never gives wet as its own condition, so a wet run outside a weekend is practice (no personal best, hot seat or daily result).
+- The AI keeps 6 % of the grip as margin in the wet, takes fewer A-lines, brakes only as hard as the mud holds, and steers on wet roots and rock only as hard as they hold. All AI riders finish (see the checks).
+- Look: rain streaks around the camera (one draw call; 4000 Ultra, 3000 High, 1800 Medium, 900 Low, 700 Mobile), an overcast light (5 % of the sun, more sky light, no hard shadows, thicker mist), darker soil and a stronger sheen on everything (`wetness` 1.25), standing water in the rut of the riding line (dark, smooth, in patches; longer with the wear), a steady spray of mud off the rear tyre, no dust.
+- Lens: on the helmet and chest camera, drops land on the lens, grow, run down and dry off; landings and hard braking in the mud throw mud spots (`src/render/lensDrops.ts`). With the post-processing chain (Medium and up) the drops bend the picture (refraction) and the mud darkens it; Low and Mobile draw the drops on a canvas over the game.
+- Sound: a synthesised rain hiss and a low wash, and the patter of single drops on the helmet.
+- Determinism: the wet uses no random numbers in the simulation. Rooms share the condition (protocol version 6). A challenge link carries the condition and the wear (link version 3).
+
+### Challenge links (version 3)
+
+- The header has the setup code `su` (required) and the wear `w` (0..1, left out when 0). The condition can be `wet`. A version 2 link still opens: it has the default setup and no wear, and it cannot be wet.
+
+### Checks
+
+- `npx tsx src/race/weekend.test.ts`: the session order, qualifying, the final start order, the hot seat, points, the forecast, the wear, storage, the series standings, and the AI field simulation (deterministic, all riders finish, dry and wet).
+- `npx tsx src/physics/setup.test.ts`: the codes, the default changes nothing, every effect is within its bounds, the effects show in a run, a wet run is deterministic.
+- `npx tsx src/race/link.test.ts`: the setup and the wear round trip, bad values fail, a version 2 link opens.
+- `node tools/compete-check.mjs --url=<preview url>`: wet visuals, a full weekend on the autopilot, a series round and setups that change the times.
+
 ## Later rounds
 
-- Wet condition (mud, standing water), Jam mode, a qualifying and final weekend.
+- A global leaderboard, Jam mode.
 - Replays in rooms, and saving or sharing a replay file (the format is in `src/replay/buffer.ts`).

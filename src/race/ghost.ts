@@ -1,6 +1,7 @@
 import type { RiderPose } from '../physics/bike';
 import { TRACK_GEN } from '../track/version';
 import { clamp, wrapAngle } from '../util/math';
+import { SETUP_CODE_RE } from '../physics/setup';
 
 /**
  * A recorded run: a compact sampled path (10 samples a second, 17 bytes each, base64), with its time and splits.
@@ -30,6 +31,8 @@ export interface GhostRun {
   date: number;
   /** Assists that changed the controls in this run (B brake, P pump, S steer); absent or empty for an unassisted run. */
   as?: string;
+  /** The bike setup of this run (4 letters, see physics/setup.ts); absent for a run from before setups (the default). */
+  su?: string;
 }
 
 export const BYTES = 17;
@@ -207,6 +210,7 @@ export function isGhostRun(v: unknown, seed: number): v is GhostRun {
     r.v === 1 &&
     r.g === TRACK_GEN &&
     (r.as === undefined || (typeof r.as === 'string' && /^[BPS]{0,3}$/.test(r.as))) &&
+    (r.su === undefined || (typeof r.su === 'string' && SETUP_CODE_RE.test(r.su))) &&
     isBase64(r.data) &&
     typeof r.n === 'number' &&
     Number.isInteger(r.n) &&

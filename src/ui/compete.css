@@ -1,0 +1,82 @@
+/* Race weekend, series, bike setup and the wet condition. */
+
+/* Menu: the weekend and series buttons */
+.compete { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.compete-btn { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; text-align: left; padding: 9px 12px; border: 1px solid rgba(59, 229, 139, 0.45); border-radius: 12px; background: linear-gradient(100deg, rgba(59, 229, 139, 0.13), rgba(80, 170, 255, 0.1)); }
+.compete-btn:hover { border-color: #3be58b; filter: brightness(1.1); }
+.compete-btn b { font-style: italic; font-weight: 900; letter-spacing: 0.08em; color: #3be58b; font-size: 15px; }
+.compete-btn small { font-size: 11px; color: var(--dim); line-height: 1.25; }
+body.mode-h2h .compete { display: none; }
+
+/* Bike setup selects */
+.setup-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.setup-pick { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--dim); }
+.setup-pick select { width: 100%; min-width: 0; font-size: 13px; padding: 5px 4px; }
+.setup-help { grid-column: 1 / -1; min-height: 1.2em; font-size: 11px; }
+@media (max-width: 420px) { .setup-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* The weekend screen */
+.weekend-card { width: min(720px, 96vw); display: flex; flex-direction: column; gap: 10px; }
+.wk-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.wk-venue { font-size: 26px; font-weight: 900; font-style: italic; letter-spacing: 0.02em; }
+.wk-forecast { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.wk-forecast.hidden { display: none; }
+.wk-fc { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 6px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.03); text-align: center; }
+.wk-fc b { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; }
+.wk-fc small { font-size: 11px; color: var(--dim); line-height: 1.2; }
+.wk-fc.cur { border-color: var(--accent2); background: rgba(255, 210, 63, 0.1); }
+.wk-fc.past { opacity: 0.55; }
+.wk-fc .wx.small { position: absolute; top: 6px; right: 6px; }
+.wk-session { font-size: 14px; line-height: 1.45; }
+.wk-session b { color: var(--accent2); }
+.wk-hot { padding: 8px 12px; border-radius: 10px; background: linear-gradient(90deg, rgba(216, 30, 60, 0.4), rgba(216, 30, 60, 0.1)); font-size: 16px; font-weight: 800; letter-spacing: 0.08em; }
+.wk-hot b { color: #fff; margin: 0 6px; }
+.wk-hot.hidden { display: none; }
+.wk-board-wrap { max-height: 38vh; min-height: 210px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+table.wk-board { font-size: 14px; }
+table.wk-board td { padding: 6px 8px; }
+table.wk-board td:first-child { font-size: 15px; }
+table.wk-board tr.cut td { border-bottom: 2px dashed rgba(59, 229, 139, 0.7); }
+table.wk-board small { color: var(--dim); font-size: 11px; }
+.wk-actions { flex-wrap: wrap; }
+.wk-main, .wk-side { display: contents; }
+.wk-tyrewarn { padding: 6px 10px; border-radius: 8px; border: 1px solid rgba(255, 210, 63, 0.55); background: rgba(255, 210, 63, 0.1); font-size: 13px; line-height: 1.35; }
+.wk-tyrewarn.hidden { display: none; }
+.wk-setup-box summary { cursor: pointer; font-size: 13px; color: var(--dim); }
+.wk-setup-box[open] summary { margin-bottom: 6px; }
+
+/*
+ * Short screens (a phone on its side): two columns. The board is on the left and keeps at least five rows; the forecast is
+ * one line; the text, the setup and the buttons are on the right and scroll there.
+ */
+@media (max-height: 700px) and (min-width: 600px) and (orientation: landscape) {
+  .weekend-card { width: min(980px, 98vw); height: calc(100dvh - 12px); max-height: none; overflow: hidden; display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); column-gap: 12px; row-gap: 6px; padding: 8px 14px; }
+  .wk-head { grid-column: 1 / -1; align-items: center; }
+  .wk-head > div { display: flex; align-items: baseline; gap: 12px; }
+  .wk-venue { font-size: 18px; }
+  .wk-forecast { grid-column: 1 / -1; gap: 4px; }
+  .wk-fc { flex-direction: row; justify-content: center; flex-wrap: wrap; gap: 6px; padding: 3px 6px; }
+  .wk-fc b { font-size: 10px; }
+  .wk-fc small { display: none; }
+  .wk-fc .wx.small { position: static; }
+  .wk-main { display: block; grid-column: 1; grid-row: 3; min-height: 0; }
+  .wk-board-wrap { max-height: none; height: 100%; min-height: 150px; overflow: auto; }
+  table.wk-board td, table.wk-board th { padding: 3px 8px; }
+  table.wk-board { font-size: 13px; }
+  .wk-side { display: flex; flex-direction: column; gap: 6px; grid-column: 2; grid-row: 3; min-height: 0; overflow: auto; overscroll-behavior: contain; padding-right: 2px; }
+  .wk-session { font-size: 13px; line-height: 1.35; }
+  .wk-hot { padding: 4px 10px; font-size: 14px; }
+  .weekend-card .row { gap: 6px; }
+  .wk-side .setup-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Weather icons (CSS only): a sun, a cloud, a cloud with rain. */
+.wx { display: inline-block; width: 26px; height: 20px; position: relative; vertical-align: middle; }
+.wx.small { width: 16px; height: 12px; }
+.wx.dry::before { content: ''; position: absolute; inset: 15% 25%; border-radius: 50%; background: #ffd23f; box-shadow: 0 0 6px 2px rgba(255, 210, 63, 0.5); }
+.wx.damp::before, .wx.wet::before { content: ''; position: absolute; left: 8%; right: 8%; top: 18%; height: 50%; border-radius: 10px; background: #b9c7d6; }
+.wx.wet::before { background: #8797a8; }
+.wx.wet::after { content: ''; position: absolute; left: 22%; right: 22%; top: 72%; height: 26%; background: repeating-linear-gradient(110deg, #6fb6ff 0 2px, transparent 2px 6px); }
+
+/* HUD: the wet condition chip */
+.cond-chip.wet { color: #6fb6ff; }

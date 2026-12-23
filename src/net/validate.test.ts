@@ -43,7 +43,8 @@ check('welcome bad', parseHostMsg({ t: 'welcome', you: 'a', players: 'x', seed: 
 check('start bad seed', parseHostMsg({ t: 'start', seed: 'x', players: [p], countdown: 3, mode: 'race' }) === null);
 check('start ok with a mode', (parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'h2h', cond: 'damp' }) as { mode?: string } | null)?.mode === 'h2h');
 check('start keeps the condition', (parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'race', cond: 'damp' }) as { cond?: string } | null)?.cond === 'damp');
-check('start with a bad condition', parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'race', cond: 'wet' }) === null && parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'race', cond: { x: 1 } }) === null);
+check('start keeps a wet condition', (parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'race', cond: 'wet' }) as { cond?: string } | null)?.cond === 'wet');
+check('start with a bad condition', parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'race', cond: 'snow' }) === null && parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'race', cond: { x: 1 } }) === null);
 check('lobby keeps the condition, rejects a bad one', (parseHostMsg({ t: 'lobby', players: [p], seed: 5, fillAi: true, mode: 'race', cond: 'dry' }) as { cond?: string } | null)?.cond === 'dry' && parseHostMsg({ t: 'lobby', players: [p], seed: 5, fillAi: true, mode: 'race', cond: 'DAMP' }) === null);
 check('start with a bad mode', parseHostMsg({ t: 'start', seed: 5, players: [p], countdown: 3, mode: 'jam' }) === null);
 check('lobby without a mode', parseHostMsg({ t: 'lobby', players: [p], seed: 5, fillAi: true }) === null);
@@ -122,6 +123,7 @@ check('client split NaN or string time', parseClientMsg({ t: 'split', i: 1, time
 check('client split negative time', parseClientMsg({ t: 'split', i: 1, time: -1 }) === null);
 // The assist flag (protocol 4).
 check('protocol version bumped for the assist flag', PROTOCOL_VERSION >= 4);
+check('protocol version bumped for the wet condition', PROTOCOL_VERSION >= 6);
 check('finish carries the assist flag', (parseClientMsg({ t: 'finish', time: 200, score: 0, pen: 0, as: true }) as { as?: boolean } | null)?.as === true);
 check('finish without the flag is unassisted', (parseClientMsg({ t: 'finish', time: 200, score: 0, pen: 0 }) as { as?: boolean } | null)?.as === undefined);
 check('finish with a non-boolean flag is unassisted', (parseClientMsg({ t: 'finish', time: 200, score: 0, as: 'yes' }) as { as?: boolean } | null)?.as === undefined);

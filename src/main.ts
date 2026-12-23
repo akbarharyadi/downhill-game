@@ -2,6 +2,7 @@ import './ui/style.css';
 import './ui/race.css';
 import './ui/mobile.css';
 import './ui/daily.css';
+import './ui/compete.css';
 import { bindingText, loadBindings, type Action } from './input/bindings';
 import { AssetLibrary } from './assets/library';
 import { crowdBudget } from './render/crowd';
