@@ -8,13 +8,14 @@ import { ARENA, CROWD_OFFSET } from './venueLayout';
  * and a test checks it. The plan is seeded from the track, so every machine gets the same crowd.
  *
  * Spectators stand behind the fence or tape: at the start, at each split, at the speed trap, at rock gardens and jumps,
- * and densely along the barriers at the finish.
+ * at the A-line feature of each fork (on the A-line side, outside the whole fork corridor, so they never stand between
+ * the lines), and densely along the barriers at the finish.
  */
 
 /** The ten bodies of crowd_spectators.glb, in the row order of the impostor atlas (crowd_impostor.json, top to bottom). */
 export const BODY_ORDER = [6, 1, 2, 3, 4, 5, 7, 8, 9, 10] as const;
 
-export type SpotKind = 'start' | 'split' | 'trap' | 'rock' | 'jump' | 'finish';
+export type SpotKind = 'start' | 'split' | 'trap' | 'rock' | 'jump' | 'fork' | 'finish';
 
 export interface CrowdSpot {
   kind: SpotKind;
@@ -151,6 +152,13 @@ export function planCrowd(deps: PlanDeps): CrowdPlan {
     addSpot('jump', mid, 0.45, 50, (i) => {
       const side = k % 4 === 0 ? 1 : -1;
       for (let r = 0; r < 2; r++) row(i, mid - 9, mid + 9, CROWD_OFFSET + 0.4 + r * 1, side, 1.1);
+    });
+  });
+  // Forks: the drop, the chute top and the road gap draw a crowd on the A-line side, outside both lines.
+  tr.forks.forEach((f) => {
+    const mid = f.kind === 'road' ? f.roadS : f.featS + 4;
+    addSpot('fork', mid, 0.6, 60, (i) => {
+      for (let r = 0; r < 3; r++) row(i, mid - 10, mid + 12, CROWD_OFFSET + 0.4 + r * 1, f.aSide, 1.0);
     });
   });
   // Finish arena: five rows behind the barriers along the run-out, and rows across the end.

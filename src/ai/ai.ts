@@ -1,10 +1,11 @@
 import type { Track } from '../track/track';
 import { BikeSim } from '../physics/bike';
-import { FEEL } from '../physics/feel';
+import { FEEL, armPumpBrake } from '../physics/feel';
 import { emptyInput, type RiderInput } from '../input/types';
 import { clamp, wrapAngle } from '../util/math';
 import { noise1 } from '../util/noise';
 import { Rng } from '../util/rng';
+import type { Line } from '../track/sections/types';
 
 export interface AiProfile {
   /** 0.85..1.05: how hard the rider pushes. */
@@ -16,6 +17,8 @@ export interface AiProfile {
   seed: number;
   /** 0..1: how often the rider shoves back after a hit. Comes from the skill (no extra random numbers). */
   aggression?: number;
+  /** 0..1: taste for risk (A-lines). From a stream of its own, so the other profile numbers stay as they were. */
+  risk?: number;
 }
 
 /** Another rider near the AI, in track coordinates. */
@@ -32,6 +35,7 @@ export interface Neighbour {
 
 export function makeAiProfiles(seed: number, count: number): AiProfile[] {
   const rng = new Rng(seed ^ 0xa1a1);
+  const riskRng = new Rng((seed ^ 0x415b) >>> 0);
   const out: AiProfile[] = [];
   for (let i = 0; i < count; i++) {
     out.push({
@@ -42,6 +46,7 @@ export function makeAiProfiles(seed: number, count: number): AiProfile[] {
     });
     const p = out[i];
     p.aggression = clamp((p.skill - 0.86) / 0.18, 0, 1);
+    p.risk = riskRng.next();
   }
   return out;
 }
@@ -49,6 +54,24 @@ export function makeAiProfiles(seed: number, count: number): AiProfile[] {
 /** How the AI rides a jump: pop at the lip, roll it, scrub it, or brake into it and roll. */
 type JumpPlan = 'pop' | 'roll' | 'scrub' | 'brake';
 const PLANS: JumpPlan[] = ['roll', 'pop', 'scrub', 'brake'];
+
+/** A number 0..1 from two integers (no Rng state): the same rider takes the same line in the same fork. */
+function hash01(a: number, b: number): number {
+  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35);
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x27d4eb2d);
+  h ^= h >>> 13;
+  return (h >>> 0) / 4294967296;
+}
+
+/**
+ * The chance that an AI rider takes the A-line of a fork: better and bolder riders take it more, fewer on a damp day
+ * and on the chute (over-the-bars risk).
+ */
+export function aLineChance(p: AiProfile, damp: boolean, kind: 'drop' | 'road' | 'chute'): number {
+  const k = 0.3 + (p.skill - 0.9) * 4 + (p.risk ?? 0.5) * 0.6 - (damp ? 0.15 : 0) - (kind === 'chute' ? 0.05 : 0);
+  return clamp(k, 0.08, 0.95);
+}
 
 /** Scratch sims for the jump look-ahead, one per track. */
 const scratch = new WeakMap<Track, BikeSim>();
@@ -82,6 +105,10 @@ export class AiController {
   private scrubSide = 1;
   /** Look-ahead counters (for the balance check). */
   stats = { plans: 0, pop: 0, roll: 0, scrub: 0, brake: 0 };
+  /** Debug and balance check: ride this line in every fork (null: choose by skill and risk). */
+  forceLine: Line | null = null;
+  /** The line chosen per fork index. */
+  private lines = new Map<number, Line>();
 
   constructor(private track: Track, private sim: BikeSim, readonly profile: AiProfile) {
     this.rng = new Rng(profile.seed);
@@ -132,22 +159,54 @@ export class AiController {
     return { line, cap };
   }
 
+  /** The line this rider takes in a fork (decided once, from a hash: no Rng draw). */
+  lineFor(fi: number): Line {
+    if (this.forceLine) return this.forceLine;
+    let l = this.lines.get(fi);
+    if (!l) {
+      const f = this.track.forks[fi];
+      l = hash01(this.profile.seed, fi * 7919 + 13) < aLineChance(this.profile, this.track.condition === 'damp', f.kind) ? 'A' : 'B';
+      this.lines.set(fi, l);
+    }
+    return l;
+  }
+
+  /** The line at s: the fork line when s is in a fork, else null. */
+  private lineAtS(s: number): Line | null {
+    const f = this.track.forkAt(s);
+    return f ? this.lineFor(this.track.forks.indexOf(f)) : null;
+  }
+
+  /** Lateral target at s: the lane of the chosen line in a fork, else the worn line. */
+  targetD(s: number): number {
+    const tr = this.track;
+    const f = tr.forkAt(s);
+    if (f && tr.forkW(f, s) > 0.02) return tr.laneD(f, this.lineFor(tr.forks.indexOf(f)), s);
+    return tr.lineAt(s);
+  }
+
   /** Speed (m/s) the AI wants now: the grip budget for every corner ahead, less the braking distance to it. */
   private speedPlan(): number {
     const tr = this.track;
     const sim = this.sim;
     const C = sim.cfg;
-    const grip = C.grip * FEEL.g;
+    const damp = tr.condition === 'damp';
+    // The grip of the conditions: a damp day keeps a little more margin. A flat tyre (realism) has less grip.
+    const flatK = sim.flatTyre === 'front' ? FEEL.flatGrip : sim.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1;
+    const grip = C.grip * FEEL.g * (damp ? 0.97 : 1) * flatK;
     // Braking in a straight line before the corner, with some margin for bumps.
-    const dec = grip * 0.72;
     let target = C.arcade ? 30 : C.softCap + 1;
     for (let a = 4; a <= 96; a += 4) {
       const s2 = sim.s + a;
-      const k = Math.abs(tr.curvatureAt(s2));
+      const k = Math.abs(tr.lineCurvature(s2, this.lineAtS(s2)));
       if (k < 1e-4) continue;
-      const bank = Math.abs(tr.bankAt(s2));
-      const mu = grip * (1 + FEEL.bermExtra * Math.min(1, bank / 0.46));
-      const vc = Math.sqrt((mu * 0.86) / k);
+      const bank = tr.bankAt(s2);
+      const g2 = grip * tr.plannedGrip(s2, this.lineAtS(s2));
+      // A berm helps; an off-camber turn costs grip.
+      const mu = tr.isBerm(s2) ? g2 * (1 + FEEL.bermExtra * Math.min(1, Math.abs(bank) / 0.46)) : g2 * (1 - FEEL.offCamber * Math.min(1, Math.abs(bank) / 0.46));
+      // Arm pump (realism) takes brake power away: brake earlier.
+      const dec = g2 * 0.64 * (sim.realism ? armPumpBrake(sim.armPump) : 1);
+      const vc = Math.sqrt((mu * 0.82) / k);
       const allowed = Math.sqrt(vc * vc + 2 * dec * Math.max(0, a - 3));
       target = Math.min(target, allowed);
     }
@@ -157,7 +216,8 @@ export class AiController {
   /** Slope of the trail features (rollers, tables) at s relative to the base slope; negative on a back side. */
   private featureSlope(s: number): number {
     const tr = this.track;
-    const prof = (tr.centreY(s + 0.8) - tr.centreY(s - 0.8)) / 1.6;
+    const d = this.sim.d;
+    const prof = (tr.trackSurfaceY(s + 0.8, d) - tr.trackSurfaceY(s - 0.8, d)) / 1.6;
     const base = (tr.sampleArr(tr.baseY, s + 0.8) - tr.sampleArr(tr.baseY, s - 0.8)) / 1.6;
     return prof - base + tr.kickerSlope(s, this.sim.d);
   }
@@ -193,7 +253,7 @@ export class AiController {
       inp.jump = false;
       if (sc.grounded) {
         const ts = sc.s + 5 + sc.speed * 0.3;
-        const tgt = tr.pointXZ(ts, tr.lineAt(ts));
+        const tgt = tr.pointXZ(ts, this.targetD(ts));
         inp.steer = clamp(wrapAngle(Math.atan2(tgt.x - sc.pos.x, -(tgt.z - sc.pos.z)) - sc.yaw) * 3.4, -1, 1);
         inp.pedal = sc.speed < sc.cfg.pedalTopSpeed ? 1 : 0;
         this.planInput(plan, lipS - sc.s, sc.speed, inp);
@@ -259,13 +319,21 @@ export class AiController {
       this.decided = false;
       this.trick = 'none';
       const v = sim.speed;
-      const look = 6 + v * 0.42;
-      const ts = sim.s + look;
-      // Line choice: the worn line of the singletrack with a little wander, lined up with the next jump.
-      let line = tr.lineAt(ts) + p.line + 0.25 * noise1(sim.s / 70, p.seed);
-      const jump = tr.nextJump(sim.s);
+      const far = sim.s + 6 + v * 0.42;
+      // Line choice: the worn line of the singletrack with a little wander, lined up with the next jump. In a fork:
+      // the lane of the chosen line (A or B), with less wander and a shorter look ahead (the lanes swing and join).
+      const fork = tr.forkAt(far) ?? tr.forkAt(sim.s);
+      const inFork = !!fork && Math.max(tr.forkW(fork, far), tr.forkW(fork, sim.s)) > 0.02;
+      const ts = inFork ? sim.s + 4 + v * 0.3 : far;
+      let line = inFork ? this.targetD(ts) + 0.3 * (p.line + 0.25 * noise1(sim.s / 70, p.seed)) : tr.lineAt(ts) + p.line + 0.25 * noise1(sim.s / 70, p.seed);
+      if (inFork && fork && tr.forkW(fork, sim.s) > 0.5) {
+        // Never aim across the tape: the target stays in the own lane at the rider's place.
+        const here = this.targetD(sim.s);
+        line = clamp(line, here - fork.lane + 0.35, here + fork.lane - 0.35);
+      }
+      const jump = tr.nextJump(sim.s, line);
       if (jump && jump.lipS - sim.s < 60) line = jump.d;
-      const room = Math.max(0, tr.halfWidthAt(ts) - 0.55);
+      const room = inFork ? 99 : Math.max(0, tr.halfWidthAt(ts) - 0.55);
       const traffic = this.traffic(line, Math.max(0, Math.min(room, tr.halfWidthAt(sim.s) - 0.55)), v);
       line = clamp(traffic.line, -room, room);
       const tgt = tr.pointXZ(ts, line);
@@ -281,6 +349,12 @@ export class AiController {
       inp.brake = v > target + 0.4 ? clamp((v - target) / 2.5, 0.25, 1) : 0;
       // Following a rider with no room to pass: brake gently to hold the gap.
       if (traffic.cap < Infinity && v > traffic.cap + 0.5) inp.brake = Math.max(inp.brake, clamp((v - traffic.cap) / 4, 0.15, 1));
+      // Slick ground (damp roots, rock, wood): no hard braking and softer steering on it.
+      const slick = tr.gripAt(sim.s, sim.d);
+      if (slick < 0.8) {
+        inp.brake = Math.min(inp.brake, 0.3);
+        inp.steer = clamp(inp.steer, -0.75, 0.75);
+      }
       // Never brake so hard in a turn that the front washes out: stay inside the grip budget.
       const latUse = Math.min(1, Math.abs(inp.steer));
       inp.brake = Math.min(inp.brake, Math.sqrt(Math.max(0, 1.03 * 1.03 - latUse * latUse)) / 1.35);
@@ -317,7 +391,7 @@ export class AiController {
     } else {
       // Air control toward the line ahead (the singletrack is narrow, landings are often in a turn).
       const ts = sim.s + 8 + sim.speed * 0.6;
-      const tgt = tr.pointXZ(ts, clamp(tr.lineAt(ts), -0.5, 0.5));
+      const tgt = tr.pointXZ(ts, tr.forkAt(ts) ? this.targetD(ts) : clamp(tr.lineAt(ts), -0.5, 0.5));
       const want = Math.atan2(tgt.x - sim.pos.x, -(tgt.z - sim.pos.z));
       inp.steer = clamp(wrapAngle(want - sim.yaw) * 2.5, -1, 1);
       // In Race steering in the air whips the bike: keep it small unless whipping for style.

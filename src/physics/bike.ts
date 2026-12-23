@@ -2,8 +2,10 @@ import { Vector3 } from 'three/webgpu';
 import type { Track } from '../track/track';
 import type { RiderInput } from '../input/types';
 import { TUNING as T, speedTuning, type GameMode, type SpeedTuning } from './tuning';
-import { FEEL, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
+import { FEEL, armPumpBrake, armPumpStep, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
+import { Rng } from '../util/rng';
+import type { Line, SurfaceKind } from '../track/sections/types';
 
 export type SimEvent =
   | { type: 'takeoff'; scrub: boolean }
@@ -19,7 +21,13 @@ export type SimEvent =
   /** Race style (no score): whip, table-top or scrub. */
   | { type: 'style'; name: string }
   /** Hard braking on rough ground (rumble). */
-  | { type: 'roughBrake' };
+  | { type: 'roughBrake' }
+  /** Realism: a tyre went flat on a rock. */
+  | { type: 'flat'; wheel: 'front' | 'rear' }
+  /** Realism: the arm pump got bad (brake power down). */
+  | { type: 'armpump' }
+  /** Ran into the tape between the A-line and the B-line. */
+  | { type: 'tape' };
 
 export interface TrickResult {
   name: string;
@@ -139,7 +147,25 @@ export class BikeSim {
   /** Furthest grounded position on the trail (where a reset to the course goes). */
   lastOnTrackS = 0;
   /** Counters for the balance check. */
-  stats = { dabs: 0, cased: 0, flat: 0, staggers: 0, scrubs: 0, styles: 0, slides: 0, resets: 0 };
+  stats = { dabs: 0, cased: 0, flat: 0, staggers: 0, scrubs: 0, styles: 0, slides: 0, resets: 0, tapes: 0, rockHits: 0, flats: 0 };
+
+  /** Realism (flat tyres, arm pump): off unless the player turns it on. */
+  realism = false;
+  /** A flat tyre (realism): it stays flat until the run ends. */
+  flatTyre: 'none' | 'front' | 'rear' = 'none';
+  /** Arm pump 0..1 (realism). */
+  armPump = 0;
+  private armWarned = false;
+  /** Mechanicals: an Rng stream of its own, so they never change the other random choices. */
+  private mech = new Rng(0x6d656368);
+  /** Chance of a flat for a hard rock hit at speed (scaled by the hit, see rockHit). */
+  static flatChance = 0.0032;
+  /** The surface under the bike at the last ground step. */
+  surface: SurfaceKind = 'loam';
+  /** The line taken in the fork the rider is in (null outside a fork). */
+  forkLine: Line | null = null;
+  private tapeCooldown = 0;
+  private wasOnRock = false;
 
   /** Sideways push from rider contact (world x/z, m/s). It decays on the ground. */
   pushX = 0;
@@ -193,8 +219,32 @@ export class BikeSim {
     this.dabTimer = o.dabTimer;
     this.dabCooldown = 0;
     this.nearTimer = this.washTimer = this.otbTimer = 0;
+    this.flatTyre = o.flatTyre;
+    this.armPump = o.armPump;
+    this.realism = o.realism;
+    this.forkLine = o.forkLine;
     this.clearPush();
     this.events.length = 0;
+  }
+
+  /** Seed the mechanicals (flat tyres) of this rider: the same seed gives the same flats for the same ride. */
+  seedMechanicals(seed: number) {
+    this.mech = new Rng(seed >>> 0);
+  }
+
+  /** Reset the realism state for a new run. */
+  resetRealism() {
+    this.flatTyre = 'none';
+    this.armPump = 0;
+    this.armWarned = false;
+  }
+
+  /** Debug: let a tyre go flat now. */
+  forceFlat(wheel: 'front' | 'rear' = 'rear') {
+    if (this.flatTyre !== 'none') return;
+    this.flatTyre = wheel;
+    this.stats.flats++;
+    this.events.push({ type: 'flat', wheel });
   }
 
   placeAt(s: number, d: number, speed: number) {
@@ -317,12 +367,13 @@ export class BikeSim {
    */
   clearOfJumps(s: number): number {
     const tr = this.track;
-    if (!tr.onJumpFace(s)) return Math.min(s, tr.finishS - 1);
+    const on = (x: number) => tr.onJumpFace(x) || tr.onFeature(x);
+    if (!on(s)) return Math.min(s, tr.finishS - 1);
     let x = s;
-    for (let k = 0; k < 120 && x > tr.startS && tr.onJumpFace(x); k++) x -= 1;
-    if (!tr.onJumpFace(x)) return Math.max(tr.startS, x);
+    for (let k = 0; k < 120 && x > tr.startS && on(x); k++) x -= 1;
+    if (!on(x)) return Math.max(tr.startS, x);
     x = s;
-    for (let k = 0; k < 60 && tr.onJumpFace(x); k++) x += 1;
+    for (let k = 0; k < 60 && on(x); k++) x += 1;
     return Math.min(x, tr.finishS - 1);
   }
 
@@ -334,8 +385,7 @@ export class BikeSim {
       penalty = this.cfg.resetPenalty;
       this.penalty += penalty;
       const s = this.clearOfJumps(Math.max(tr.startS, this.lastOnTrackS - 2));
-      const hw = tr.halfWidthAt(s);
-      this.placeAt(s, clamp(tr.lineAt(s), -(hw - 0.45), hw - 0.45), T.respawnSpeed * 0.5);
+      this.placeAt(s, tr.safeD(s, tr.lineNear(s, this.d)), T.respawnSpeed * 0.5);
     } else {
       const cp = this.lastCheckpoint >= 0 ? tr.checkpoints[this.lastCheckpoint] : tr.startS;
       const hw = tr.halfWidthAt(cp + 2);
@@ -350,9 +400,8 @@ export class BikeSim {
   private remount() {
     const tr = this.track;
     const s = this.clearOfJumps(clamp(this.s, tr.startS, tr.finishS - 1));
-    const hw = tr.halfWidthAt(s);
     const lap = this.lastCheckpoint;
-    this.placeAt(s, clamp(this.d, -(hw - 0.45), hw - 0.45), 0);
+    this.placeAt(s, tr.safeD(s, this.d), 0);
     this.lastCheckpoint = lap;
     this.ghostTimer = T.ghostTime;
     this.events.push({ type: 'respawn', reason: 'crash', penalty: 0 });
@@ -426,7 +475,7 @@ export class BikeSim {
 
   /** True when a jump lip is within a few metres of s (behind or ahead). */
   nearLip(s: number): boolean {
-    const j = this.track.nextJump(s - 2.5);
+    const j = this.track.nextJump(s - 2.5, this.d);
     return !!j && j.lipS - s < 2.5;
   }
 
@@ -525,6 +574,9 @@ export class BikeSim {
       return;
     }
 
+    if (this.tapeCooldown > 0) this.tapeCooldown -= dt;
+    this.forkTape();
+
     // Obstacles: trees always, rocks when low.
     if (this.ghostTimer <= 0) {
       const o = tr.hitObstacle(this.pos.x, this.pos.z, 0.35);
@@ -554,33 +606,48 @@ export class BikeSim {
     const pitchNow = Math.asin(clamp(_t.y, -1, 1));
 
     const onTrack = this.onTrack;
+    const surface = (this.surface = tr.surfaceAt(this.s, this.d));
+    const flat = this.flatTyre !== 'none';
     // The trail slope pulls with the arcade slope gain; features (rollers, tables, kickers) at about real gravity,
     // so a face does not eat more speed than a real one.
     const base = this.basePitch(this.s);
     const featureSlope = pitchNow - base;
     let a = -T.gravity * (T.slopeGain * Math.sin(base) + T.featureGain * (_t.y - Math.sin(base)));
     a -= (onTrack ? C.drag : T.grassDrag) * v * v * (this.boosting ? 0.5 : 1);
-    if (v > 0.2) a -= onTrack ? C.rolling : T.grassRolling;
-    if (v > C.softCap) a -= C.softCapDrag * (v - C.softCap) * (v - C.softCap);
+    if (v > 0.2) a -= (onTrack ? C.rolling + SURFACE_ROLLING[surface] : T.grassRolling) + (flat ? FEEL.flatRolling : 0);
+    const softCap = C.softCap - (flat ? FEEL.flatSoftCap : 0);
+    if (v > softCap) a -= C.softCapDrag * (v - softCap) * (v - softCap);
     if (input.pedal > 0 && v < C.pedalTopSpeed && this.dabTimer <= 0) a += input.pedal * C.pedalForce * (1 - v / C.pedalTopSpeed);
     if (this.boosting) a += T.boostForce;
 
     // Pump: Space held on the back side of a roller or a landing gains speed, on a face it costs.
     this.pump = v > 2 ? pumpAccel(featureSlope, input.jump) : 0;
     a += this.pump;
-    if (input.jump && Math.abs(featureSlope) > 0.05) this.pumpedHold = true;
+    // A hold on a back side counts as a pump from a little below the pump slope, so a hold that started at the
+    // pump slope (the auto-pump) never turns into a hop when the ground changes by a hair.
+    if (input.jump && (featureSlope > 0.05 || featureSlope < -0.03)) this.pumpedHold = true;
 
     // Steering and braking share one grip budget.
     const bank = tr.bankAt(this.s);
     const rough = this.roughAt(this.s);
     const grass = !onTrack;
-    const avail = availableGrip({ grip: C.grip, bank, steer: input.steer, rough, grass, weight });
+    const gripK = tr.gripFor(surface) * (this.flatTyre === 'front' ? FEEL.flatGrip : this.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1);
+    const avail = availableGrip({ grip: C.grip, bank, steer: input.steer, rough, grass, weight, surface: gripK });
     // The steering asks for at most the grip the rider expects (dry, berm, grass): full lock is at the limit.
-    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0 });
+    // A rider on a flat tyre knows it: the steering asks for the grip that tyre has.
+    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0, surface: flat ? gripK / tr.gripFor(surface) : 1 });
     const steer = input.steer * (this.dabTimer > 0 ? 0.5 : 1);
     let rate = Math.min(T.turnRate / (1 + v / T.turnFalloff), expect / Math.max(v, 1)) * steer;
     if (v < 2) rate *= v / 2;
-    const brakeAsk = v > 0.3 ? clamp(input.brake, 0, 1) * C.grip * FEEL.g : 0;
+    // Realism: arm pump builds on rough ground and takes brake power away.
+    if (this.realism && !this.probe) {
+      this.armPump = armPumpStep(this.armPump, { rough, brake: input.brake, speed: v, dt });
+      if (this.armPump > 0.75 && !this.armWarned) {
+        this.armWarned = true;
+        this.events.push({ type: 'armpump' });
+      } else if (this.armPump < 0.4) this.armWarned = false;
+    }
+    const brakeAsk = v > 0.3 ? clamp(input.brake, 0, 1) * C.grip * FEEL.g * (this.realism ? armPumpBrake(this.armPump) : 1) : 0;
     const gb = gripBudget({ lat: Math.abs(rate) * v, brake: brakeAsk, avail, rough });
     rate *= gb.scale;
     a -= brakeAsk * gb.scale + gb.slideLoss;
@@ -662,10 +729,83 @@ export class BikeSim {
       this.crash('Hit a ramp');
       return;
     }
+    if (this.pos.y - sf.h > 0.5 && this.ghostTimer <= 0) {
+      // Rolled off a drop too slowly to fly: the front wheel drops in.
+      this.crash('Over the bars');
+      return;
+    }
+    // A hard hit on a stone at speed (rising edge): a chance of a flat tyre with realism on.
+    const onRock = sf.bump > 0.07 && surface === 'rock';
+    if (onRock && !this.wasOnRock && v > 10) this.rockHit(v, sf.bump);
+    this.wasOnRock = onRock;
     this.pos.set(nx, sf.h, nz);
     this.lastBump = sf.bump;
     // Wheelbase pitch over the detail: front wheel 0.62 m ahead, rear wheel 0.62 m behind.
     this.detailPitch = tr.detailPitch(sf.s, sf.d);
+  }
+
+  /** A hard hit on a rock at speed `v` (m/s) with a stone of `h` metres: with realism on, a tyre may go flat. */
+  private rockHit(v: number, h: number) {
+    this.stats.rockHits++;
+    if (!this.realism || this.probe || this.flatTyre !== 'none') return;
+    const k = Math.min(3, ((v - 10) / 5) ** 2 + 0.3) * Math.min(2, h / 0.1);
+    if (this.mech.chance(BikeSim.flatChance * k)) {
+      const wheel = this.mech.chance(0.65) ? 'rear' : 'front';
+      this.flatTyre = wheel;
+      this.stats.flats++;
+      this.events.push({ type: 'flat', wheel });
+    }
+  }
+
+  /**
+   * The tape between the A-line and the B-line: a rider on the ground who rides into the divider is held at the edge
+   * of the lane they came from and loses some speed. In the split zone the rider picks a line.
+   */
+  private forkTape() {
+    const tr = this.track;
+    const f = tr.forkAt(this.s);
+    if (!f) {
+      this.forkLine = null;
+      return;
+    }
+    const w = tr.forkW(f, this.s);
+    if (w < 0.55 || !this.forkLine) {
+      if (w > 0.05 || this.forkLine) this.forkLine = w > 0.05 ? tr.lineOf(f, this.s, this.d) : this.forkLine;
+      if (w < 0.55) return;
+    }
+    if (!this.grounded || this.crashed || this.finished) return;
+    const dv = tr.divider(f, this.s);
+    if (dv.half < 0.45) return;
+    const rel = this.d - dv.c;
+    if (Math.abs(rel) >= dv.half - 0.05) {
+      // Back in a lane (after a jump over the tape, say): that is the line now.
+      this.forkLine = tr.lineOf(f, this.s, this.d);
+      return;
+    }
+    const side = this.forkLine === 'A' ? f.aSide : -f.aSide;
+    const target = dv.c + side * (dv.half + 0.03);
+    const a = tr.yawAt(this.s);
+    const rx = Math.cos(a);
+    const rz = Math.sin(a);
+    const move = target - this.d;
+    this.pos.x += rx * move;
+    this.pos.z += rz * move;
+    this.d = target;
+    // The tape takes the sideways part of the motion and a little speed.
+    const lat = this.vel.x * rx + this.vel.z * rz;
+    if (lat * side < 0) {
+      this.vel.x -= rx * lat;
+      this.vel.z -= rz * lat;
+      this.yaw = lerp(this.yaw, a, 0.5);
+    }
+    if (this.tapeCooldown <= 0) {
+      this.tapeCooldown = 0.6;
+      this.speed *= 0.9;
+      this.vel.multiplyScalar(0.9);
+      this.stats.tapes++;
+      this.events.push({ type: 'tape' });
+    }
+    this.pushX = this.pushZ = 0;
   }
 
   private takeoff(x: number, y: number, z: number, dt: number, input: RiderInput, hop: boolean) {
@@ -796,7 +936,7 @@ export class BikeSim {
 
     // Head-to-head lands at higher speeds: the impact limits scale with it.
     const k = this.cfg.arcade ? 1.6 : 1;
-    const short = this.airTime > 0.2 ? caseShortness(this.track, this.takeoffS, this.s) : null;
+    const short = this.airTime > 0.2 ? caseShortness(this.track, this.takeoffS, this.s, this.d) : null;
     const judged = judgeLanding({
       impact: impact / k,
       pitchError: this.airPitch - groundPitch,
@@ -817,6 +957,7 @@ export class BikeSim {
     this.liveTrick = '';
     // Keep speed along the heading; landings that are short, flat or crossed up cost speed.
     const verdict = judged.verdict === 'crash' ? 'stagger' : judged.verdict;
+    if (impact > 5 && hv > 10 && this.track.surfaceAt(this.s, this.d) === 'rock') this.rockHit(hv, 0.15);
     const loss = judged.verdict === 'crash' ? 0.3 : judged.loss;
     // Landing on a down-slope turns some fall into speed, but not more than a little.
     this.speed = Math.min(Math.max(0, this.vel.dot(_t)), hv * 1.08 + 1) * (1 - loss);
@@ -931,6 +1072,11 @@ export class BikeSim {
 const RACE_FAR = 9;
 const RACE_FAR_TIME = 1.5;
 const RACE_OFF_LIMIT = 8;
+/**
+ * Extra rolling resistance by surface (m/s²): rough ground eats speed (the suspension works), the B-lines are loose,
+ * a gravel road rolls fast.
+ */
+const SURFACE_ROLLING: Record<SurfaceKind, number> = { loam: 0, roots: 0.5, rock: 1.3, wood: 0, gravel: 0, loose: 1.5 };
 
 /** Move an angle toward the nearest whole turn. */
 function settle(a: number, step: number): number {

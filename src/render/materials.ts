@@ -90,15 +90,22 @@ export function withoutNodeRecord<T>(f: () => T): T {
   }
 }
 
-export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Side } = {}): MeshStandardNodeMaterial {
+/**
+ * 0 dry .. 1 damp: the track conditions. Soil and wood get darker, rock and roots get a wet sheen (lower roughness),
+ * and the dust patches on the riding line go away. Set by the game when the condition changes.
+ */
+export const wetness = uniform(0);
+
+export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Side; wet?: number } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
   const st = uv().div(set.scale);
   const a = surfaceTexture(set, 'albedo', st);
   const d = surfaceTexture(set, 'nra', st);
   const tint = opts.tint ?? new Color(1, 1, 1);
-  m.colorNode = a.rgb.mul(vec3(tint.r, tint.g, tint.b));
+  const wet = opts.wet ?? 0;
+  m.colorNode = a.rgb.mul(vec3(tint.r, tint.g, tint.b)).mul(mix(float(1), float(1 - 0.45 * wet), wetness));
   m.normalNode = normalMap(encodeNormal(d.rg.mul(2).sub(1)));
-  m.roughnessNode = d.b;
+  m.roughnessNode = wet > 0 ? d.b.mul(mix(float(1), float(1 - 0.42 * wet), wetness)) : d.b;
   m.aoNode = d.a;
   if (opts.side !== undefined) m.side = opts.side;
   return m;
@@ -114,6 +121,10 @@ export interface SplatLayer {
   height?: number;
   /** Saturation multiplier (below 1: greyer). */
   sat?: number;
+  /** 0..1: how much the damp condition darkens the layer and gives it a sheen (soil 1, rock 1, grass and litter less). */
+  damp?: number;
+  /** The layer is rock: in the damp it gets a stronger wet sheen. */
+  rock?: boolean;
   /**
    * The layer is mapped along the trail: a vec4 attribute with (s, d) in metres (along, across) in x and y, and a vec4 attribute
    * with the along and across directions in the world X/Z plane (for the normal). Ruts and bumps then follow the trail.
@@ -216,6 +227,10 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
       col = mix(vec3(l, l, l), col, L.sat);
     }
     r = r.mul(1 - wet * 0.55);
+    // Damp conditions: darker, a little more saturated soil; a wet sheen on rock.
+    const dk = L.damp ?? 0.6;
+    col = col.mul(mix(float(1), float(1 - 0.46 * dk), wetness));
+    r = r.mul(mix(float(1), float(L.rock ? 0.45 : 1 - 0.25 * dk), wetness));
     cols.push(col);
     nxy.push(n);
     rough.push(r);
@@ -249,7 +264,7 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     const wear = opts.wear;
     const pn = mx_noise_float(vec3(p.mul(0.35), 11.3));
     const pn2 = mx_noise_float(vec3(p.mul(0.09), 5.9));
-    const dust = smoothstep(0.0, 0.55, pn.add(pn2.mul(0.5))).mul(wear);
+    const dust = smoothstep(0.0, 0.55, pn.add(pn2.mul(0.5))).mul(wear).mul(float(1).sub(wetness.mul(0.85)));
     const loam = smoothstep(0.05, 0.6, pn2.negate().add(pn.mul(0.3))).mul(float(1).sub(dust));
     const l = col.dot(vec3(0.2126, 0.7152, 0.0722));
     col = mix(col, mix(vec3(l, l, l), col, 0.45).mul(1.45).add(vec3(0.02, 0.018, 0.012)), dust.mul(0.7));

@@ -14,6 +14,7 @@ import {
 import type { RaceRun } from '../race/run';
 import { setSignGlyphs } from '../race/commentator';
 import { formatTime } from '../util/math';
+import { conditionLabel, resolveCondition } from '../track/conditions';
 import { canvasBlob, downloadBlob, renderResultCard, shareCard, type CardData } from './card';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -186,7 +187,7 @@ export class DailyHub {
     text.textContent = '';
     const b = document.createElement('b');
     b.textContent = ch.run.name;
-    text.append(b, ` rode ${where} in ${formatTime(ch.run.time)}${ch.assisted ? ' (assisted)' : ''}. Their ghost and splits are your target.`);
+    text.append(b, ` rode ${where}${ch.condition !== resolveCondition(ch.seed, 'auto') ? ` (${conditionLabel(ch.condition).toLowerCase()}, practice ground)` : ''} in ${formatTime(ch.run.time)}${ch.assisted ? ' (assisted)' : ''}. Their ghost and splits are your target.`);
   }
 
   dismissChallenge() {
@@ -275,7 +276,7 @@ export class DailyHub {
     const info = this.runInfo;
     const run = info?.race.lastRun;
     if (!info || !run) return null;
-    return { seed: info.seed, mode: 'race', day: info.dailyKey ?? undefined, assisted: info.race.assisted, run };
+    return { seed: info.seed, mode: 'race', day: info.dailyKey ?? undefined, condition: info.race.condition, assisted: info.race.assisted, run };
   }
 
   /** "Challenge a friend": a link with the seed and your ghost; a file when the ghost is too long for a link. */

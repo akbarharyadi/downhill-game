@@ -1,4 +1,5 @@
 import { hashSeed } from '../util/rng';
+import { TRACK_GEN } from '../track/version';
 import { MAX_RECORD_TIME, MIN_RECORD_TIME } from './records';
 
 /**
@@ -80,6 +81,8 @@ export interface DailyDay {
   bestAssisted?: number;
   /** Finished runs of the day. */
   runs: number;
+  /** The track generator version of the day's results. A day of another version is ignored (the track is not the same). */
+  g?: number;
 }
 
 export type Days = Record<string, DailyDay>;
@@ -108,7 +111,10 @@ export function loadDays(): Days {
   for (const [k, v] of Object.entries(days as Record<string, unknown>)) {
     if (!validDayKey(k) || typeof v !== 'object' || v === null) continue;
     const d = v as Record<string, unknown>;
+    // A result of another generator version was set on another track: it is not today's result.
+    if (d.g !== TRACK_GEN) continue;
     out[k] = {
+      g: TRACK_GEN,
       ranked: cleanResult(d.ranked),
       rankedAssisted: cleanResult(d.rankedAssisted),
       best: plausible(d.best) ? d.best : undefined,
@@ -161,10 +167,11 @@ export function recordDailyRun(key: string, time: number, assisted: boolean, at 
   if (!validDayKey(key) || !plausible(time)) return null;
   const days = loadDays();
   const stored = loadStreak();
-  const day = days[key] ?? { runs: 0 };
+  const day = days[key] ?? { runs: 0, g: TRACK_GEN };
   // The first ranked result of the day (on either ladder) adds a day to the streak.
   const newDay = !day.ranked && !day.rankedAssisted;
-  const before = newDay ? streak(days, key, stored) : 0;
+  // A stored streak that already includes this day (a result of an older generator version) counts the day once.
+  const before = newDay ? (stored && stored.last === key ? stored.count - 1 : streak(days, key, stored)) : 0;
   day.runs++;
   const slot = assisted ? 'rankedAssisted' : 'ranked';
   const ranked = !day[slot];

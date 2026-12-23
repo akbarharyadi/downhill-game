@@ -64,6 +64,9 @@
           <label class="field"><span>Track seed</span>
             <div class="row"><input id="in-seed" maxlength="20" autocomplete="off" /><button id="btn-dice" class="icon" title="Random seed">⟳</button></div>
           </label>
+          <label class="field"><span>Conditions <small id="cond-note" class="cond-note"></small></span>
+            <select id="in-cond"><option value="auto">The track's own</option><option value="dry">Dry (dust)</option><option value="damp">Damp (slick roots and rock)</option></select>
+          </label>
           <button id="btn-solo" class="primary">Start run</button>
           <button id="btn-fullscreen" class="hidden">Play fullscreen</button>
           <div class="split">
@@ -94,6 +97,9 @@
             <div class="row opts">
               <label><input type="checkbox" id="in-tips" /> Riding tips (first run)</label>
               <label><input type="checkbox" id="in-ghosts" /> Show ghosts (G)</label>
+            </div>
+            <div class="row opts">
+              <label title="Off by default. A hard rock hit at speed can give a flat tyre (about one in 20 runs on a rough track), and long rough sections build arm pump that takes brake power away."><input type="checkbox" id="in-realism" /> Realism: flat tyres and arm pump</label>
             </div>
             <div class="assist-box" id="assist-settings">
               <div class="row ctl-head"><b>Assists</b>
@@ -181,6 +187,7 @@
           <div class="host-only row opts">
             <label>Mode <select id="in-lobby-mode"><option value="race">Race</option><option value="h2h">Head-to-head</option></select></label>
             <label><input type="checkbox" id="in-fillai" checked /> Fill empty slots with AI riders</label>
+            <label>Conditions <select id="in-lobby-cond"><option value="auto">The track's own</option><option value="dry">Dry</option><option value="damp">Damp</option></select></label>
           </div>
           <div class="client-only waiting" id="lobby-mode"></div>
           <div class="field host-only"><span>Track seed</span>
@@ -204,11 +211,14 @@
         </div>
         <div class="hud-tr">
           <div class="speed"><span id="hud-speed">0</span><small>km/h</small></div>
+          <div class="cond-chip race-only" id="hud-cond"></div>
+          <div class="mech race-only hidden" id="hud-mech"><div class="flat-ico hidden" id="hud-flat">FLAT TYRE</div><div class="pump-meter" id="hud-pump" title="Arm pump"><span>ARM PUMP</span><div class="bar"><div id="hud-pump-bar"></div></div></div></div>
           <div class="score" id="hud-score">0 pts</div>
         </div>
         <div class="progress" id="hud-progress"></div>
         <div class="boost h2h-only"><div class="boost-label">BOOST</div><div class="boost-bar"><div id="hud-boost"></div></div></div>
         <div class="split-bubble" id="hud-split"></div>
+        <div class="section-name" id="hud-section"><b></b><small></small></div>
         <div class="trap" id="hud-trap"></div>
         <div class="comm" id="hud-comm"></div>
         <div class="keys-line hud-keys" id="hud-keys"></div>

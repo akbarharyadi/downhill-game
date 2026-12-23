@@ -1,11 +1,16 @@
+import { TRACK_GEN } from '../track/version';
 import type { RiderPose } from '../physics/bike';
 import type { GameMode } from '../physics/tuning';
+import type { Condition } from '../track/conditions';
 
 /**
  * 3: game modes (Race, Head-to-head), split and hot seat messages, time penalties, the foot-down pose value.
  * 4: the assist flag `as` in finish, split and result rows.
+ * 5: the track condition `cond` (dry or damp) in welcome, lobby and start (section-based tracks with A/B lines).
  */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;
+/** Sent in hello: the message format and the track generator together, so peers that would build different tracks from one seed cannot share a room. */
+export const NET_VERSION = PROTOCOL_VERSION * 1000 + TRACK_GEN;
 export const MAX_PLAYERS = 4;
 export const ROOM_PREFIX = 'downhill-v1-';
 
@@ -51,10 +56,10 @@ export interface HotSeatInfo {
 
 export type Msg =
   | { t: 'hello'; name: string; v: number }
-  | { t: 'welcome'; you: string; players: PlayerInfo[]; seed: number; fillAi: boolean; mode: GameMode }
-  | { t: 'lobby'; players: PlayerInfo[]; seed: number; fillAi: boolean; mode: GameMode }
+  | { t: 'welcome'; you: string; players: PlayerInfo[]; seed: number; fillAi: boolean; mode: GameMode; cond: Condition }
+  | { t: 'lobby'; players: PlayerInfo[]; seed: number; fillAi: boolean; mode: GameMode; cond: Condition }
   | { t: 'reject'; reason: string }
-  | { t: 'start'; seed: number; players: PlayerInfo[]; countdown: number; mode: GameMode }
+  | { t: 'start'; seed: number; players: PlayerInfo[]; countdown: number; mode: GameMode; cond: Condition }
   | { t: 'state'; id: string; st: NetState }
   | { t: 'states'; list: [string, NetState][] }
   /** `time`: the race clock (s); `pen`: penalty seconds (Race resets). The result is time + pen. */

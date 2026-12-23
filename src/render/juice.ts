@@ -1,5 +1,5 @@
-import { DynamicDrawUsage, Group, InstancedBufferAttribute, Sprite, SpriteNodeMaterial, type Camera, type Node } from 'three/webgpu';
-import { hash, instanceIndex, instancedDynamicBufferAttribute, length, mix, smoothstep, uv, vec2, vec3 } from 'three/tsl';
+import { Color, DynamicDrawUsage, Group, InstancedBufferAttribute, Sprite, SpriteNodeMaterial, type Camera, type Node } from 'three/webgpu';
+import { hash, instanceIndex, instancedDynamicBufferAttribute, length, mix, smoothstep, uniform, uv, vec2 } from 'three/tsl';
 import type { RiderPose } from '../physics/bike';
 import type { QualityLevel } from './renderer';
 import { foliagePush } from './materials';
@@ -68,6 +68,17 @@ export class Juice {
   private bendNow = 0;
   /** Particles alive at the last update (debug and tests). */
   alive = 0;
+  /** Damp conditions: no dust; landings throw clumps of dark, wet loam. */
+  private damp = false;
+  private dustAcc = 0;
+  private readonly roostColor = uniform(new Color(0.16, 0.11, 0.07));
+  private readonly dustColor = uniform(new Color(0.5, 0.42, 0.32));
+
+  /** Dry: dust puffs on landings and a light dust trail; damp: dark clumps, no dust. */
+  setDamp(on: boolean) {
+    this.damp = on;
+    this.roostColor.value.setRGB(on ? 0.09 : 0.16, on ? 0.065 : 0.11, on ? 0.045 : 0.07);
+  }
 
   constructor(private q: JuiceQuality) {
     this.group.name = 'juice';
@@ -110,7 +121,7 @@ export class Juice {
     const r = length(uv().sub(0.5)).mul(2);
     // Roost is a clump with a harder edge, dust is a soft puff.
     const soft = mix(smoothstep(1.0, 0.15, r), smoothstep(1.0, 0.55, r), d.z);
-    m.colorNode = mix(vec3(0.5, 0.42, 0.32), vec3(0.16, 0.11, 0.07), d.z);
+    m.colorNode = mix(this.dustColor, this.roostColor, d.z);
     m.opacityNode = soft.mul(d.x);
     const sp = new Sprite(m);
     sp.count = count;
@@ -141,6 +152,16 @@ export class Juice {
   /** A landing: a ring of dust from the wheels, more for a harder landing. */
   landing(p: RiderPose, impact: number) {
     if (!this.pos || this.q.particles <= 0 || impact < 4) return;
+    if (this.damp) {
+      // Wet loam: a few heavy clumps, no cloud.
+      const n = Math.min(14, Math.round(3 + impact * 0.8));
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2 + this.rng.range(-0.3, 0.3);
+        const sp = this.rng.range(0.8, 2.2);
+        this.spawn(p.x + Math.cos(a) * 0.3, p.y + 0.1, p.z + Math.sin(a) * 0.3, Math.cos(a) * sp, this.rng.range(1.2, 2.6), Math.sin(a) * sp, this.rng.range(0.5, 0.9), 1, this.rng.range(0.08, 0.16));
+      }
+      return;
+    }
     const n = Math.min(26, Math.round(6 + impact * 1.6));
     for (let k = 0; k < n; k++) {
       const a = (k / n) * Math.PI * 2 + this.rng.range(-0.2, 0.2);
@@ -211,6 +232,16 @@ export class Juice {
           1,
           this.rng.range(0.11, 0.24),
         );
+      }
+    }
+    // Dry: a light dust trail behind the rear wheel at speed.
+    if (!this.damp && rider && p && p.grounded && p.crash <= 0 && p.speed > 9) {
+      this.dustAcc += dt * 4 * Math.min(1.5, p.speed / 14);
+      const fx = Math.sin(p.yaw);
+      const fz = -Math.cos(p.yaw);
+      while (this.dustAcc >= 1) {
+        this.dustAcc -= 1;
+        this.spawn(p.x - fx * 0.7 + this.rng.range(-0.2, 0.2), p.y + 0.05, p.z - fz * 0.7 + this.rng.range(-0.2, 0.2), -fx * p.speed * 0.08, this.rng.range(0.1, 0.4), -fz * p.speed * 0.08, this.rng.range(0.7, 1.2), 0, this.rng.range(0.3, 0.5));
       }
     }
     const pos = this.pos.array as Float32Array;

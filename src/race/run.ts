@@ -10,6 +10,7 @@ import { bindingText, type Action } from '../input/bindings';
 import { RiderView } from '../render/riderView';
 import { ASSIST_MARK, type UI, type SplitChip } from '../ui/ui';
 import { formatTime } from '../util/math';
+import type { Condition } from '../track/conditions';
 import { raceCourse, type RaceCourse } from './course';
 import { GhostPlayer, GhostRecorder, type GhostRun } from './ghost';
 import { discardRecord, loadHotSeat, loadPb, markTipShown, offerHotSeat, savePbIfBetter, tipsShown, type HotSeat } from './records';
@@ -70,6 +71,8 @@ export interface RaceDeps {
   daily?: string | null;
   /** A friend's challenge: their ghost and splits are the target. */
   challenge?: Challenge | null;
+  /** A practice run (the condition is not the track's own): no personal best, hot seat or daily result is saved. */
+  practice?: boolean;
   /** Multiplayer: our split goes to the host; the host also sends its AI riders' splits. */
   sendSplit?: (id: string, i: number, time: number, pen: number, assisted: boolean) => void;
 }
@@ -106,6 +109,8 @@ export class RaceRun {
   resultChallenge = '';
   /** The local run, when it finished (for the challenge link and the result card). */
   lastRun: GhostRun | null = null;
+  /** The track condition this run started with (a link carries it, so a friend rides the same ground). */
+  readonly condition: Condition;
   /** True when the local run used assists that change the controls. */
   readonly assisted: boolean;
   /** How the daily run was recorded (null when this is not a daily run, or it did not finish). */
@@ -115,6 +120,7 @@ export class RaceRun {
   constructor(private d: RaceDeps) {
     const tr = d.track;
     this.course = raceCourse(tr);
+    this.condition = tr.condition;
     this.assisted = isAssisted(d.assists);
     // An assisted run is compared with the assisted best when there is one, else with the unassisted best.
     this.pb = (this.assisted ? loadPb(tr.seed, true) : null) ?? loadPb(tr.seed);
@@ -358,13 +364,16 @@ export class RaceRun {
     const assistedRun = local ? this.assisted : !!r.assisted;
     if (assistedRun) {
       /* no hot seat */
+    } else if (this.d.practice) {
+      /* practice: no stored hot seat */
     } else if (local || (r.kind === 'ai' && this.d.solo)) {
       if (offerHotSeat(seed, entry)) this.hot = loadHotSeat(seed);
     } else if (time > 0 && (!this.memHot || time < this.memHot.time)) this.memHot = { ...entry, ghost: null };
     if (local) {
       this.lastRun = run;
       const oldPb = loadPb(seed, this.assisted);
-      const isPb = savePbIfBetter(run);
+      // Records count on the track's own condition only: a run on another condition is practice.
+      const isPb = !this.d.practice && savePbIfBetter(run);
       const kind = this.assisted ? 'Assisted personal best' : 'Personal best';
       this.resultPb = isPb
         ? oldPb
@@ -374,10 +383,11 @@ export class RaceRun {
           ? `Your ${this.assisted ? 'assisted ' : ''}best is ${formatTime(oldPb.time)} (${deltaText(time - oldPb.time)}).`
           : '';
       if (this.assisted) this.resultPb += `${this.resultPb ? ' ' : ''}Assisted runs have their own records.`;
+      if (this.d.practice) this.resultPb += `${this.resultPb ? ' ' : ''}Practice: records count on the track's own condition (${this.d.track.seededCondition}).`;
       if (this.target) {
         this.resultChallenge = challengeResultLine(time, this.target.time, this.target.name);
       }
-      if (this.d.daily) this.daily = recordDailyRun(this.d.daily, time, this.assisted);
+      if (this.d.daily && !this.d.practice) this.daily = recordDailyRun(this.d.daily, time, this.assisted);
       if (isPb) this.d.ui.comment(this.comm.line('pb', { name: r.name }), 3);
       const holder = this.hotSeat();
       if (!this.assisted && (!before || time < before.time)) {
@@ -499,7 +509,7 @@ export class RaceRun {
   private panelHtml(riders: RaceRider[], local: RaceRider | null): string {
     const n = this.course.splits.length;
     const mine = local ? this.riders.get(local.id) : undefined;
-    let html = '<div class="cap">SPLITS</div><table><tr><th>Split</th><th>You</th><th>Your best</th><th>' + (this.target ? 'Target' : 'Leader') + '</th></tr>';
+    let html = '<div class="cap">SPLITS</div><table><tr><th>Split</th><th>Section</th><th>You</th><th>Your best</th><th>' + (this.target ? 'Target' : 'Leader') + '</th></tr>';
     for (let i = 0; i < n; i++) {
       const me = mine?.splits[i];
       const pb = this.pb?.splits[i];
@@ -511,7 +521,7 @@ export class RaceRun {
         const d = me - ref;
         return `<td class="${d < 0 ? 'g' : 'r'}">${deltaText(d)}</td>`;
       };
-      html += `<tr><td>${i + 1}</td><td>${me !== undefined ? formatTime(me) : '-'}</td>${cell(pb)}${cell(lead?.time)}</tr>`;
+      html += `<tr><td>${i + 1}</td><td class="sec">${esc(this.course.splitNames[i] ?? '')}</td><td>${me !== undefined ? formatTime(me) : '-'}</td>${cell(pb)}${cell(lead?.time)}</tr>`;
     }
     html += '</table><div class="cap">STANDINGS</div><table>';
     const rows = riders

@@ -11,6 +11,7 @@ const store = new Map<string, string>();
 } as Storage;
 
 const D = await import('./daily');
+const { TRACK_GEN } = await import('../track/version');
 const { parseSeedText } = await import('./seedtext');
 
 let fails = 0;
@@ -74,11 +75,19 @@ D.recordDailyRun(D.dayKey(day0 + 120 * 86400000), 190, false);
 check('a second ranked ladder on the same day adds nothing', D.loadStreak()!.count === 121);
 
 // Damaged storage is ignored.
-store.set('downhill.daily', '{"days":{"2026-12-23":{"ranked":{"time":"x","at":1},"best":-4,"runs":1e99},"bad":{}}}');
+store.set('downhill.daily', '{"days":{"2026-12-23":{"g":'+TRACK_GEN+',"ranked":{"time":"x","at":1},"best":-4,"runs":1e99},"bad":{}}}');
 const d = D.loadDays();
 check('damaged values are dropped', d['2026-12-23'] && !d['2026-12-23'].ranked && d['2026-12-23'].best === undefined && d['2026-12-23'].runs === 0 && !('bad' in d));
 store.set('downhill.daily', '{not json');
 check('unreadable storage gives no days', Object.keys(D.loadDays()).length === 0);
+
+// Generator version: a day stored by another version is not used, and the stored streak counts the day once.
+store.clear();
+store.set('downhill.daily', JSON.stringify({ v: 1, days: { '2026-12-22': { ranked: { time: 200, at: 1 }, best: 200, runs: 1 }, '2026-12-23': { ranked: { time: 210, at: 2 }, best: 210, runs: 1 } }, streak: { count: 5, last: '2026-12-23' } }));
+check('an old-version day is ignored', Object.keys(D.loadDays()).length === 0 && D.dailyStatus(Date.UTC(2026, 11, 23, 12)).day === null);
+const nw = D.recordDailyRun('2026-12-23', 220, false, 3)!;
+check('today is ranked again after a generator change', nw.ranked && D.loadDays()['2026-12-23'].ranked!.time === 220 && D.loadDays()['2026-12-23'].g === TRACK_GEN);
+check('the stored streak is not counted twice', D.loadStreak()!.count === 5);
 
 if (fails) {
   console.log(`\n${fails} FAILED`);

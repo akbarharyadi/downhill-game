@@ -1,4 +1,5 @@
 import type { RiderPose } from '../physics/bike';
+import { TRACK_GEN } from '../track/version';
 import { clamp, wrapAngle } from '../util/math';
 
 /**
@@ -7,6 +8,8 @@ import { clamp, wrapAngle } from '../util/math';
  */
 export interface GhostRun {
   v: 1;
+  /** The track generator version of the track this run rode (`TRACK_GEN`). */
+  g: number;
   seed: number;
   name: string;
   /** Finish time including penalties (s). */
@@ -87,8 +90,8 @@ export class GhostRecorder {
     this.n++;
   }
 
-  finish(meta: Omit<GhostRun, 'v' | 'rate' | 'n' | 'x0' | 'y0' | 'z0' | 'data' | 'date'>): GhostRun {
-    return { v: 1, ...meta, rate: this.rate, n: this.n, x0: this.x0, y0: this.y0, z0: this.z0, data: toBase64(this.buf.subarray(0, this.n * BYTES)), date: Date.now() };
+  finish(meta: Omit<GhostRun, 'v' | 'g' | 'rate' | 'n' | 'x0' | 'y0' | 'z0' | 'data' | 'date'>): GhostRun {
+    return { v: 1, g: TRACK_GEN, ...meta, rate: this.rate, n: this.n, x0: this.x0, y0: this.y0, z0: this.z0, data: toBase64(this.buf.subarray(0, this.n * BYTES)), date: Date.now() };
   }
 }
 
@@ -202,6 +205,7 @@ export function isGhostRun(v: unknown, seed: number): v is GhostRun {
   const r = v as Record<string, unknown>;
   return (
     r.v === 1 &&
+    r.g === TRACK_GEN &&
     (r.as === undefined || (typeof r.as === 'string' && /^[BPS]{0,3}$/.test(r.as))) &&
     isBase64(r.data) &&
     typeof r.n === 'number' &&

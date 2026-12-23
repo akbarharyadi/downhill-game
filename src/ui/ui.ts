@@ -64,6 +64,9 @@ export class UI {
     tips: $<HTMLInputElement>('in-tips'),
     ghosts: $<HTMLInputElement>('in-ghosts'),
     lobbyMode: $<HTMLSelectElement>('in-lobby-mode'),
+    cond: $<HTMLSelectElement>('in-cond'),
+    lobbyCond: $<HTMLSelectElement>('in-lobby-cond'),
+    realism: $<HTMLInputElement>('in-realism'),
     ctlReset: $<HTMLButtonElement>('btn-ctl-reset'),
     ctlTabs: $('ctl-tabs'),
     helpClose: $<HTMLButtonElement>('btn-help-close'),
@@ -89,6 +92,8 @@ export class UI {
   private trapTimer = 0;
   private commTimer = 0;
   private promptTimer = 0;
+  private sectionEl = $('hud-section');
+  private sectionTimer = 0;
 
   show(name: ScreenName) {
     for (const id of ['loading', 'menu', 'lobby', 'results', 'pause', 'help']) $(id).classList.toggle('show', id === name);
@@ -183,6 +188,33 @@ export class UI {
   hotLine(html: string) {
     const e = $('hud-hot');
     if (e.innerHTML !== html) e.innerHTML = html;
+  }
+
+  /** The name of the section the rider enters, shown for a moment (with its kind or the fork, e.g. "A-LINE: DROP"). */
+  sectionName(name: string, sub: string, time = 2.4) {
+    (this.sectionEl.firstElementChild as HTMLElement).textContent = name;
+    (this.sectionEl.lastElementChild as HTMLElement).textContent = sub;
+    this.sectionEl.classList.add('show');
+    this.sectionTimer = time;
+  }
+
+  /** The conditions chip in the HUD (Race). */
+  condChip(text: string, damp: boolean) {
+    const e = $('hud-cond');
+    if (e.textContent !== text) e.textContent = text;
+    e.classList.toggle('damp', damp);
+  }
+
+  /** Realism indicators: the flat tyre and the arm pump meter (0..1). Hidden when realism is off. */
+  mechHud(on: boolean, flat: string, pump: number) {
+    $('hud-mech').classList.toggle('hidden', !on);
+    if (!on) return;
+    const f = $('hud-flat');
+    f.classList.toggle('hidden', !flat);
+    if (flat && f.textContent !== flat) f.textContent = flat;
+    const bar = $('hud-pump-bar');
+    bar.style.width = `${Math.round(pump * 100)}%`;
+    $('hud-pump').classList.toggle('bad', pump > 0.6);
   }
 
   /** The splits and standings panel (hold Tab); null hides it. */
@@ -456,6 +488,7 @@ export class UI {
     this.trapTimer = fade(this.trapTimer, this.trapEl);
     this.commTimer = fade(this.commTimer, this.commEl);
     this.promptTimer = fade(this.promptTimer, this.promptEl);
+    this.sectionTimer = fade(this.sectionTimer, this.sectionEl);
   }
 
   /** Name tags over other riders. Pass screen coords or null to hide. */

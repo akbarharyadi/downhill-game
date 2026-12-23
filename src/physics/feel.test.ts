@@ -18,7 +18,7 @@ check('dry grip is 0.9 g', near(dry, 0.9 * 9.81, 1e-9), dry.toFixed(2));
 const berm = availableGrip({ grip: 0.9, bank: 0.46, steer: 1, rough: false, grass: false, weight: 0 });
 check('a berm into the turn gives more grip', berm > dry * 1.4, (berm / 9.81).toFixed(2) + ' g');
 const bermWrong = availableGrip({ grip: 0.9, bank: -0.46, steer: 1, rough: false, grass: false, weight: 0 });
-check('a berm against the turn gives no extra grip', near(bermWrong, dry));
+check('a turn against the tilt (off-camber) gives less grip', bermWrong < dry * 0.8 && bermWrong > dry * 0.6);
 check('rough ground and grass give less grip', availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: true, grass: false, weight: 0 }) < dry && availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: false, grass: true, weight: 0 }) < dry);
 check('weight forward helps in a flat turn', availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: false, grass: false, weight: 1 }) > dry);
 check('weight back costs front grip', availableGrip({ grip: 0.9, bank: 0, steer: 1, rough: false, grass: false, weight: -1 }) < dry);
@@ -56,7 +56,7 @@ check('pitch error 0.45 rad is still clean', judgeLanding({ impact: 3, pitchErro
 check('pitch error 0.9 rad crashes', judgeLanding({ impact: 3, pitchError: -0.9, short: null, style: 0 }).verdict === 'crash');
 check('a whip left on at the landing staggers', judgeLanding({ impact: 3, pitchError: 0, short: null, style: 0.6 }).verdict === 'stagger');
 
-const tr = new Track(12345);
+const tr = new Track(12345, 'dry');
 const tt = tr.tabletops[0];
 const lip = tt.s0 + tt.up;
 check('casing: landing on the table top after its take-off', caseShortness(tr, lip, lip + 1) !== null && caseShortness(tr, lip, lip + 1)! > 0.8);
@@ -215,5 +215,44 @@ const s0 = straightAt(300);
   sim.step(inp, 1 / 120, false);
   check('Race: no boost', !sim.boosting);
 }
+// ------------------------------------------------------------------ road gap (A-line): a short landing is a case
+{
+  let gapTrack: Track | null = null;
+  for (let seed = 1; seed < 60 && !gapTrack; seed++) {
+    const t = new Track(seed);
+    if (t.kickers.some((k) => k.gap > 0)) gapTrack = t;
+  }
+  const gt = gapTrack!;
+  const k = gt.kickers.find((x) => x.gap > 0)!;
+  const lip = k.s0 + k.len;
+  check('a road gap has a case zone from the lip to the far edge', caseShortness(gt, lip - 1, lip + 2) !== null && caseShortness(gt, lip - 1, lip + k.gap - 0.5) === null);
+  check('a landing in the dip is short, a landing past the edge is not', (caseShortness(gt, lip - 1, lip + 3) ?? 0) > (caseShortness(gt, lip - 1, lip + k.gap - 3) ?? 1) && caseShortness(gt, lip - 1, lip + k.gap + 2) === null);
+  const jump = (speed: number) => {
+    const sim = new BikeSim(gt, 'race');
+    sim.placeAt(k.s0 - 30, k.d, speed);
+    let verdict = '';
+    let landS = 0;
+    let crash = '';
+    for (let i = 0; i < 120 * 6 && !verdict && !crash; i++) {
+      sim.step(emptyInput(), 1 / 120, false);
+      for (const e of sim.events) {
+        if (e.type === 'land' && sim.s > lip && !verdict) {
+          verdict = e.verdict;
+          landS = sim.s - lip;
+        }
+        if (e.type === 'crash') crash = e.reason;
+      }
+      sim.events.length = 0;
+    }
+    return { verdict, landS, crash, speed: sim.speed };
+  };
+  const slow = jump(7);
+  const mid = jump(10);
+  const fast = jump(15);
+  console.log(`     gap ${k.gap.toFixed(1)} m: 7 m/s ${slow.verdict || slow.crash} at +${slow.landS.toFixed(1)}, 10 m/s ${mid.verdict || mid.crash} at +${mid.landS.toFixed(1)}, 15 m/s ${fast.verdict || fast.crash} at +${fast.landS.toFixed(1)}`);
+  check('a too-slow rider cases or crashes on the road gap', slow.verdict === 'cased' || slow.verdict === 'crash' || slow.crash !== '');
+  check('a rider at race speed clears the road gap', fast.verdict !== 'cased' && fast.crash === '', `${fast.verdict} ${fast.crash}`);
+}
+
 console.log(fails ? `${fails} FAILED` : 'feel: all passed');
 process.exit(fails ? 1 : 0);
