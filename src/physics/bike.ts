@@ -5,6 +5,7 @@ import { TUNING as T, speedTuning, type GameMode, type SpeedTuning } from './tun
 import { FEEL, armPumpBrake, armPumpStep, availableGrip, caseShortness, gripBudget, judgeLanding, overTheBars, pumpAccel, scrubFactor, type LandingVerdict } from './feel';
 import { clamp, damp, lerp, TAU, wrapAngle } from '../util/math';
 import { Rng } from '../util/rng';
+import { DEFAULT_SETUP, setupCode, setupEffects, type BikeSetup, type SetupEffects } from './setup';
 import type { Line, SurfaceKind } from '../track/sections/types';
 import { CRASH, crashKindOf, type CrashKind } from '../motion/ragdoll';
 
@@ -165,6 +166,19 @@ export class BikeSim {
   private mech = new Rng(0x6d656368);
   /** Chance of a flat for a hard rock hit at speed (scaled by the hit, see rockHit). */
   static flatChance = 0.0032;
+  /** Bike setup (tyres, pressure, suspension, gearing). The default changes nothing. */
+  setup: BikeSetup = { ...DEFAULT_SETUP };
+  private fxKey = '';
+  private fxVal: SetupEffects = setupEffects(DEFAULT_SETUP, 'dry');
+  /** The effects of the setup on the current condition of the track. */
+  get fx(): SetupEffects {
+    const key = `${setupCode(this.setup)}${this.track.condition}`;
+    if (key !== this.fxKey) {
+      this.fxKey = key;
+      this.fxVal = setupEffects(this.setup, this.track.condition);
+    }
+    return this.fxVal;
+  }
   /** The surface under the bike at the last ground step. */
   surface: SurfaceKind = 'loam';
   /** The line taken in the fork the rider is in (null outside a fork). */
@@ -227,6 +241,7 @@ export class BikeSim {
     this.flatTyre = o.flatTyre;
     this.armPump = o.armPump;
     this.realism = o.realism;
+    this.setup = o.setup;
     this.forkLine = o.forkLine;
     this.clearPush();
     this.events.length = 0;
@@ -621,14 +636,16 @@ export class BikeSim {
     const featureSlope = pitchNow - base;
     let a = -T.gravity * (T.slopeGain * Math.sin(base) + T.featureGain * (_t.y - Math.sin(base)));
     a -= (onTrack ? C.drag : T.grassDrag) * v * v * (this.boosting ? 0.5 : 1);
-    if (v > 0.2) a -= (onTrack ? C.rolling + SURFACE_ROLLING[surface] : T.grassRolling) + (flat ? FEEL.flatRolling : 0);
+    const fx = this.fx;
+    if (v > 0.2) a -= (onTrack ? C.rolling + SURFACE_ROLLING[surface] * fx.roughRolling + tr.rollingFor(surface) + fx.rolling : T.grassRolling) + (flat ? FEEL.flatRolling : 0);
     const softCap = C.softCap - (flat ? FEEL.flatSoftCap : 0);
     if (v > softCap) a -= C.softCapDrag * (v - softCap) * (v - softCap);
-    if (input.pedal > 0 && v < C.pedalTopSpeed && this.dabTimer <= 0) a += input.pedal * C.pedalForce * (1 - v / C.pedalTopSpeed);
+    const pedalTop = C.pedalTopSpeed * fx.pedalTop;
+    if (input.pedal > 0 && v < pedalTop && this.dabTimer <= 0) a += input.pedal * C.pedalForce * fx.pedalForce * (1 - v / pedalTop);
     if (this.boosting) a += T.boostForce;
 
     // Pump: Space held on the back side of a roller or a landing gains speed, on a face it costs.
-    this.pump = v > 2 ? pumpAccel(featureSlope, input.jump) : 0;
+    this.pump = v > 2 ? pumpAccel(featureSlope, input.jump) * fx.pump : 0;
     a += this.pump;
     // A hold on a back side counts as a pump from a little below the pump slope, so a hold that started at the
     // pump slope (the auto-pump) never turns into a hop when the ground changes by a hair.
@@ -638,11 +655,13 @@ export class BikeSim {
     const bank = tr.bankAt(this.s);
     const rough = this.roughAt(this.s);
     const grass = !onTrack;
-    const gripK = tr.gripFor(surface) * (this.flatTyre === 'front' ? FEEL.flatGrip : this.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1);
-    const avail = availableGrip({ grip: C.grip, bank, steer: input.steer, rough, grass, weight, surface: gripK });
+    const flatK = this.flatTyre === 'front' ? FEEL.flatGrip : this.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1;
+    const gripK = tr.gripFor(surface) * flatK * fx.grip;
+    const avail = availableGrip({ grip: C.grip, bank, steer: input.steer, rough, grass, weight, surface: gripK, roughGrip: fx.roughGrip });
     // The steering asks for at most the grip the rider expects (dry, berm, grass): full lock is at the limit.
-    // A rider on a flat tyre knows it: the steering asks for the grip that tyre has.
-    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0, surface: flat ? gripK / tr.gripFor(surface) : 1 });
+    // A rider on a flat tyre knows it: the steering asks for the grip that tyre has. A rider in the wet knows it too:
+    // full lock asks for the grip of the muddy loam with these tyres (dry and damp loam ask for the dry grip).
+    const expect = availableGrip({ grip: C.grip, bank, steer: input.steer, rough: false, grass, weight: 0, surface: flatK * this.expectGrip() });
     const steer = input.steer * (this.dabTimer > 0 ? 0.5 : 1);
     let rate = Math.min(T.turnRate / (1 + v / T.turnFalloff), expect / Math.max(v, 1)) * steer;
     if (v < 2) rate *= v / 2;
@@ -751,12 +770,20 @@ export class BikeSim {
     this.detailPitch = tr.detailPitch(sf.s, sf.d);
   }
 
+  /**
+   * The grip factor that full steering lock asks for: the loam of the condition with the tyres and pressure of the
+   * setup, at most 1. Dry and damp with the default setup give 1 (full lock is at the dry limit).
+   */
+  expectGrip(): number {
+    return Math.min(1, this.track.gripFor('loam') * this.fx.grip);
+  }
+
   /** A hard hit on a rock at speed `v` (m/s) with a stone of `h` metres: with realism on, a tyre may go flat. */
   private rockHit(v: number, h: number) {
     this.stats.rockHits++;
     if (!this.realism || this.probe || this.flatTyre !== 'none') return;
     const k = Math.min(3, ((v - 10) / 5) ** 2 + 0.3) * Math.min(2, h / 0.1);
-    if (this.mech.chance(BikeSim.flatChance * k)) {
+    if (this.mech.chance(BikeSim.flatChance * k * this.fx.flatChance)) {
       const wheel = this.mech.chance(0.65) ? 'rear' : 'front';
       this.flatTyre = wheel;
       this.stats.flats++;

@@ -52,6 +52,8 @@ export interface AtmosphereQuality {
   dust: number;
   /** 0..1: layers of haze between the trunks. */
   haze: number;
+  /** Rain streaks around the camera in the wet (0 = none). */
+  rain?: number;
 }
 
 /**
@@ -78,6 +80,67 @@ export class Atmosphere {
     if (q.shafts > 0) this.buildShafts(track, q.shafts);
     if (q.dust > 0) this.buildDust(q.dust);
     if (q.leaves > 0) this.buildLeaves(q.leaves);
+    if ((q.rain ?? 0) > 0) this.buildRain(q.rain!);
+  }
+
+  /** 0..1: how hard it rains (0 hides the rain). */
+  private rainLevel = uniform(0);
+  private rainMesh: InstancedMesh | null = null;
+  /** Wet or damp: the tyres throw no dust. */
+  private noDust = false;
+
+  /** The weather: rain 0..1 (wet), and no tyre dust on wet or damp ground. */
+  setWeather(rainLevel: number, damp: boolean) {
+    this.rainLevel.value = rainLevel;
+    if (this.rainMesh) this.rainMesh.visible = rainLevel > 0;
+    this.noDust = damp || rainLevel > 0;
+  }
+
+  /**
+   * Rain: thin streaks in a box around the camera, moved on the GPU (no CPU cost). Each streak is a quad along the
+   * fall direction (a little slant from the wind), turned around that axis toward the camera. The share of streaks
+   * that show follows the rain level.
+   */
+  private buildRain(count: number) {
+    const geo = new PlaneGeometry(1, 1, 1, 1);
+    const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, fog: false });
+    const i = instanceIndex;
+    const r1 = hash(i);
+    const r2 = hash(i.add(7919));
+    const r3 = hash(i.add(104729));
+    const r4 = hash(i.add(15485863));
+    const box = vec3(26, 14, 26);
+    const half = box.mul(0.5);
+    // Fall at 8 to 10 m/s with a light wind from one side.
+    const fall = vec3(1.4, -9, 0.6);
+    const speed = r4.mul(0.25).add(0.9);
+    const start = vec3(r1, r2, r3).mul(box);
+    const rel = start.add(fall.mul(time.mul(speed))).sub(this.camPos).add(half);
+    const wrapped = vec3(fract(rel.x.div(box.x)), fract(rel.y.div(box.y)), fract(rel.z.div(box.z))).mul(box).sub(half);
+    const centre = this.camPos.add(wrapped);
+    const axis = normalize(fall);
+    const toCam = normalize(cameraPosition.sub(centre));
+    const side = normalize(cross(axis, toCam));
+    const len = r4.mul(0.25).add(0.4);
+    // The share of streaks that show: instances above the rain level are folded to nothing.
+    const on = smoothstep(r1.mul(0.999), r1.mul(0.999).add(0.001), this.rainLevel);
+    // A streak that is off has no size (no pixels).
+    m.positionNode = centre.add(axis.mul(positionLocal.y.mul(len).mul(on))).add(side.mul(positionLocal.x.mul(0.012).mul(on)));
+    const across = smoothstep(0.5, 0.0, abs(uv().x.sub(0.5)));
+    const along = smoothstep(0.0, 0.3, uv().y).mul(smoothstep(1.0, 0.6, uv().y));
+    // Streaks near the camera are blurred and faint; far ones are lost in the mist.
+    const dist = length(cameraPosition.sub(centre));
+    const fade = smoothstep(0.6, 2.5, dist).mul(smoothstep(13, 7, dist));
+    m.colorNode = vec3(0.72, 0.76, 0.8);
+    m.opacityNode = float(0.32).mul(across).mul(along).mul(fade).mul(r2.mul(0.5).add(0.5));
+    m.mrtNode = mrt({ velocity: vec2(0, 0) });
+    const mesh = new InstancedMesh(geo as BufferGeometry, m, count);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 13;
+    mesh.name = 'rain';
+    mesh.visible = false;
+    this.rainMesh = mesh;
+    this.group.add(mesh);
   }
 
   setSun(dir: Vector3) {
@@ -249,7 +312,7 @@ export class Atmosphere {
       const p = r.pose;
       const dx = p.x - cam.x;
       const dz = p.z - cam.z;
-      if (dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
+      if (this.noDust || dx * dx + dz * dz > 60 * 60 || !p.grounded || p.crash > 0 || p.speed < 4) continue;
       // More dust with speed; the rear wheel throws it back, a little goes up and to the sides.
       const rate = Math.min(60, (p.speed - 3) * 2.2);
       let acc = (this.emitAcc.get(r.id) ?? 0) + rate * dt;

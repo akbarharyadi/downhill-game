@@ -99,7 +99,7 @@ export function sanitiseResults(a: unknown): ResultRow[] | null {
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const modeOk = (v: unknown): v is GameMode => v === 'race' || v === 'h2h';
-/** The track condition: dry or damp only. */
+/** The track condition: dry, damp or wet only. */
 const condOk = (v: unknown): v is Condition => isCondition(v);
 /** A time penalty: whole seconds, 0..MAX_TIME. Anything else counts as 0. */
 const penalty = (v: unknown): number => (finite(v) && v >= 0 && v <= MAX_TIME ? Math.round(v) : 0);

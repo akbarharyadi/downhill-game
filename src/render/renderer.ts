@@ -101,7 +101,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 35,
       post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: false },
       world: { antiTile: false, grassDensity: 0, grassDistance: 0, treeLod: [35, 80, 170], treeShadowLods: 0, forestDensity: 0.5, propDistance: 90, undergrowth: 0.5, canopy: 0.5, clutter: 0.3 },
-      atmosphere: { shafts: 0, leaves: 0, dust: 64, haze: 0 },
+      atmosphere: { shafts: 0, leaves: 0, dust: 64, haze: 0, rain: 900 },
     };
   if (level === 'medium')
     return {
@@ -112,7 +112,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 45,
       post: { ao: false, bloom: true, motionBlur: false, grade: true, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
       world: { antiTile: true, grassDensity: 0.45, grassDistance: 55, treeLod: [50, 120, 230], treeShadowLods: 1, forestDensity: 0.8, propDistance: 140, undergrowth: 0.8, canopy: 0.8, clutter: 0.7 },
-      atmosphere: { shafts: 0.7, leaves: 260, dust: 192, haze: 0.7 },
+      atmosphere: { shafts: 0.7, leaves: 260, dust: 192, haze: 0.7, rain: 1800 },
     };
   // High: the god rays march 24 steps in a half-size buffer (they were 48: the most expensive single step of the chain).
   if (level === 'high')
@@ -124,7 +124,7 @@ export function qualityPreset(level: QualityLevel): Quality {
       shadowBox: 60,
       post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 24, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: true },
       world: { antiTile: true, grassDensity: 0.8, grassDistance: 75, treeLod: [70, 160, 320], treeShadowLods: 2, forestDensity: 1, propDistance: 200, undergrowth: 1, canopy: 1, clutter: 1 },
-      atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1 },
+      atmosphere: { shafts: 0.6, leaves: 520, dust: 320, haze: 1, rain: 3000 },
     };
   // Ultra: High with the most expensive steps at full strength: 48 god-ray steps in a 3/4 size buffer, GTAO at 3/4 size
   // with 16 samples, a pixel ratio of 2, and longer draw distances.
@@ -136,7 +136,7 @@ export function qualityPreset(level: QualityLevel): Quality {
     shadowBox: 60,
     post: { ao: true, bloom: true, motionBlur: true, grade: true, traa: true, godrays: true, godraySteps: 48, godrayScale: 0.75, aoScale: 0.75, aoSamples: 16, camera: true },
     world: { antiTile: true, grassDensity: 1, grassDistance: 95, treeLod: [80, 190, 380], treeShadowLods: 2, forestDensity: 1, propDistance: 240, undergrowth: 1, canopy: 1, clutter: 1 },
-    atmosphere: { shafts: 0.6, leaves: 700, dust: 400, haze: 1 },
+    atmosphere: { shafts: 0.6, leaves: 700, dust: 400, haze: 1, rain: 4000 },
   };
 }
 

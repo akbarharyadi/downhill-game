@@ -114,13 +114,14 @@ export function gripBudget(g: GripInput): GripResult {
  * Available grip (m/s²) from the dry grip, the berm, the ground and the rider's weight. `surface` is the grip factor of
  * the condition and the ground under the tyres (see track/conditions.ts), 1 when left out.
  */
-export function availableGrip(o: { grip: number; bank: number; steer: number; rough: boolean; grass: boolean; weight: number; surface?: number }): number {
+export function availableGrip(o: { grip: number; bank: number; steer: number; rough: boolean; grass: boolean; weight: number; surface?: number; roughGrip?: number }): number {
   let mu = o.grip * (o.surface ?? 1);
   // A berm only helps when the turn goes into it (the berm leans toward the inside of the turn). A turn against the
   // tilt of the ground (off-camber) loses grip.
   if (Math.abs(o.bank) > 0.05 && Math.sign(o.bank) === Math.sign(o.steer)) mu *= 1 + FEEL.bermExtra * Math.min(1, Math.abs(o.bank) / 0.46);
   else if (Math.abs(o.bank) > 0.05 && Math.abs(o.steer) > 0.05) mu *= 1 - FEEL.offCamber * Math.min(1, Math.abs(o.bank) / 0.46);
-  if (o.rough) mu *= FEEL.roughGrip;
+  // Rough ground: the suspension setup changes how well the tyres stay on it (see physics/setup.ts).
+  if (o.rough) mu *= o.roughGrip ?? FEEL.roughGrip;
   if (o.grass) mu *= FEEL.grassGrip;
   const flat = Math.abs(o.bank) < 0.12;
   if (o.weight > 0.3 && flat) mu *= FEEL.weightForwardGrip;

@@ -276,7 +276,7 @@ export class DailyHub {
     const info = this.runInfo;
     const run = info?.race.lastRun;
     if (!info || !run) return null;
-    return { seed: info.seed, mode: 'race', day: info.dailyKey ?? undefined, condition: info.race.condition, assisted: info.race.assisted, run };
+    return { seed: info.seed, mode: 'race', day: info.dailyKey ?? undefined, condition: info.race.condition, assisted: info.race.assisted, setup: info.race.setup, wear: info.race.wear, run };
   }
 
   /** "Challenge a friend": a link with the seed and your ghost; a file when the ghost is too long for a link. */

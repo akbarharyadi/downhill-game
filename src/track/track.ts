@@ -6,7 +6,7 @@ import { SECTIONS } from './sections/library';
 import { SectionNamer } from './sections/names';
 import { dipDepth, placeFeatures } from './sections/features';
 import type { Bridge, Dip, Fork, Line, Section, SurfaceKind } from './sections/types';
-import { seededCondition, surfaceGrip, type Condition } from './conditions';
+import { CONDITION_ROLLING, WEAR, seededCondition, surfaceGrip, type Condition } from './conditions';
 
 /**
  * A kicker on the riding line. The lip is at s0 + len. A dirt kicker spans the bench and has a short back side;
@@ -90,7 +90,8 @@ export const COLLISION_REACH = 40;
 /**
  * Seeded downhill track: a narrow singletrack bench cut into a forested hillside, built from named sections (see
  * sections/). Everything here is deterministic from the seed so all peers build the same course. Only `condition`
- * (dry or damp) can change after construction; it changes the grip, not the shape.
+ * (dry, damp or wet) and `wear` can change after construction. The condition changes the grip, not the shape. Wear
+ * (runs ridden in a weekend) deepens the rut of the riding line in the wet; it is 0 outside a weekend.
  *
  * Conventions: y is up, travel heads roughly toward -z. Yaw 0 points along -z;
  * direction = (sin yaw, 0, -cos yaw); right = (cos yaw, 0, sin yaw).
@@ -191,7 +192,7 @@ export class Track {
     this.planGrip();
   }
 
-  /** Track condition (dry or damp): it changes the grip of each surface. */
+  /** Track condition (dry, damp or wet): it changes the grip of each surface. */
   get condition(): Condition {
     return this.cond;
   }
@@ -199,6 +200,26 @@ export class Track {
     if (c === this.cond) return;
     this.cond = c;
     this.planGrip();
+  }
+
+  private wearV = 0;
+  /**
+   * Track wear 0..1: the runs ridden in a race weekend. It counts only in the wet: the riding line turns into mud
+   * ruts (deeper, less grip on the loam, more rolling resistance). 0 outside a weekend, so a seed builds the same track.
+   */
+  get wear(): number {
+    return this.wearV;
+  }
+  set wear(w: number) {
+    const v = Math.max(0, Math.min(1, Number.isFinite(w) ? w : 0));
+    if (v === this.wearV) return;
+    this.wearV = v;
+    this.planGrip();
+  }
+
+  /** The wear that acts now: only in the wet. */
+  get mud(): number {
+    return this.cond === 'wet' ? this.wearV : 0;
   }
 
   private generate(dropTarget: number, plans: { amp: number; wave: number; noise: boolean }[]): number {
@@ -622,14 +643,21 @@ export class Track {
     return 'loam';
   }
 
-  /** Grip factor of the condition for a surface. */
+  /** Grip factor of the condition (and the mud of the wear) for a surface. */
   gripFor(kind: SurfaceKind): number {
-    return surfaceGrip(this.cond, kind);
+    const g = surfaceGrip(this.cond, kind);
+    return kind === 'loam' || kind === 'loose' ? g * (1 - WEAR.grip * this.mud) : g;
   }
 
   /** Grip factor of the condition and the surface at (s, d). */
   gripAt(s: number, d: number): number {
-    return surfaceGrip(this.cond, this.surfaceAt(s, d));
+    return this.gripFor(this.surfaceAt(s, d));
+  }
+
+  /** Extra rolling resistance (m/s²) of the condition and the wear for a surface. */
+  rollingFor(kind: SurfaceKind): number {
+    const r = CONDITION_ROLLING[this.cond][kind];
+    return kind === 'loam' || kind === 'loose' ? r + WEAR.rolling * this.mud : r;
   }
 
   /**
@@ -648,7 +676,7 @@ export class Track {
       let c = 0;
       for (let k = -6; k <= 6; k++) {
         const ss = s + k * 0.5;
-        const g = surfaceGrip(this.cond, this.surfaceAt(ss, d(ss)));
+        const g = this.gripFor(this.surfaceAt(ss, d(ss)));
         sum += g;
         min = Math.min(min, g);
         c++;
@@ -840,6 +868,9 @@ export class Track {
     const rutDepth = 0.03 + 0.02 * noise1(s / 18, this.seed + 62);
     // The worn line: a wide, shallow dip where the wheels run, with a narrow rut in it.
     let h = -rutDepth * Math.exp(-(dl * dl) / 0.03) - 0.04 * Math.exp(-(dl * dl) / 0.35);
+    // Mud ruts of a wet weekend: the narrow rut gets deeper and a little wider, in patches along the line.
+    const mud = this.mud;
+    if (mud > 0) h -= WEAR.rutDepth * mud * (0.65 + 0.35 * noise1(s / 9, this.seed + 64)) * Math.exp(-(dl * dl) / 0.045);
     const bw = this.sampleArr(this.brakeW, s);
     if (bw > 0.01) {
       const wave = 0.5 - 0.5 * Math.cos(((s + 0.35 * Math.sin(d * 1.7)) / 1.8) * Math.PI * 2);

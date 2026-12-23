@@ -3,6 +3,7 @@ import { MAX_RECORD_TIME, MIN_RECORD_TIME } from './records';
 import { dailySeed, validDayKey } from './daily';
 import { isCondition, type Condition } from '../track/conditions';
 import { TRACK_GEN } from '../track/version';
+import { DEFAULT_SETUP, parseSetupCode, setupCode, type BikeSetup } from '../physics/setup';
 
 /**
  * Challenge links. A link holds the seed, the mode, your result and a thinned copy of your ghost in the URL fragment
@@ -22,6 +23,10 @@ export interface Challenge {
   condition: Condition;
   /** True when the run used assists that change the controls. */
   assisted: boolean;
+  /** The bike setup of the run (version 3; a version 2 link has the default setup). */
+  setup: BikeSetup;
+  /** Track wear 0..1 of the run (a race weekend in the wet; 0 elsewhere). */
+  wear: number;
   /** The friend's run: name, time, splits and speed trap are in it. */
   run: GhostRun;
 }
@@ -36,9 +41,15 @@ const MAX_DECODE_FILE = 400000;
 /** The most bytes that the unzipped data may have (a zip bomb stops here). */
 const MAX_UNZIPPED = 600000;
 const MAX_SAMPLES = 20000;
-/** "DL" and the link version. Version 1 had no generator version and no condition: its seeds build another track now. */
-const MAGIC = [0x44, 0x4c, 0x02];
+/**
+ * "DL" and the link version. Version 1 had no generator version and no condition: its seeds build another track now.
+ * Version 2 had no bike setup and no wear (they decode with the default setup and no wear). Version 3 has both, and
+ * the condition can be wet.
+ */
+const MAGIC = [0x44, 0x4c, 0x03];
 const LINK_VERSION = MAGIC[2];
+/** The oldest link version that this game still opens. */
+const OLDEST_LINK = 2;
 export const OLD_COURSE = 'This challenge is from an older course. The tracks changed, so the ghost does not fit. Ask your friend for a new link.';
 const NEW_COURSE = 'This challenge is from a newer version of Downhill. Reload the game and open it again.';
 const MAX_META = 2000;
@@ -157,6 +168,10 @@ interface Meta {
   g: number;
   /** The condition. */
   k: Condition;
+  /** The bike setup code (version 3). */
+  su?: string;
+  /** Track wear 0..1 (version 3; left out when 0). */
+  w?: number;
   s: number;
   m: 'race';
   n: string;
@@ -180,6 +195,8 @@ async function pack(c: Challenge): Promise<Uint8Array> {
   const meta: Meta = {
     g: TRACK_GEN,
     k: c.condition,
+    su: setupCode(c.setup),
+    ...(c.wear > 0 ? { w: Math.round(c.wear * 100) / 100 } : {}),
     s: c.seed,
     m: 'race',
     n: g.name,
@@ -261,8 +278,9 @@ export function cleanName(v: unknown): string {
 async function unpack(bytes: Uint8Array): Promise<Challenge> {
   const raw = await gunzip(bytes).catch(() => bad(FRIENDLY));
   if (raw.length < MAGIC.length + 2 || raw[0] !== MAGIC[0] || raw[1] !== MAGIC[1]) bad(FRIENDLY);
-  if (raw[2] < LINK_VERSION) bad(OLD_COURSE);
+  if (raw[2] < OLDEST_LINK) bad(OLD_COURSE);
   if (raw[2] > LINK_VERSION) bad(NEW_COURSE);
+  const version = raw[2];
   const metaLen = raw[MAGIC.length] | (raw[MAGIC.length + 1] << 8);
   if (metaLen < 2 || metaLen > MAX_META || MAGIC.length + 2 + metaLen > raw.length) bad(FRIENDLY);
   let meta: Record<string, unknown>;
@@ -274,8 +292,17 @@ async function unpack(bytes: Uint8Array): Promise<Challenge> {
     return bad(FRIENDLY);
   }
   if (meta.g !== TRACK_GEN) bad(typeof meta.g === 'number' && meta.g > TRACK_GEN ? NEW_COURSE : OLD_COURSE);
-  if (!isCondition(meta.k)) bad(FRIENDLY);
+  if (!isCondition(meta.k) || (version < 3 && meta.k === 'wet')) bad(FRIENDLY);
   const condition = meta.k as Condition;
+  // Version 3: the setup must be there and valid, the wear a number 0..1 or absent. Version 2 has neither.
+  let setup: BikeSetup = { ...DEFAULT_SETUP };
+  let wear = 0;
+  if (version >= 3) {
+    const su = parseSetupCode(meta.su);
+    if (!su) bad(FRIENDLY);
+    setup = su!;
+    if (meta.w !== undefined) wear = num(meta.w, 0, 1);
+  } else if (meta.su !== undefined || meta.w !== undefined) bad(FRIENDLY);
   if (meta.m !== 'race') bad('This challenge is for a game mode that this version does not have.');
   const seed = num(meta.s, 0, 4294967295);
   if (!Number.isInteger(seed)) bad(FRIENDLY);
@@ -321,9 +348,9 @@ async function unpack(bytes: Uint8Array): Promise<Challenge> {
   // The recording must be about as long as the time (the run is the ghost's clock).
   const dur = (n - 1) / rate;
   if (Math.abs(dur - time) > Math.max(8, time * 0.15)) bad(FRIENDLY);
-  const run: GhostRun = { v: 1, g: TRACK_GEN, seed, name, time, splits, trap, ai: false, rate, n, x0, y0, z0, data: toBase64(body), date: 0, ...(meta.a === 1 ? { as: 'B' } : {}) };
+  const run: GhostRun = { v: 1, g: TRACK_GEN, seed, name, time, splits, trap, ai: false, rate, n, x0, y0, z0, data: toBase64(body), date: 0, ...(meta.a === 1 ? { as: 'B' } : {}), su: setupCode(setup) };
   if (!isGhostRun(run, seed)) bad(FRIENDLY);
-  return { seed, mode: 'race', day, condition, assisted: meta.a === 1, run };
+  return { seed, mode: 'race', day, condition, assisted: meta.a === 1, setup, wear, run };
 }
 
 /** Decode the value after "#c=". Throws a ChallengeError. */
@@ -343,7 +370,7 @@ export async function decodeChallengeFile(text: string): Promise<Challenge> {
   }
   const o = j as Record<string, unknown> | null;
   if (!o || typeof o !== 'object' || o.app !== 'downhill' || o.kind !== 'challenge' || typeof o.v !== 'number' || typeof o.c !== 'string') return bad('This file is not a Downhill challenge.');
-  if (o.v < LINK_VERSION) bad(OLD_COURSE);
+  if (o.v < OLDEST_LINK) bad(OLD_COURSE);
   if (o.v > LINK_VERSION) bad(NEW_COURSE);
   return decodeChallenge(o.c, MAX_DECODE_FILE);
 }

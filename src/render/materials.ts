@@ -91,10 +91,16 @@ export function withoutNodeRecord<T>(f: () => T): T {
 }
 
 /**
- * 0 dry .. 1 damp: the track conditions. Soil and wood get darker, rock and roots get a wet sheen (lower roughness),
- * and the dust patches on the riding line go away. Set by the game when the condition changes.
+ * 0 dry .. 1 damp .. 1.25 wet: the track conditions. Soil and wood get darker, rock and roots get a wet sheen (lower
+ * roughness), and the dust patches on the riding line go away. Set by the game when the condition changes.
  */
 export const wetness = uniform(0);
+
+/** 0..1: rain (the wet condition). Water stands in the ruts of the riding line and the ground has a sheen. */
+export const rain = uniform(0);
+
+/** 0..1: track wear of a wet weekend. The puddles in the ruts get longer and join up. */
+export const rutWater = uniform(0);
 
 export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Side; wet?: number } = {}): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
@@ -177,6 +183,11 @@ export interface SplatOptions {
    * patches of moss, needles and darker or lighter litter.
    */
   floor?: number[];
+  /**
+   * The trail: metres along the trail and across it from the riding line. In the rain, water stands in the rut of the
+   * riding line (dark, mirror-smooth puddles in patches; longer with the wear of a wet weekend).
+   */
+  puddles?: { along: Node<'float'>; across: Node<'float'> };
 }
 
 const ROT = 0.83;
@@ -315,9 +326,23 @@ export function splatMaterial(layers: SplatLayer[], opts: SplatOptions): MeshSta
     col = mix(col, vec3(0.17, 0.125, 0.075).mul(mix(float(0.7), float(1.2), nC.mul(0.5).add(0.5))), needle.mul(0.8));
   }
   n = n.div(sum).mul(float(1).sub(far.mul(0.4)));
+  // Rain: a sheen on all the ground (it is wet through).
+  let rr: N = clamp(r.div(sum), 0.25, 1).mul(mix(float(1), float(0.72), rain));
+  if (opts.puddles) {
+    // Standing water in the rut: a narrow band on the riding line, in patches along it. The water is dark (it shows the
+    // sky and the trees by its reflection, from the low roughness), flat (no ground normal) and covers the soil colour.
+    const { along, across } = opts.puddles;
+    const band = smoothstep(0.2, 0.06, across.abs());
+    const pn = mx_noise_float(vec3(along.mul(0.33), across.mul(1.5), 3.3)).add(mx_noise_float(vec3(along.mul(1.4), across.mul(3), 8.1)).mul(0.35));
+    const patch = smoothstep(mix(float(0.25), float(-0.15), rutWater), mix(float(0.5), float(0.15), rutWater), pn);
+    const k = rain.mul(band).mul(patch).mul(float(1).sub(far.mul(0.5)));
+    col = mix(col, col.mul(0.22).add(vec3(0.012, 0.014, 0.016)), k.mul(0.92));
+    n = n.mul(float(1).sub(k));
+    rr = mix(rr, float(0.035), k);
+  }
   m.colorNode = col;
   m.normalNode = normalMap(encodeNormal(n));
-  m.roughnessNode = clamp(r.div(sum), 0.25, 1);
+  m.roughnessNode = rr;
   m.aoNode = opts.canopy ? o.div(sum).mul(mix(float(1), float(0.45), opts.canopy)) : o.div(sum);
   return m;
 }

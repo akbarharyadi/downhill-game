@@ -6,6 +6,7 @@ import { clamp, wrapAngle } from '../util/math';
 import { noise1 } from '../util/noise';
 import { Rng } from '../util/rng';
 import type { Line } from '../track/sections/types';
+import { DEFAULT_SETUP, type BikeSetup } from '../physics/setup';
 
 export interface AiProfile {
   /** 0.85..1.05: how hard the rider pushes. */
@@ -68,10 +69,30 @@ function hash01(a: number, b: number): number {
  * The chance that an AI rider takes the A-line of a fork: better and bolder riders take it more, fewer on a damp day
  * and on the chute (over-the-bars risk).
  */
-export function aLineChance(p: AiProfile, damp: boolean, kind: 'drop' | 'road' | 'chute'): number {
-  const k = 0.3 + (p.skill - 0.9) * 4 + (p.risk ?? 0.5) * 0.6 - (damp ? 0.15 : 0) - (kind === 'chute' ? 0.05 : 0);
+export function aLineChance(p: AiProfile, damp: boolean, kind: 'drop' | 'road' | 'chute', wet = false): number {
+  const k = 0.3 + (p.skill - 0.9) * 4 + (p.risk ?? 0.5) * 0.6 - (damp ? 0.15 : 0) - (wet ? 0.3 : 0) - (kind === 'chute' ? 0.05 : 0);
   return clamp(k, 0.08, 0.95);
 }
+
+/**
+ * The setup an AI rider picks for the condition of a track (deterministic: no Rng draw). Mud tyres in the wet, dry
+ * tyres otherwise; soft suspension on a rough track or in the wet; the bolder riders run more pressure on dry ground
+ * and the tall gear.
+ */
+export function aiSetup(p: AiProfile, tr: Track): BikeSetup {
+  const c = tr.condition;
+  const risk = p.risk ?? 0.5;
+  const rough = tr.rockGardens.length >= 3 || tr.roots.length > 110;
+  return {
+    tyre: c === 'wet' ? 'mud' : DEFAULT_SETUP.tyre,
+    pressure: c === 'wet' ? (risk < 0.4 ? 'low' : 'mid') : risk > 0.6 ? 'high' : 'mid',
+    susp: c === 'wet' || rough ? 'soft' : risk > 0.75 ? 'firm' : 'bal',
+    gear: p.skill > 0.96 ? 'tall' : 'mid',
+  };
+}
+
+/** The AI keeps this share of the grip in the wet (more margin than on a damp day). */
+export const AI_WET_MARGIN = 0.94;
 
 /** Scratch sims for the jump look-ahead, one per track. */
 const scratch = new WeakMap<Track, BikeSim>();
@@ -165,7 +186,7 @@ export class AiController {
     let l = this.lines.get(fi);
     if (!l) {
       const f = this.track.forks[fi];
-      l = hash01(this.profile.seed, fi * 7919 + 13) < aLineChance(this.profile, this.track.condition === 'damp', f.kind) ? 'A' : 'B';
+      l = hash01(this.profile.seed, fi * 7919 + 13) < aLineChance(this.profile, this.track.condition === 'damp', f.kind, this.track.condition === 'wet') ? 'A' : 'B';
       this.lines.set(fi, l);
     }
     return l;
@@ -190,10 +211,11 @@ export class AiController {
     const tr = this.track;
     const sim = this.sim;
     const C = sim.cfg;
-    const damp = tr.condition === 'damp';
-    // The grip of the conditions: a damp day keeps a little more margin. A flat tyre (realism) has less grip.
+    const cond = tr.condition;
+    // The grip of the conditions: a damp day keeps a little more margin, a wet one more. A flat tyre (realism) has
+    // less grip. The tyres and the pressure of the setup change the grip too.
     const flatK = sim.flatTyre === 'front' ? FEEL.flatGrip : sim.flatTyre === 'rear' ? FEEL.flatGrip + 0.06 : 1;
-    const grip = C.grip * FEEL.g * (damp ? 0.97 : 1) * flatK;
+    const grip = C.grip * FEEL.g * (cond === 'damp' ? 0.97 : cond === 'wet' ? AI_WET_MARGIN : 1) * flatK * sim.fx.grip;
     // Braking in a straight line before the corner, with some margin for bumps.
     let target = C.arcade ? 30 : C.softCap + 1;
     for (let a = 4; a <= 96; a += 4) {
@@ -354,6 +376,14 @@ export class AiController {
       if (slick < 0.8) {
         inp.brake = Math.min(inp.brake, 0.3);
         inp.steer = clamp(inp.steer, -0.75, 0.75);
+      }
+      // In the wet the mud has less grip than a full brake asks for: brake only as hard as the tyres hold, and steer
+      // only as hard as the ground under the tyres holds (wet roots and rock hold far less than the loam).
+      if (tr.condition === 'wet') {
+        const here = slick * sim.fx.grip;
+        inp.brake = Math.min(inp.brake, here * 0.96);
+        const cap = clamp((here / sim.expectGrip()) * 0.9, 0.35, 1);
+        inp.steer = clamp(inp.steer, -cap, cap);
       }
       // Never brake so hard in a turn that the front washes out: stay inside the grip budget.
       const latUse = Math.min(1, Math.abs(inp.steer));

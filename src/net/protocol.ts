@@ -7,8 +7,9 @@ import type { Condition } from '../track/conditions';
  * 3: game modes (Race, Head-to-head), split and hot seat messages, time penalties, the foot-down pose value.
  * 4: the assist flag `as` in finish, split and result rows.
  * 5: the track condition `cond` (dry or damp) in welcome, lobby and start (section-based tracks with A/B lines).
+ * 6: the condition can be `wet` (rain). A peer of version 5 would drop a wet start message, so it cannot join.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 /** Sent in hello: the message format and the track generator together, so peers that would build different tracks from one seed cannot share a room. */
 export const NET_VERSION = PROTOCOL_VERSION * 1000 + TRACK_GEN;
 export const MAX_PLAYERS = 4;

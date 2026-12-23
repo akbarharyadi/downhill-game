@@ -565,6 +565,7 @@ export class World {
         canopy: attribute('trailUV', 'vec4').w,
         wear: attribute('trailUV', 'vec4').z,
         floor: [2, 3],
+        puddles: { along: attribute('trailUV', 'vec4').x, across: attribute('trailUV', 'vec4').y },
       },
     );
     // Lanes of the bench mesh, left to right: f is the side (or the bench fraction when e is 0), e the metres outside.

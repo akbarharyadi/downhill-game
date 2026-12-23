@@ -16,7 +16,7 @@ export function mobilePreset(): Quality {
     shadowBox: 28,
     post: { ao: false, bloom: false, motionBlur: false, grade: false, traa: false, godrays: false, godraySteps: 0, godrayScale: 0.5, aoScale: 0.5, aoSamples: 12, camera: false },
     world: { antiTile: false, grassDensity: 0.15, grassDistance: 28, treeLod: [28, 65, 130], treeShadowLods: 0, forestDensity: 0.4, propDistance: 70, undergrowth: 0.4, canopy: 0.4, clutter: 0.25 },
-    atmosphere: { shafts: 0, leaves: 48, dust: 48, haze: 0 },
+    atmosphere: { shafts: 0, leaves: 48, dust: 48, haze: 0, rain: 700 },
     dynamicRes: DYNRES_MOBILE,
     textureMipSkip: 1,
   };

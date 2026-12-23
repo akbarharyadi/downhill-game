@@ -70,13 +70,17 @@ export class Juice {
   alive = 0;
   /** Damp conditions: no dust; landings throw clumps of dark, wet loam. */
   private damp = false;
+  /** Wet (rain): the rear tyre throws a steady spray of mud at speed. */
+  private wet = false;
+  private sprayAcc = 0;
   private dustAcc = 0;
   private readonly roostColor = uniform(new Color(0.16, 0.11, 0.07));
   private readonly dustColor = uniform(new Color(0.5, 0.42, 0.32));
 
   /** Dry: dust puffs on landings and a light dust trail; damp: dark clumps, no dust. */
-  setDamp(on: boolean) {
+  setDamp(on: boolean, wet = false) {
     this.damp = on;
+    this.wet = on && wet;
     this.roostColor.value.setRGB(on ? 0.09 : 0.16, on ? 0.065 : 0.11, on ? 0.045 : 0.07);
   }
 
@@ -231,6 +235,27 @@ export class Juice {
           this.rng.range(0.45, 0.95),
           1,
           this.rng.range(0.11, 0.24),
+        );
+      }
+    }
+    // Wet: a steady spray of mud and water off the rear tyre at speed (a rooster tail).
+    if (this.wet && rider && p && p.grounded && p.crash <= 0 && p.speed > 6) {
+      this.sprayAcc += dt * 14 * Math.min(1.6, p.speed / 12);
+      const fx = Math.sin(p.yaw);
+      const fz = -Math.cos(p.yaw);
+      while (this.sprayAcc >= 1) {
+        this.sprayAcc -= 1;
+        const lat = this.rng.range(-0.08, 0.08);
+        this.spawn(
+          p.x - fx * 0.75 - fz * lat,
+          p.y + 0.3,
+          p.z - fz * 0.75 + fx * lat,
+          -fx * p.speed * 0.12 * this.rng.range(0.4, 1) + this.rng.range(-0.4, 0.4),
+          this.rng.range(1.6, 3.4),
+          -fz * p.speed * 0.12 * this.rng.range(0.4, 1) + this.rng.range(-0.4, 0.4),
+          this.rng.range(0.35, 0.7),
+          1,
+          this.rng.range(0.04, 0.1),
         );
       }
     }

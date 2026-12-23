@@ -1,8 +1,11 @@
 // Headless balance check: AI riders on several seeds.
 // Race mode (the default game mode): a timed run each, the others are ghosts (no contact).
 // Head-to-head: the mass start with rider contact, shoves, boost and tricks.
-// Run: npx tsx tools/simcheck.ts [seed...] [--race | --h2h] [--nocontact] [--dry | --damp] [--realism] [--ab] [--sections] [--runs N]
-//   --dry / --damp: force the condition (default: each seed's own).
+// Run: npx tsx tools/simcheck.ts [seed...] [--race | --h2h] [--nocontact] [--dry | --damp | --wet] [--wear W] [--setup CODE | --aisetup] [--realism] [--ab] [--sections] [--runs N]
+//   --dry / --damp / --wet: force the condition (default: each seed's own).
+//   --wear W: track wear 0..1 (a weekend's mud ruts; it acts in the wet only).
+//   --setup CODE: every AI rider uses this bike setup (4 letters, e.g. MLSS; see src/physics/setup.ts).
+//   --aisetup: every AI rider picks its own setup for the condition (as in the game).
 //   --realism: flat tyres and arm pump on.
 //   --ab: the best AI profile rides every fork on the A-line and then on the B-line; prints the time saved by the A-line.
 //   --sections: print the per-section times of every seed.
@@ -15,16 +18,23 @@ import { startSlot } from '../src/physics/grid';
 import type { GameMode } from '../src/physics/tuning';
 import type { Condition } from '../src/track/conditions';
 import type { Line } from '../src/track/sections/types';
+import { DEFAULT_SETUP, parseSetupCode, setupCode, type BikeSetup } from '../src/physics/setup';
+import { aiSetup } from '../src/ai/ai';
 
 const args = process.argv.slice(2);
 const noContact = args.includes('--nocontact');
 const modes: GameMode[] = args.includes('--race') ? ['race'] : args.includes('--h2h') ? ['h2h'] : ['race', 'h2h'];
-const force: Condition | undefined = args.includes('--damp') ? 'damp' : args.includes('--dry') ? 'dry' : undefined;
+const force: Condition | undefined = args.includes('--wet') ? 'wet' : args.includes('--damp') ? 'damp' : args.includes('--dry') ? 'dry' : undefined;
+const argVal = (k: string) => (args.indexOf(k) >= 0 ? args[args.indexOf(k) + 1] : undefined);
+const wear = Number(argVal('--wear') ?? 0);
+const fixedSetup: BikeSetup | null = argVal('--setup') ? parseSetupCode(argVal('--setup')) : null;
+if (argVal('--setup') && !fixedSetup) throw new Error(`bad setup code ${argVal('--setup')}`);
+const aiPicks = args.includes('--aisetup');
 const realism = args.includes('--realism');
 const showSections = args.includes('--sections');
 const runsArg = args.indexOf('--runs');
 const runs = runsArg >= 0 ? Number(args[runsArg + 1]) : 1;
-const seeds = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--runs').map(Number);
+const seeds = args.filter((a, i) => !a.startsWith('--') && !['--runs', '--wear', '--setup'].includes(args[i - 1])).map(Number);
 if (!seeds.length) seeds.push(12345, 777, 4242);
 
 const kmh = (v: number) => (v * 3.6).toFixed(0);
@@ -60,6 +70,7 @@ function ride(tr: Track, mode: GameMode, profiles: ReturnType<typeof makeAiProfi
   const contact = new ContactSystem();
   const riders: RiderRun[] = profiles.map((p, i) => {
     const sim = new BikeSim(tr, mode);
+    sim.setup = fixedSetup ?? (aiPicks ? aiSetup(p, tr) : { ...DEFAULT_SETUP });
     sim.realism = opts.realism;
     sim.seedMechanicals(opts.mechSeed + i * 7919);
     const slot = mode === 'race' ? { s: tr.startS, d: 0 } : startSlot(tr, i);
@@ -150,10 +161,11 @@ const lineUse: Record<string, { A: number; B: number }> = {};
 const lineTimes: Record<string, { A: number[]; B: number[] }> = {};
 
 for (const mode of modes) {
-  console.log(`\n=== ${mode === 'race' ? 'Race' : 'Head-to-head'}${mode === 'h2h' && noContact ? ' (no contact)' : ''}${force ? ` (forced ${force})` : ''}${realism ? ' (realism on)' : ''} ===`);
+  console.log(`\n=== ${mode === 'race' ? 'Race' : 'Head-to-head'}${mode === 'h2h' && noContact ? ' (no contact)' : ''}${force ? ` (forced ${force})` : ''}${wear ? ` (wear ${wear})` : ''}${fixedSetup ? ` (setup ${setupCode(fixedSetup)})` : aiPicks ? ' (AI setups)' : ''}${realism ? ' (realism on)' : ''} ===`);
   let allFinished = 0;
   let allRiders = 0;
   const avgs: number[] = [];
+  const times: number[] = [];
   const tops: number[] = [];
   const crashTypes: Record<string, number> = {};
   let dabs = 0;
@@ -170,6 +182,7 @@ for (const mode of modes) {
     for (let run = 0; run < runs; run++) {
       const t0 = performance.now();
       const tr = new Track(seed, force);
+      tr.wear = wear;
       const build = performance.now() - t0;
       const profiles = makeAiProfiles(seed + run * 1013, 4);
       const res = ride(tr, mode, profiles, { contact: !noContact, realism, mechSeed: seed * 31 + run });
@@ -191,6 +204,7 @@ for (const mode of modes) {
         const time = r.finish >= 0 ? r.finish : NaN;
         const avg = course / time;
         if (r.finish >= 0) avgs.push(avg);
+        if (r.finish >= 0) times.push(r.finish);
         tops.push(r.maxV);
         dabs += st.dabs;
         cased += st.cased;
@@ -238,7 +252,7 @@ for (const mode of modes) {
     }
   }
   console.log(
-    `${mode} summary: finished ${allFinished}/${allRiders}, average ${kmh(mean(avgs))} km/h (${kmh(Math.min(...avgs))}-${kmh(Math.max(...avgs))}), ` +
+    `${mode} summary: finished ${allFinished}/${allRiders}, average ${kmh(mean(avgs))} km/h (${kmh(Math.min(...avgs))}-${kmh(Math.max(...avgs))}), mean time ${mean(times).toFixed(2)} s, ` +
       `top ${kmh(mean(tops))} km/h (max ${kmh(Math.max(...tops))}), crashes ${JSON.stringify(crashTypes)}, dabs ${dabs}, cased ${cased}, flat ${flat}, resets ${resets}, tapes ${tapes}, ` +
       `rock hits ${(rockHits / Math.max(1, rides)).toFixed(1)}/run${realism ? `, flat tyres ${flats} in ${rides} runs (1 per ${(rides / Math.max(1, flats)).toFixed(1)}), arm pump max avg ${mean(pumps).toFixed(2)}` : ''}, ` +
       `${((performance.now() - t0all) / 1000).toFixed(1)} s`,
