@@ -43,6 +43,12 @@ export interface BoardRow {
   assisted?: boolean;
 }
 
+/**
+ * Where the start clock stands (see moveClock): metres ahead of the line, the gap between the bench edge and the clock, the
+ * display height above the ground at the clock, the scale of the model, and the file's own numbers for the clock.
+ */
+const CLOCK = { z: 5.5, edge: 1.0, eye: 1.1, scale: 1.9, fileYaw: 0.5413, pivot: { x: 1.22, z: 0.65 } };
+
 /** Colours of the start lights. */
 const RED = 0xff2412;
 const GREEN = 0x2dff55;
@@ -243,7 +249,38 @@ export class Venue {
     this.gateBar = root.getObjectByName('gate_bar') ?? null;
     // The deck top is the rider's ground height at the line (+3 cm: the ground has no more than about 1 cm of bumps there).
     this.startY = tr.centreY(tr.startS) + 0.03;
+    this.moveClock(root);
     this.place(root, tr.startS, 0, this.startY);
+  }
+
+  /**
+   * The start clock (post, display and six lamps) stands ahead of the line, beside the track, at the rider's eye height and
+   * turned to the rider. In the file it stands 58 degrees left of the line, level with the gate: outside the view of the
+   * helmet and the chest camera. The nodes move as one group; the beeps and the lamps work on the same materials as before.
+   */
+  private moveClock(root: Object3D) {
+    const names = ['start_clock', 'clock_display', ...Array.from({ length: 6 }, (_, i) => `clock_light_${i + 1}`)];
+    const nodes = names.map((n) => root.getObjectByName(n)).filter((o): o is Object3D => !!o);
+    if (nodes.length < names.length) return;
+    const tr = this.track;
+    const s0 = tr.startS;
+    // Between the edge of the bench and the fence, on the left of the riders (file +X is track side -d).
+    const x = tr.halfWidthAt(s0 + CLOCK.z) + CLOCK.edge;
+    const ground = this.world.groundSD(s0 + CLOCK.z, -x);
+    // The display stands 1.87 m above the post foot in the file; the foot sinks into the ground as far as needed.
+    const y = ground - this.startY + CLOCK.eye - 1.87 * CLOCK.scale;
+    const rig = new Group();
+    rig.name = 'start_clock_rig';
+    rig.position.set(x, y, CLOCK.z);
+    // In the file the display faces -Z turned by fileYaw; the rig turns it to the rider's seat at the line.
+    rig.rotation.y = Math.atan2(x, CLOCK.z) - CLOCK.fileYaw;
+    rig.scale.setScalar(CLOCK.scale);
+    for (const o of nodes) {
+      o.position.x -= CLOCK.pivot.x;
+      o.position.z -= CLOCK.pivot.z;
+      rig.add(o);
+    }
+    root.add(rig);
   }
 
   /** Reset the start gate: lamps off, the bar down, the clock on "READY". */
