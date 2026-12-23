@@ -1,9 +1,10 @@
 /**
- * Replay recording: every rider of a run at 30 samples a second in a compact binary buffer.
+ * Replay recording: every rider of a run at up to 30 samples a second in a compact binary buffer. Each sample carries
+ * its race time (uint32 milliseconds from the first sample), so a run recorded at a low frame rate replays at real speed.
  *
- * One sample is 42 bytes: position (3 x float32), yaw, pitch, roll, flip, spin (int16), track position, speed, crash time,
+ * One sample is 46 bytes: position (3 x float32), yaw, pitch, roll, flip, spin (int16), track position, speed, crash time,
  * grab, crouch, foot, flags (grounded, ghost, boost, grab kind, crash kind), the bike parts (fork and rear travel, crank,
- * chain, tyre squash, derailleur cage), the camera of the local rider, and the number of a crash frame (0: none).
+ * chain, tyre squash, derailleur cage), the camera of the local rider, the number of a crash frame (0: none) and the sample time.
  * While the ragdoll runs, a crash frame of 128 bytes is stored too: the 15 rider joints and the 6 bike points (int16
  * centimetres from the sample position), the get-up progress and the crash kind. So a replayed crash shows what the
  * ragdoll did, without running it again. A 3.5 minute run of one rider is about 270 KB; the buffers grow in steps
@@ -15,7 +16,9 @@ import type { CrashFrame } from '../motion/crash';
 import { BN, RN, type CrashKind } from '../motion/ragdoll';
 
 export const RATE = 30;
-export const SAMPLE = 42;
+export const SAMPLE = 46;
+/** Format version of ReplayData and of the encoded file (buffers are kept in memory only, so old ones are not read). */
+export const VERSION = 2;
 export const CRASH_REC = 128;
 const CRASH_PTS = (RN + BN) * 3;
 /** At most this many seconds per rider (about 1.1 MB); a longer run keeps its first part. */
@@ -78,7 +81,7 @@ export class RiderTrackRec {
     return this.samples.length / SAMPLE;
   }
 
-  push(p: RiderPose, bike: BikeState | null, crash: CrashFrame | null, camera: RecordedCamera | null): boolean {
+  push(tMs: number, p: RiderPose, bike: BikeState | null, crash: CrashFrame | null, camera: RecordedCamera | null): boolean {
     const S = this.samples;
     if (!S.reserve(SAMPLE)) return false;
     let crashNo = 0;
@@ -123,6 +126,7 @@ export class RiderTrackRec {
     } else v.setUint8(o + 38, 0);
     v.setUint8(o + 39, camera ? CAMERAS.indexOf(camera) + 1 : 0);
     v.setUint16(o + 40, crashNo, true);
+    v.setUint32(o + 42, tMs >>> 0, true);
     S.length += SAMPLE;
     return true;
   }
@@ -132,9 +136,9 @@ export class RiderTrackRec {
 export interface ReplayData {
   seed: number;
   mode: string;
-  /** Race time of the first sample (s) and the sample rate. */
+  version: number;
+  /** Race time of the first sample (s); the samples hold their time from it. */
   t0: number;
-  rate: number;
   riders: { info: ReplayRiderInfo; samples: Uint8Array; crashes: Uint8Array }[];
 }
 
@@ -143,6 +147,9 @@ export class ReplayRecorder {
   private tracks = new Map<string, RiderTrackRec>();
   private next = 0;
   private t0 = NaN;
+  /** Time (ms from t0) of each sample taken, shared by all tracks (for a rider that joins late). */
+  private times: number[] = [];
+  private nextT = 0;
   full = false;
 
   constructor(
@@ -150,11 +157,19 @@ export class ReplayRecorder {
     readonly mode: string,
   ) {}
 
-  /** True when a sample is due at race time t (then call `add` for each rider and `done`). */
+  /**
+   * True when a sample is due at race time t (then call `add` for each rider and `done`). At most RATE samples a
+   * second; a slower frame rate gives one sample a frame, each stamped with its own time.
+   */
   due(t: number): boolean {
-    if (Number.isNaN(this.t0)) this.t0 = t;
-    return !this.full && t + 1e-6 >= this.t0 + this.next / RATE;
+    if (Number.isNaN(this.t0)) {
+      this.t0 = t;
+      this.nextT = t;
+    }
+    this.t = t;
+    return !this.full && t + 1e-6 >= this.nextT;
   }
+  private t = 0;
 
   add(info: ReplayRiderInfo, p: RiderPose, bike: BikeState | null, crash: CrashFrame | null, camera: RecordedCamera | null) {
     let tr = this.tracks.get(info.id);
@@ -162,13 +177,15 @@ export class ReplayRecorder {
       tr = new RiderTrackRec(info);
       this.tracks.set(info.id, tr);
       // A rider that joins late starts with copies of its first sample, so every track has the same sample times.
-      for (let i = 0; i < this.next; i++) tr.push(p, bike, null, null);
+      for (let i = 0; i < this.next; i++) tr.push(this.times[i], p, bike, null, null);
     }
-    if (!tr.push(p, bike, crash, camera)) this.full = true;
+    if (!tr.push(Math.round((this.t - this.t0) * 1000), p, bike, crash, camera)) this.full = true;
   }
 
   done() {
+    this.times.push(Math.round((this.t - this.t0) * 1000));
     this.next++;
+    this.nextT = Math.max(this.nextT + 1 / RATE, this.t);
   }
 
   get samples() {
@@ -188,7 +205,7 @@ export class ReplayRecorder {
       samples: t.samples.buf.slice(0, Math.min(t.samples.length, this.next * SAMPLE)),
       crashes: t.crashes.buf.slice(0, t.crashes.length),
     }));
-    return { seed: this.seed, mode: this.mode, t0: Number.isNaN(this.t0) ? 0 : this.t0, rate: RATE, riders };
+    return { seed: this.seed, mode: this.mode, version: VERSION, t0: Number.isNaN(this.t0) ? 0 : this.t0, riders };
   }
 }
 
@@ -218,15 +235,45 @@ export class RiderTrackReader {
     readonly info: ReplayRiderInfo,
     samples: Uint8Array,
     crashes: Uint8Array,
-    readonly rate = RATE,
   ) {
     this.v = new DataView(samples.buffer, samples.byteOffset, samples.byteLength);
     this.c = new DataView(crashes.buffer, crashes.byteOffset, crashes.byteLength);
     this.count = Math.floor(samples.byteLength / SAMPLE);
+    // Sample times in seconds, kept non-decreasing.
+    this.times = new Float64Array(this.count);
+    let last = 0;
+    for (let i = 0; i < this.count; i++) {
+      last = Math.max(last, this.v.getUint32(i * SAMPLE + 42, true) / 1000);
+      this.times[i] = last;
+    }
   }
 
+  private times: Float64Array;
+  private hint = 0;
+
   get duration() {
-    return Math.max(0, (this.count - 1) / this.rate);
+    return this.count > 1 ? this.times[this.count - 1] - this.times[0] : 0;
+  }
+
+  /** Index a of the sample pair (a, a + 1) that holds time s (s from the recording start), and the blend k. */
+  private locate(s: number): { a: number; k: number; dt: number } {
+    const T = this.times;
+    const n = this.count;
+    s = clamp(s + T[0], T[0], T[n - 1]);
+    let a = this.hint;
+    if (a >= n - 1 || T[a] > s || T[a + 1] < s) {
+      let lo = 0;
+      let hi = n - 1;
+      while (hi - lo > 1) {
+        const m = (lo + hi) >> 1;
+        if (T[m] <= s) lo = m;
+        else hi = m;
+      }
+      a = lo;
+      this.hint = a;
+    }
+    const dt = T[a + 1] - T[a];
+    return { a, k: dt > 1e-6 ? clamp((s - T[a]) / dt, 0, 1) : 0, dt: Math.max(dt, 1e-3) };
   }
 
   private readBike(i: number, out: BikeState): boolean {
@@ -247,11 +294,11 @@ export class RiderTrackReader {
   sample(t: number, out: ReplayFrame): ReplayFrame {
     const n = this.count;
     if (n === 0) return out;
-    const f = clamp(t * this.rate, 0, n - 1);
-    const i = Math.min(n - 2, Math.floor(f));
-    const a = Math.max(0, i);
+    let a = 0;
+    let k = 0;
+    let dt = 1 / RATE;
+    if (n > 1) ({ a, k, dt } = this.locate(t));
     const b = Math.min(n - 1, a + 1);
-    const k = n < 2 ? 0 : f - a;
     const v = this.v;
     const oa = a * SAMPLE;
     const ob = b * SAMPLE;
@@ -271,7 +318,7 @@ export class RiderTrackReader {
     p.speed = lerp(v.getUint8(oa + 24), v.getUint8(ob + 24)) / 4;
     const ca = v.getUint8(oa + 25) / 50;
     const cb = v.getUint8(ob + 25) / 50;
-    p.crash = ca > 0 ? (cb > ca ? lerp(ca, cb) : ca + k / this.rate) : 0;
+    p.crash = ca > 0 ? (cb > ca ? lerp(ca, cb) : ca + k * dt) : 0;
     p.grab = lerp(v.getUint8(oa + 26), v.getUint8(ob + 26)) / 255;
     p.crouch = lerp(v.getUint8(oa + 27), v.getUint8(ob + 27)) / 255;
     p.foot = lerp(v.getUint8(oa + 28), v.getUint8(ob + 28)) / 255;
@@ -333,15 +380,15 @@ export class RiderTrackReader {
 
 // ---------------------------------------------------------------- file format (save, load, tests)
 
-const MAGIC = 0x52504c31; // "RPL1"
+const MAGIC = 0x52504c32; // "RPL2" (version 2: samples hold their time)
 
 /** A replay as bytes: magic, header length, JSON header, then each rider's samples and crash frames. */
 export function encodeReplay(d: ReplayData): Uint8Array {
   const header = JSON.stringify({
     seed: d.seed,
     mode: d.mode,
+    version: d.version,
     t0: d.t0,
-    rate: d.rate,
     riders: d.riders.map((r) => ({ info: r.info, samples: r.samples.byteLength, crashes: r.crashes.byteLength })),
   });
   const hb = new TextEncoder().encode(header);
@@ -370,7 +417,7 @@ export function decodeReplay(bytes: Uint8Array): ReplayData {
   const hl = v.getUint32(4, true);
   if (hl > 1e6 || 8 + hl > bytes.byteLength) throw new Error('replay: bad header');
   const h = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + hl)));
-  if (typeof h.seed !== 'number' || typeof h.rate !== 'number' || !Array.isArray(h.riders) || h.riders.length > 16) throw new Error('replay: bad header');
+  if (typeof h.seed !== 'number' || h.version !== VERSION || !Array.isArray(h.riders) || h.riders.length > 16) throw new Error('replay: bad header');
   let o = 8 + hl;
   const riders = (h.riders as { info: ReplayRiderInfo; samples: number; crashes: number }[]).map((r) => {
     if (!Number.isInteger(r.samples) || !Number.isInteger(r.crashes) || r.samples % SAMPLE || r.crashes % CRASH_REC) throw new Error('replay: bad sizes');
@@ -381,5 +428,5 @@ export function decodeReplay(bytes: Uint8Array): ReplayData {
     o += r.crashes;
     return { info: r.info, samples, crashes };
   });
-  return { seed: h.seed, mode: String(h.mode), t0: Number(h.t0) || 0, rate: h.rate, riders };
+  return { seed: h.seed, mode: String(h.mode), version: VERSION, t0: Number(h.t0) || 0, riders };
 }

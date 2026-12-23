@@ -5,7 +5,7 @@ import { emptyPose, type RiderPose } from '../physics/bike';
 import { emptyBikeState } from '../render/bikeRig';
 import { emptyCrashFrame } from '../motion/crash';
 import { BN, CRASH, RN } from '../motion/ragdoll';
-import { decodeReplay, emptyReplayFrame, encodeReplay, MAX_SECONDS, RATE, ReplayRecorder, RiderTrackReader, SAMPLE } from './buffer';
+import { decodeReplay, emptyReplayFrame, encodeReplay, MAX_SECONDS, RATE, ReplayRecorder, RiderTrackReader, SAMPLE, VERSION } from './buffer';
 
 let fails = 0;
 function check(name: string, ok: boolean, extra = '') {
@@ -69,9 +69,9 @@ const data = rec.finish();
 const bytes = encodeReplay(data);
 const back = decodeReplay(bytes);
 check('encode/decode keeps the riders and sizes', back.riders.length === 1 && back.riders[0].samples.byteLength === data.riders[0].samples.byteLength && back.riders[0].crashes.byteLength === data.riders[0].crashes.byteLength);
-check('encode/decode keeps the header', back.seed === 4242 && back.mode === 'race' && back.rate === RATE);
+check('encode/decode keeps the header', back.seed === 4242 && back.mode === 'race' && back.version === VERSION);
 
-const rd = new RiderTrackReader(back.riders[0].info, back.riders[0].samples, back.riders[0].crashes, back.rate);
+const rd = new RiderTrackReader(back.riders[0].info, back.riders[0].samples, back.riders[0].crashes);
 check('duration', Math.abs(rd.duration - duration) < 0.05, `${rd.duration}`);
 const f = emptyReplayFrame();
 const want = emptyPose();
@@ -88,7 +88,7 @@ for (let t = 0.013; t < duration; t += 0.37) {
   const dy = Math.abs(Math.atan2(Math.sin(f.pose.yaw - want.yaw), Math.cos(f.pose.yaw - want.yaw)));
   worstAng = Math.max(worstAng, dy, Math.abs(f.pose.pitch - want.pitch), Math.abs(f.pose.roll - want.roll));
 }
-check('positions within 1 mm at the samples', worstPos < 0.001, `${worstPos}`);
+check('positions within 1 cm at the samples (times are whole ms)', worstPos < 0.01, `${worstPos}`);
 check('angles within 0.001 rad', worstAng < 0.001, `${worstAng}`);
 rd.sample(20.5, f);
 check('in the air at 20.5 s', !f.pose.grounded);
@@ -158,6 +158,37 @@ check('truncated bytes are refused', threw);
   }
   const d = r.finish();
   check('late rider padded to the same length', d.riders.length === 2 && d.riders[0].samples.byteLength === d.riders[1].samples.byteLength, `${d.riders.map((x) => x.samples.byteLength)}`);
+}
+
+// Low frame rates: the replay lasts as long as the run, whatever the frame rate of the recording.
+for (const fps of [20, 24, 29, 60, 144]) {
+  const run = 180;
+  const r = new ReplayRecorder(1, 'race');
+  const q = emptyPose();
+  const frames = Math.round(run * fps);
+  let first = NaN;
+  let last = 0;
+  for (let i = 0; i <= frames; i++) {
+    // A little frame time jitter, as in a browser.
+    const t = 5 + i / fps + (i % 3) * 0.0004;
+    if (Number.isNaN(first)) first = t;
+    last = t;
+    if (!r.due(t)) continue;
+    q.z = -12 * t;
+    q.x = Math.sin(t);
+    r.add(info, q, null, null, null);
+    r.done();
+  }
+  const d = decodeReplay(encodeReplay(r.finish()));
+  const rd = new RiderTrackReader(info, d.riders[0].samples, d.riders[0].crashes);
+  const want = last - first;
+  check(`${fps} fps: replay lasts as long as the run (${rd.duration.toFixed(2)} s of ${want.toFixed(2)} s)`, Math.abs(rd.duration - want) / want < 0.01);
+  let worst = 0;
+  for (let s = 1; s < want - 1; s += 7.31) {
+    rd.sample(s, f);
+    worst = Math.max(worst, Math.abs(f.pose.z + 12 * (first + s)));
+  }
+  check(`${fps} fps: the replay is at the right place at the right time`, worst < 0.05, `${worst}`);
 }
 
 console.log(fails ? `${fails} failed` : 'all passed');

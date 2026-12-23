@@ -24,7 +24,7 @@ export interface ReplaySource {
 /** The riders of a recorded run. */
 export function sourcesFromData(d: ReplayData): ReplaySource[] {
   return d.riders.map((r) => {
-    const rd = new RiderTrackReader(r.info, r.samples, r.crashes, d.rate);
+    const rd = new RiderTrackReader(r.info, r.samples, r.crashes);
     return { info: r.info, duration: rd.duration, sample: (t, out) => rd.sample(t, out) };
   });
 }
