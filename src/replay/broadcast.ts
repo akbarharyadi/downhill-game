@@ -56,17 +56,41 @@ export function planCameras(track: Track, blocked?: (x: number, z: number, r: nu
       last = w.s;
     }
   }
-  // Clear view: no trunk on the line from the lens to the trail where the rider comes from and where it passes.
-  const clear = (x: number, z: number, sc: number) => {
-    if (!blocked) return true;
-    if (blocked(x, z, 0.5)) return false;
+  // Where the rider can be at s: the worn line, or in a fork the centre of each lane (the rider takes either).
+  const lanes = (s: number): number[] => {
+    const f = tr.forkAt(s);
+    if (f && tr.forkW(f, s) > 0.05) return [tr.laneD(f, 'A', s), tr.laneD(f, 'B', s)];
+    return [tr.lineAt(s)];
+  };
+  // True when the ground (the divider bank, a drop edge, a rise) hides the rider's head from the lens.
+  const hidden = (x: number, y: number, z: number, t: { x: number; z: number }, ty: number) => {
+    const len = Math.hypot(t.x - x, t.z - z);
+    const n = Math.floor(len / 1.5);
+    for (let k = 1; k < n; k++) {
+      const u = k / n;
+      if (len * (1 - u) < 2) break;
+      const h = tr.surface(x + (t.x - x) * u, z + (t.z - z) * u, 0, false, false).h;
+      if (h > y + (ty - y) * u - 0.25) return true;
+    }
+    return false;
+  };
+  // Clear view: no trunk or ground on the line from the lens to the trail where the rider comes from and where it
+  // passes, on each lane of a fork.
+  const clear = (x: number, z: number, sc: number, eye: number) => {
+    if (blocked && blocked(x, z, 0.5)) return false;
     for (const ds of [-16, -8, 0]) {
-      const t = tr.pointXZ(Math.max(tr.startS, sc + ds), tr.lineAt(sc + ds));
-      const len = Math.hypot(t.x - x, t.z - z);
-      const n = Math.floor(len / 0.7);
-      for (let k = 1; k < n - 1; k++) {
-        const u = k / n;
-        if (blocked(x + (t.x - x) * u, z + (t.z - z) * u, 0.2)) return false;
+      const s2 = Math.max(tr.startS, sc + ds);
+      for (const d of lanes(s2)) {
+        const t = tr.pointXZ(s2, d);
+        if (blocked) {
+          const len = Math.hypot(t.x - x, t.z - z);
+          const n = Math.floor(len / 0.7);
+          for (let k = 1; k < n - 1; k++) {
+            const u = k / n;
+            if (blocked(x + (t.x - x) * u, z + (t.z - z) * u, 0.2)) return false;
+          }
+        }
+        if (hidden(x, eye, z, t, tr.surface(t.x, t.z, 0, false, false).h + 1.1)) return false;
       }
     }
     return true;
@@ -75,7 +99,9 @@ export function planCameras(track: Track, blocked?: (x: number, z: number, r: nu
   for (let i = 0; i < all.length; i++) {
     const w = all[i];
     const s = Math.min(tr.finishS - 2, Math.max(tr.startS + 4, w.s));
-    const hw = tr.halfWidthAt(s);
+    // The widest the corridor gets between the feature and the camera (the lanes of a fork are inside it).
+    let hw = tr.halfWidthAt(s);
+    for (let q = 0; q <= 14; q += 2) hw = Math.max(hw, tr.halfWidthAt(Math.min(tr.finishS, s + q)));
     // Stand on the outside of a turn (the rider comes toward the camera), else on a random side.
     const curv = tr.curvatureAt(s);
     const side = Math.abs(curv) > 0.02 ? (curv > 0 ? -1 : 1) : rng.next() < 0.5 ? -1 : 1;
@@ -91,8 +117,16 @@ export function planCameras(track: Track, blocked?: (x: number, z: number, r: nu
           const p = tr.pointXZ(sc, sd * off);
           cands.push({ x: p.x, z: p.z, sc, up: 0 });
         }
-    const pick = cands.find((c) => clear(c.x, c.z, c.sc)) ?? { ...cands[0], up: 2.5 };
-    const g = tr.surface(pick.x, pick.z, pick.sc / TRACK_STEP, false).h;
+    const ground = (c: { x: number; z: number; sc: number }) => tr.surface(c.x, c.z, c.sc / TRACK_STEP, false).h;
+    // Not on a bridge deck or its ramps.
+    const onBridge = (c: { x: number; z: number; sc: number }) =>
+      tr.bridges.some((b) => {
+        if (c.sc < b.s0 - 4 || c.sc > b.s1 + 4) return false;
+        const q = tr.pointXZ(c.sc, b.d);
+        return Math.hypot(q.x - c.x, q.z - c.z) < b.width / 2 + 2.5;
+      });
+    const pick = cands.find((c) => !onBridge(c) && clear(c.x, c.z, c.sc, ground(c) + h)) ?? { ...(cands.find((c) => !onBridge(c)) ?? cands[0]), up: 2.5 };
+    const g = ground(pick);
     spots.push({ x: pick.x, y: g + h + pick.up, z: pick.z, s: pick.sc, s0: 0, s1: 0, kind: w.kind, frame: w.kind === 'jump' ? 4.5 : 3.2 });
   }
   // Coverage: from halfway after the previous camera to a few metres past this one.
