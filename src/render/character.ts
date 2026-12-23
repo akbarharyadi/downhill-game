@@ -1139,6 +1139,9 @@ export class CharacterRider {
 
   dispose() {
     this.mixer.stopAllAction();
+    // The clip bindings of the mixer and the bone texture of each skinned mesh (cloned per rider) stay otherwise.
+    this.mixer.uncacheRoot(this.model);
+    this.model.traverse((o) => (o as SkinnedMesh).isSkinnedMesh && (o as SkinnedMesh).skeleton?.dispose());
     this.holder.removeFromParent();
     this.kitMat?.dispose();
     this.mtb?.mats.dispose();
