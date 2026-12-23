@@ -294,6 +294,8 @@ export class Renderer {
     this.baseFog = (this.scene.fog as FogExp2).density;
     this.baseEnv = this.scene.environmentIntensity;
     this.baseHemi = this.hemi.intensity;
+    this.baseBg = this.scene.backgroundIntensity;
+    this.baseFogColor.copy((this.scene.fog as FogExp2).color);
     this.applyWeather();
   }
 
@@ -303,6 +305,8 @@ export class Renderer {
   private wet = false;
   private baseEnv = -1;
   private baseHemi = -1;
+  private baseBg = -1;
+  private baseFogColor = new Color(-1, -1, -1);
 
   /** Damp conditions: a weaker, hazier sun and a little more mist between the trees. Wet: an overcast, rainy day. */
   setDamp(on: boolean, wet = false) {
@@ -315,7 +319,14 @@ export class Renderer {
     if (this.baseEnv < 0) {
       this.baseEnv = this.scene.environmentIntensity;
       this.baseHemi = this.hemi.intensity;
+      this.baseBg = this.scene.backgroundIntensity;
     }
+    if (this.baseFogColor.r < 0) this.baseFogColor.copy((this.scene.fog as FogExp2).color);
+    // Rain: a dull, blurred sky and a grey mist (the clear-day sky picture stays, but it no longer reads as blue sky).
+    this.scene.backgroundIntensity = this.baseBg * (this.wet ? 0.6 : 1);
+    this.scene.backgroundBlurriness = this.wet ? 0.55 : 0;
+    const fc = (this.scene.fog as FogExp2).color.copy(this.baseFogColor);
+    if (this.wet) fc.lerp(new Color(0.36, 0.38, 0.39), 0.65);
     if (this.baseSun > 0) this.sun.intensity = this.baseSun * (this.wet ? 0.05 : this.damp ? 0.62 : 1);
     (this.scene.fog as FogExp2).density = this.baseFog * (this.wet ? 2.3 : this.damp ? 1.45 : 1);
     // Rain: the light comes from the grey sky, not the sun: almost no direct sun (no hard shadows), more sky light.

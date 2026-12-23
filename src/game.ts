@@ -1102,6 +1102,8 @@ export class Game {
     this.ui.show('menu');
     this.ui.showHud(false, false);
     this.weekend?.menuLines();
+    // Back from a weekend or a challenge: the menu shows the menu's condition and a track without ruts.
+    if (this.track && (this.track.wear > 0 || this.track.condition !== resolveCondition(this.track.seed, this.settings.condition))) this.buildTrack(this.track.seed);
   }
 
   // ================================================================== race setup

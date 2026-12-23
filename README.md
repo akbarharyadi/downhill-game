@@ -156,6 +156,8 @@ The full rules are in `docs/SPEC-race.md`, section "Compete (milestone 4)".
 
 ![Rain on the helmet camera: drops on the lens, water in the ruts](docs/screenshots/compete/wet-helmet.jpg)
 
+`docs/screenshots/compete/` shows the menu with the weekend and series buttons and the bike setup (`menu.jpg`), the final with rain from rider 6 and the hot seat (`weekend-final.jpg`), the weekend result with points (`weekend-done.jpg`), the series standings after round 1 (`series-standings.jpg`), rain on the helmet camera with the hot-seat ghost ahead (`wet-helmet.jpg`) and the chase camera in the rain (`wet-chase.jpg`).
+
 Checks for this part: `npx tsx src/race/weekend.test.ts`, `npx tsx src/physics/setup.test.ts`, `npx tsx src/race/link.test.ts`, and `node tools/compete-check.mjs --url=<preview url>` (the browser check of the wet visuals, a full weekend, a series round and the setups).
 
 ## Crashes, bike, replays and photo mode
