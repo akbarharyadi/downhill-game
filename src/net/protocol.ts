@@ -1,3 +1,4 @@
+import { TRACK_GEN } from '../track/version';
 import type { RiderPose } from '../physics/bike';
 import type { GameMode } from '../physics/tuning';
 import type { Condition } from '../track/conditions';
@@ -8,6 +9,8 @@ import type { Condition } from '../track/conditions';
  * 5: the track condition `cond` (dry or damp) in welcome, lobby and start (section-based tracks with A/B lines).
  */
 export const PROTOCOL_VERSION = 5;
+/** Sent in hello: the message format and the track generator together, so peers that would build different tracks from one seed cannot share a room. */
+export const NET_VERSION = PROTOCOL_VERSION * 1000 + TRACK_GEN;
 export const MAX_PLAYERS = 4;
 export const ROOM_PREFIX = 'downhill-v1-';
 

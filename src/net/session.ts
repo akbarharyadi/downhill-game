@@ -1,7 +1,7 @@
 import { Peer, type DataConnection, type PeerOptions } from 'peerjs';
 import {
   MAX_PLAYERS,
-  PROTOCOL_VERSION,
+  NET_VERSION,
   ROOM_PREFIX,
   makeRoomCode,
   normaliseCode,
@@ -148,7 +148,7 @@ export class NetSession {
         const conn = peer.connect(ROOM_PREFIX + code, { reliable: true, serialization: 'json' });
         guardConnection(conn);
         s.hostConn = conn;
-        conn.on('open', () => conn.send({ t: 'hello', name, v: PROTOCOL_VERSION } satisfies Msg));
+        conn.on('open', () => conn.send({ t: 'hello', name, v: NET_VERSION } satisfies Msg));
         conn.on('data', (raw) => {
           const m = parseHostMsg(raw);
           if (!m) return;
@@ -211,7 +211,7 @@ export class NetSession {
           if (this.conns.has(c.peer)) return;
           // Peer ids go into lobby and start messages; clients reject long or AI-like ids.
           if (!c.peer || c.peer.length > 64 || c.peer.startsWith('ai-')) return this.rejectAndClose(c, 'Invalid player id.');
-          if (m.v !== PROTOCOL_VERSION) return this.rejectAndClose(c, 'Different game version.');
+          if (m.v !== NET_VERSION) return this.rejectAndClose(c, 'Different game version.');
           if (this.inRace) return this.rejectAndClose(c, 'A race is running. Try again after it ends.');
           const humans = this.players.filter((p) => !p.ai);
           if (humans.length >= MAX_PLAYERS) return this.rejectAndClose(c, 'The room is full.');

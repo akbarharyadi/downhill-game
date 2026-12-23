@@ -68,7 +68,7 @@ function write(key: string, v: unknown): boolean {
   }
 }
 
-/** Remove the records of an older generator version (keys without a `g<n>` part, or with another one). */
+/** Remove the records of an older generator version (keys without a `g<n>` part, or with a lower one). */
 export function removeOldRecords() {
   try {
     const old: string[] = [];
@@ -76,8 +76,12 @@ export function removeOldRecords() {
       const k = localStorage.key(i);
       if (!k) continue;
       const m = /^downhill\.(?:pb|pba|hotseat)\.(?:g(\d+)\.)?\d+$/.exec(k);
-      if (m && m[1] !== String(TRACK_GEN)) old.push(k);
-      else if (/^downhill\.ghostSeeds(?:\.g\d+)?$/.test(k) && k !== INDEX) old.push(k);
+      // Only older versions go: a newer build open in another tab keeps its records.
+      if (m && (m[1] === undefined || Number(m[1]) < TRACK_GEN)) old.push(k);
+      else {
+        const g = /^downhill\.ghostSeeds(?:\.g(\d+))?$/.exec(k);
+        if (g && k !== INDEX && (g[1] === undefined || Number(g[1]) < TRACK_GEN)) old.push(k);
+      }
     }
     for (const k of old) localStorage.removeItem(k);
   } catch {
