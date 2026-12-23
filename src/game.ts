@@ -1471,7 +1471,8 @@ export class Game {
     // Rain drops and mud on the lens of the helmet or chest camera (the chase camera and the menu have none).
     const onRider = this.firstPerson && (this.phase === 'race' || this.phase === 'countdown') && !this.replays.active;
     this.r.lensDrops.update(this.paused ? 0 : dt, this.track?.condition === 'wet' ? 1 : 0, this.local?.pose.speed ?? 0, onRider, this.r.lensFx);
-    this.r.lensWet.value = this.r.lensFx ? this.r.lensDrops.strength : 0;
+    // A dry or damp track shows no drops (the pipeline always has the read; the uniform keeps it off).
+    this.r.lensWet.value = this.r.lensFx && this.track?.condition === 'wet' ? this.r.lensDrops.strength : 0;
     this.r.camera.updateMatrixWorld();
     // A camera jump (respawn, reset) gives one frame of huge motion vectors: no blur on that frame.
     if (this.r.camera.position.distanceToSquared(this.lastCamPos) > 225) this.r.blurAmount.value = 0;
