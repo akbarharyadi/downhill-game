@@ -384,6 +384,12 @@ export class CharacterRider {
     for (let i = 0; i < RN * 3; i++) vel[i] = Math.max(-40, Math.min(40, (this.pts[i] - this.ptsPrev[i]) * k));
   }
 
+  /** The pose jumped (a replay seek): the joint history is not valid, a crash right after uses the canned tumble. */
+  resetMotion() {
+    this.ptsCount = 0;
+    this.ptsDt = 0;
+  }
+
   /** Show this crash frame in the next update (null: no ragdoll, the canned crash or riding). */
   showCrash(f: CrashFrame | null) {
     this.crashShow = f;

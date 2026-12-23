@@ -183,7 +183,7 @@ Players learn a real course: named sections, lines to choose, and a condition th
 - A slow pull keeps the ragdoll near the position of the race simulation, so the remount is where the body lies.
 - The last 45 % of the crash time (0.45 to 1 s) plays a get-up clip: `GetUp` (face down) or `GetUp_Back` (on the back). We keyed both clips in Blender on the Quaternius rig (`tools/blender/getup_clips.py`). Then the existing remount takes over.
 - The ragdoll runs only during a crash, at 120 steps a second (60 on Low and Mobile). The quality sets how many ragdolls can run at the same time (4 High, 3 Medium, 2 Low and Mobile) and how far from the camera a crash still gets one. Other crashes show the old canned tumble.
-- A replay does not run the ragdoll again. It records the points (see Replays).
+- A replay shows the recorded points and does not run the ragdoll again. It runs the ragdoll live only for a rider that has no recorded crash frames: a challenge ghost, or a crash that started beyond the ragdoll budget or range. The live ragdoll starts from the motion of the riding frames before the crash. After a seek, or when the pose jumps more than 3 m in one frame, `RiderView.resetMotion()` clears that motion. A crash that starts within two riding frames of the jump then shows the canned tumble. The start velocities are limited to 40 m/s.
 - Check: `npx tsx src/motion/ragdoll.test.ts` runs 120 seeded crashes of each kind on rough slopes with trees and rocks (no NaN, no explosion, bones within 15 %, no point more than 8 cm in the ground, the body slows down).
 
 ### Bike
@@ -214,7 +214,7 @@ Players learn a real course: named sections, lines to choose, and a condition th
 
 ### Replays and photo mode
 
-- The game records every run at 30 samples a second (`src/replay/buffer.ts`). One sample of one rider is 42 bytes: pose, bike parts and the camera of the local rider. While a ragdoll runs, a crash frame of 128 bytes holds the 21 points. A 3.5 minute run of four riders is about 1.1 MB. A rider stops at 15 minutes.
+- The game records every run at up to 30 samples a second (`src/replay/buffer.ts`). Each sample holds its race time, so a run that the game draws at a low frame rate replays at real speed (the replay is as long as the run). One sample of one rider is 46 bytes: pose, bike parts, the camera of the local rider and the time. The buffer has a version (2) and stays in memory only. While a ragdoll runs, a crash frame of 128 bytes holds the 21 points. A 3.5 minute run of four riders is about 1.1 MB. A rider stops at 15 minutes.
 - After a solo run the results have "Watch replay". A run against a challenge link also has "Watch the challenge run". That replay plays the friend's ghost (pose only: the bike parts and a crash run live).
 - The replay player (`src/replay/replay.ts`) has these cameras:
   - TV: trackside cameras at the jumps, the rock gardens, the tight turns, the splits and about every 80 m. They keep a clear view (no trunk between the lens and the trail). The director cuts between them like a TV edit. Every fifth cut follows the rider and every seventh shows the helmet camera. A shot lasts at least 2.2 s. No cut happens in a crash.

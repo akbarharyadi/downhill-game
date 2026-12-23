@@ -92,6 +92,8 @@ export class ReplayMode {
   private firstPerson: 'helmet' | 'chest' | null = null;
   private shotKind = '';
   private fov = 50;
+  /** The field of view of the game camera at the start (put back at the exit). */
+  private fovBefore = 68;
   private time = 0;
   /** The chase camera starts again behind the rider (after a seek or a cut to it). */
   private chaseFresh = true;
@@ -104,6 +106,7 @@ export class ReplayMode {
     focusId?: string,
   ) {
     const r = host.renderer;
+    this.fovBefore = r.camera.fov;
     this.duration = Math.max(0.1, ...sources.map((s) => s.duration));
     for (const src of sources) {
       const view = new RiderView(host.assets, src.info.slot);
@@ -159,6 +162,8 @@ export class ReplayMode {
     this.host.helmet.reset();
     this.lookInit = false;
     this.chaseFresh = true;
+    // The riders jump to the new time: no motion, and no crash that starts from the motion before the jump.
+    for (const x of this.riders) x.view.resetMotion();
   }
 
   /** The chase camera for this frame (it starts behind the rider again when needed). */
@@ -349,7 +354,7 @@ export class ReplayMode {
     const r = this.host.renderer;
     r.setPhotoDof(false);
     r.photoExposure.value = 1;
-    r.camera.fov = 68;
+    r.camera.fov = this.fovBefore;
     r.camera.updateProjectionMatrix();
   }
 }

@@ -223,6 +223,24 @@ export class RiderView {
     return out;
   }
 
+  /**
+   * The pose jumped (a replay seek, a new run on the same view): forget the motion before it, so a crash that starts
+   * next does not turn the jump into a speed, and uses the canned tumble until two riding frames are seen.
+   */
+  resetMotion() {
+    const L = this.last;
+    L.x = NaN;
+    L.vx = L.vy = L.vz = 0;
+    L.air = 99;
+    L.speed = 0;
+    this.character?.resetMotion();
+    if (this.crashing) {
+      this.crashMotion.end();
+      this.crashing = false;
+      this.rig.bike.quaternion.identity();
+    }
+  }
+
   /** Kind of a crash: from the race simulation when it says, else guessed from the motion before it. */
   private crashKind(p: RiderPose): CrashKind {
     const k = (p as RiderPose & { crashKind?: number }).crashKind;
@@ -243,6 +261,17 @@ export class RiderView {
     const pts = new Float32Array(RN * 3);
     const vel = new Float32Array(RN * 3);
     ch.ragdollStart(pts, vel);
+    // The joints are from the last riding frame; the root is already at this frame's pose.
+    if (!Number.isNaN(this.last.x)) {
+      const dx = p.x - this.last.x;
+      const dy = p.y - this.last.y;
+      const dz = p.z - this.last.z;
+      for (let i = 0; i < RN; i++) {
+        pts[i * 3] += dx;
+        pts[i * 3 + 1] += dy;
+        pts[i * 3 + 2] += dz;
+      }
+    }
     const rest = this.restPoints();
     r.root.updateMatrixWorld(true);
     const bike = new Float32Array(BN * 3);
@@ -251,8 +280,9 @@ export class RiderView {
       bike.set([_v.x, _v.y, _v.z], i * 3);
     }
     const L = this.last;
+    const bv = (v: number) => clamp(v, -40, 40);
     const ok = this.crashMotion.begin(
-      { kind: this.crashKind(p), points: pts, vel, bike, bikeVel: [L.vx, L.vy, L.vz], yaw: p.yaw, roll: p.roll, seed: (Math.round(p.x * 10) * 73856093) ^ (Math.round(p.z * 10) * 19349663) },
+      { kind: this.crashKind(p), points: pts, vel, bike, bikeVel: [bv(L.vx), bv(L.vy), bv(L.vz)], yaw: p.yaw, roll: p.roll, seed: (Math.round(p.x * 10) * 73856093) ^ (Math.round(p.z * 10) * 19349663) },
       Math.max(L.speed, Math.hypot(L.vx, L.vz)),
     );
     return ok;
@@ -289,7 +319,15 @@ export class RiderView {
   update(p: RiderPose, dt: number, viewer?: Vector3) {
     const r = this.rig;
     this.time += dt;
-    // Crash start: the ragdoll starts from the last riding frame, before this frame changes the pose.
+    const L = this.last;
+    // A jump of the pose (a replay seek or a cut): forget the motion before it.
+    if (!Number.isNaN(L.x) && Math.hypot(p.x - L.x, p.y - L.y, p.z - L.z) > 3) this.resetMotion();
+    // The root moves first: the bike points of a crash start are those of this frame, and the joints of the last riding
+    // frame are moved by the step of the root (startCrash).
+    r.root.position.set(p.x, p.y, p.z);
+    r.root.rotation.set(p.pitch, -p.yaw, p.roll);
+    r.pivot.rotation.set(p.flip, -p.spin, 0);
+    // Crash start: the ragdoll starts from the last riding frame.
     if (p.crash > 0 && !this.crashing) {
       this.crashing = true;
       if (!this.crashExternal) this.startCrash(p, viewer);
@@ -305,7 +343,6 @@ export class RiderView {
     }
     this.crashExternal = null;
     // Motion of the pose (for the next crash start).
-    const L = this.last;
     if (p.crash <= 0 && dt > 0) {
       if (!Number.isNaN(L.x)) {
         const k = 1 / dt;
@@ -320,9 +357,6 @@ export class RiderView {
     L.x = p.x;
     L.y = p.y;
     L.z = p.z;
-    r.root.position.set(p.x, p.y, p.z);
-    r.root.rotation.set(p.grounded ? p.pitch : p.pitch, -p.yaw, p.roll);
-    r.pivot.rotation.set(p.flip, -p.spin, 0);
 
     this.wheelAngle -= (p.speed / (r.wheelRadius ?? 0.36)) * dt;
     for (const w of r.wheels) w.rotation.x = this.wheelAngle;
