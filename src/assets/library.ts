@@ -201,6 +201,9 @@ export class AssetLibrary {
   private store: AssetStore | null = null;
   /** Set when the asset store refuses a file (quota, eviction): later downloads use the HTTP cache again. */
   private storeFailed = false;
+  /** Time and bytes of the hash checks of stored files (measured at load). */
+  private hashMs = 0;
+  private hashBytes = 0;
   private storeOpened = false;
   private manifestReady = false;
   private inFlight = new Map<string, number>();
@@ -640,11 +643,21 @@ export class AssetLibrary {
       const key = assetHref(t.path, t.hash);
       const hit = await store.get(key);
       if (hit) {
-        if (t.bytes === undefined || hit.byteLength === t.bytes) {
+        // Models and textures are also checked by hash (corrupted stored bytes are downloaded again); the size alone does not show them.
+        let bad: string | null = null;
+        if (t.bytes !== undefined && hit.byteLength !== t.bytes) bad = 'the wrong size';
+        else if (t.hash && (t.kind === 'gltf' || t.kind === 'texture' || t.kind === 'texture-linear')) {
+          const t0 = performance.now();
+          const why = await verifyAsset(hit, t);
+          this.hashMs += performance.now() - t0;
+          this.hashBytes += hit.byteLength;
+          if (why) bad = `a ${why}`;
+        }
+        if (!bad) {
           this.progress.stored++;
           return { buf: hit, key, fromStore: true };
         }
-        this.log.push(`${t.path}: stored copy has the wrong size, deleted`);
+        this.log.push(`${t.path}: stored copy has ${bad}, deleted`);
         await store.delete(key);
       }
       // The store is the cache: no second copy in the HTTP cache (cache: no-store).
@@ -1043,6 +1056,7 @@ export class AssetLibrary {
       deferred: this.deferred.size,
       queued: this.swapQueue.length,
       progress: { done: this.progress.done, total: this.progress.total, bytes: this.progress.bytes },
+      storeHash: { ms: Math.round(this.hashMs), bytes: this.hashBytes },
     };
   }
 
