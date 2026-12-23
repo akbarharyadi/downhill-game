@@ -118,14 +118,17 @@ export function surfaceMaterial(set: SurfaceSet, opts: { tint?: Color; side?: Si
 export function rootMaterial(bark: SurfaceSet, relief: SurfaceSet, tint: Color, wet = 0): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({ roughness: 1, metalness: 0 });
   const st = vec2(uv().x.mul(2.5), uv().y.mul(0.9)).div(bark.scale);
+  const ru = vec2(uv().x.div(relief.scale), uv().y);
   const a = surfaceTexture(bark, 'albedo', st);
   const fine = surfaceTexture(bark, 'nra', st);
-  const deep = surfaceTexture(relief, 'nra', vec2(uv().x.div(relief.scale), uv().y));
+  const deep = surfaceTexture(relief, 'nra', ru);
+  // The baked bark colours of the relief (rootbark_albedo) lie on the ridges; the tiled bark colours break the repeat.
+  const baked = surfaceTexture(relief, 'albedo', ru);
   const n = deep.rg.mul(2).sub(1).add(fine.rg.mul(2).sub(1).mul(0.35));
   // Darker in the grooves between the ridges (the relief tilts the normal most there).
   const groove = float(1).sub(deep.rg.mul(2).sub(1).length().mul(0.6)).clamp(0.55, 1);
   // The damp track: darker, with a wet sheen (the same rule as surfaceMaterial).
-  m.colorNode = a.rgb.mul(vec3(tint.r, tint.g, tint.b)).mul(groove).mul(mix(float(1), float(1 - 0.45 * wet), wetness));
+  m.colorNode = mix(a.rgb, baked.rgb, 0.55).mul(vec3(tint.r, tint.g, tint.b)).mul(groove).mul(mix(float(1), float(1 - 0.45 * wet), wetness));
   m.normalNode = normalMap(encodeNormal(n));
   const rough = fine.b.mul(0.5).add(deep.b.mul(0.5));
   m.roughnessNode = wet > 0 ? rough.mul(mix(float(1), float(1 - 0.42 * wet), wetness)) : rough;

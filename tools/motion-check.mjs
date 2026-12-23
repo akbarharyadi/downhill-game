@@ -44,7 +44,24 @@ page.on('console', (m) => {
   if (m.type() === 'error' || (m.type() === 'warning' && /shader|WGSL|GLSL|binding|limit|validation|ragdoll|replay/i.test(m.text()))) errors.push(`${m.type()}: ${m.text().slice(0, 300)}`);
 });
 await page.goto(`${url}?debug=1&staged=0&seed=${encodeURIComponent(seed)}${args.webgl ? '&renderer=webgl' : ''}${mobile ? '&mobile=1&assets=lite' : ''}`);
-await page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
+// Fail at once when the game shows the "could not load" box (a missing file), instead of waiting for the timeout.
+const ready = page.waitForFunction(() => window.__downhill && window.__downhill.state().phase === 'menu', null, { timeout: 180000 });
+const failed = page
+  .waitForFunction(() => {
+    const el = document.getElementById('load-failed');
+    return !!el && !el.classList.contains('hidden');
+  }, null, { timeout: 180000, polling: 250 })
+  .then(async () => {
+    throw new Error(`the game could not load its files: ${await page.evaluate(() => document.getElementById('load-failed-list')?.textContent ?? '')}`);
+  });
+try {
+  await Promise.race([ready, failed]);
+} catch (e) {
+  console.error(String(e.message ?? e));
+  await browser.close();
+  process.exit(2);
+}
+failed.catch(() => {});
 const report = { backend: await page.evaluate(() => window.__downhill.state().backend), quality: await page.evaluate(() => window.__downhill.state().render.quality), errors, steps: [] };
 console.log(`backend ${report.backend}, quality ${report.quality}`);
 const wait = (ms) => page.waitForTimeout(ms);
