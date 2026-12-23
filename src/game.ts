@@ -2171,6 +2171,7 @@ export class Game {
       motion: () => this.local?.view.motionDebug() ?? null,
       /** Replays: the state, open the last run (or the challenge ghost), and drive the player. */
       replay: () => this.replays.debug(),
+      replayStrip: () => this.replays.stripCrashFrames(),
       replayOpen: (target = false) => {
         this.openReplay(target);
         return this.replays.active;

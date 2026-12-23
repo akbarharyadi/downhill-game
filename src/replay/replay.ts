@@ -320,6 +320,9 @@ export class ReplayMode {
       riders: this.riders.length,
       fov: Math.round(cam.fov * 10) / 10,
       distance: Math.round(cam.position.distanceTo(_tmp.set(p.x, p.y + 0.9, p.z)) * 10) / 10,
+      /** Distance (m) of the focus rider's bike from its recorded position (large: a bike thrown away by a bad crash start). */
+      bikeOff: this.riders[this.focus] ? Math.round(this.riders[this.focus].view.rig.bike.getWorldPosition(_tmp.set(0, 0, 0)).distanceTo(_look.set(p.x, p.y, p.z)) * 10) / 10 : 0,
+      crash: this.riders[this.focus]?.view.motionDebug() ?? null,
       ...this.stats,
     };
   }

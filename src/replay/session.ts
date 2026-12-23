@@ -98,6 +98,11 @@ export class ReplaySession {
     p.exit();
   }
 
+  /** Debug: drop the recorded crash frames, so the replay runs the ragdoll live (as for a ghost). */
+  stripCrashFrames() {
+    for (const r of this.data?.riders ?? []) r.crashes = new Uint8Array(0);
+  }
+
   debug() {
     return {
       recording: this.recording,
