@@ -123,7 +123,6 @@ All of these follow the quality level. Mobile and Low have no particles and no f
 | Ferns bend away from the rider (vertex offset, `foliagePush`) | on | 80% | off |
 | Camera shake and a deep audio thump on a landing harder than 9 m/s | full | 80% | 50% (shake) |
 
-<<<<<<< HEAD
 ## Tracks worth learning (milestone 2)
 
 Players learn a real course: named sections, lines to choose, and a condition that changes the grip. Research: players complain about procedural sameness and love courses they can learn. Real downhill tracks are made of named sections with A-lines (faster, riskier) and B-lines (slower, safer).
@@ -162,10 +161,6 @@ Players learn a real course: named sections, lines to choose, and a condition th
 - Arm pump: a meter that builds on rough ground (more when braking) and recovers on smooth ground. Above 45% it takes up to half of the brake power. The HUD shows the meter. At 75% a message says "Arm pump!".
 - Mechanicals use their own Rng stream per rider and run, so they never change the track or the AI choices.
 
-## Later rounds
-
-- Wet condition (mud, standing water), Jam mode, replays, a qualifying and final weekend.
-=======
 ## Looks and moves real (milestone 3)
 
 ### Crash ragdoll
@@ -231,7 +226,5 @@ Players learn a real course: named sections, lines to choose, and a condition th
 
 ## Later rounds
 
-- Section-based track generator (start straight, fast open with rollers and doubles, woods tech with roots and off-camber, rock garden, steep chute, berm series, flat turns, drops and step-downs, road gap, wooden features, compression, finish jump) with A-lines and B-lines, still seeded and deterministic.
-- Weather (dry, damp, wet), flat tyres, Jam mode, a qualifying and final weekend.
+- Wet condition (mud, standing water), Jam mode, a qualifying and final weekend.
 - Replays in rooms, and saving or sharing a replay file (the format is in `src/replay/buffer.ts`).
->>>>>>> 0f0f784 (Replays, photo mode and close-up trail detail)

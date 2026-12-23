@@ -240,16 +240,13 @@ export class Game {
   private upgrading: Promise<void> | null = null;
   /** The models changed while a room or a race was on: the world is built again at the next menu or results screen. */
   private worldPending = false;
-<<<<<<< HEAD
   /** Runs started (it seeds the mechanicals of each run). */
   private runCount = 0;
   /** The section and the fork line the local rider was in at the last HUD update. */
   private lastSection = -1;
   private lastLine: 'A' | 'B' | null = null;
-=======
   /** Replays: the recording of the current run and the player (see replay/session.ts). */
   private replays = new ReplaySession();
->>>>>>> 0f0f784 (Replays, photo mode and close-up trail detail)
   /** Frees the texture nodes of the current world (see recordSurfaceNodes). */
   private releaseNodes: (() => void) | null = null;
 
